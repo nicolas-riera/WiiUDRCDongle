@@ -638,7 +638,12 @@ void Session::PacerThread() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
-  const int64_t f = QpcFreq(), minGap = f / 4000, spin = f / 5000;
+  // Video packets at least 0.55 ms apart: the console never sends them
+  // closer than ~0.75 ms (1694-byte packets); ours went 0.33 ms apart in
+  // big chunks and the dongle/radio dropped some (a frame missing one packet
+  // is refused by the pad, which then asks for IDRs; big refinement frames
+  // kept losing packets, so it never recovered: the freezes of 2026-11-22).
+  const int64_t f = QpcFreq(), minGap = f * 55 / 100000, spin = f / 5000;
   int64_t lastSent = 0;
   while (!pacerStop_) {
     int64_t due = -1;
@@ -808,7 +813,7 @@ void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, ui
   std::lock_guard l(videoMutex_);
   if (!dueQpc) dueQpc = QpcNow();
   // Packets never interleave between chunks or frames.
-  dueQpc = std::max(dueQpc, videoTail_ + (burst ? 0 : f / 4000));
+  dueQpc = std::max(dueQpc, videoTail_ + (burst ? 0 : f * 55 / 100000));
   if (c == 0) {
     // The console sets the "init" flag on its IDR frames.
     frameInit_ = oldExt ? !vstrmInit_ : idr;
@@ -819,7 +824,7 @@ void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, ui
   const int64_t n = (int64_t)std::max<size_t>(1, (left + maxPayload - 1) / maxPayload);
   // ~0.75 ms between packets like the console, tighter for big chunks so
   // each chunk stays within its slot.
-  const int64_t gap = burst ? 0 : std::min<int64_t>(f * 3 / 4000, slot * 95 / 100 / n);
+  const int64_t gap = burst ? 0 : std::max<int64_t>(f * 55 / 100000, std::min<int64_t>(f * 3 / 4000, slot * 95 / 100 / n));
   bool first = true;
   int k = 0;
   do {

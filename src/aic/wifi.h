@@ -191,7 +191,7 @@ class Wifi {
   // Data writes are queued (up to kTxSlots in flight) instead of waiting for
   // each one: a synchronous write took ~0.5 ms, which capped the video at
   // ~30 KB per frame period (2026-11-22).
-  static constexpr int kTxSlots = 16;
+  static constexpr int kTxSlots = 4;  // (16 sent bursts the dongle could not keep up with)
   struct TxSlot {
     OVERLAPPED ov{};
     std::vector<uint8_t> buf;
