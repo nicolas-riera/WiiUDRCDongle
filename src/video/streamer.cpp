@@ -85,6 +85,7 @@ void Streamer::Run() {
   bool inited = false;
   int sinceIdr = 1 << 20, idrFails = 0, frameNo = 0, lastReset = -1000, pauseTicks = 0;
   int resetShift = 0, failStart = 0, lastKick = -100000;
+  double timeScale = 1.0, failScale = 1.0;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
   static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
@@ -139,6 +140,17 @@ void Streamer::Run() {
         pending_.clear();
       }
     }
+    // The freeze, found in a recording (2026-11-22 23:16): 42 KB frames took
+    // 17-19 ms to encode and send, more than a frame period, so each frame
+    // went out later than the one before (+4, +5.6, +8.4, +11.4 ms) until the
+    // pad refused them as late; the IDR and refinement frames that followed
+    // were just as big, so it never caught up. Two rules keep every frame on
+    // time: a tick is skipped while the previous frame is still going out,
+    // and the budgets shrink as soon as a frame does not fit in its period.
+    if (!current.empty() && inited && session_.VideoTailQpc() > tick + chunk0Delay) {
+      ++framesSkipped;
+      goto wait;
+    }
     if (!current.empty()) {
       bool idr = !inited;
       if (idr_ && sinceIdr >= idrGap) idr = true;
@@ -178,24 +190,20 @@ void Streamer::Run() {
         // from 0, first-frame flags, and a short pause before the IDR.
         if (idrFails >= 2 && frameNo - lastReset > 90) {
           lastReset = frameNo;
-          // (Shifting our stamps by -50..+8 ms on each reset did not help,
-          // 2026-11-22 22:55: the stamps are not the cause.)
-          if (frameNo - failStart < 200) session_.DumpRecent("freeze");
-          encp = std::make_unique<H264Encoder>();
-          session_.ResetVideoStream();
           ++streamResets;
-          pauseTicks = 60;  // 1 s without video, like before a connection
+          if (frameNo - failStart < 200) session_.DumpRecent("freeze");
         }
         encp->SetIdrChunkBytes(kIdrBytes[idrFails]);
-        encp->SetBudgetScale(kScale[idrFails]);
+        failScale = kScale[idrFails];
         idrChunkBytes = kIdrBytes[idrFails];
       } else if (idrFails && sinceIdr == 600) {
         // 10 s without a request: full budgets again.
         idrFails = 0;
         encp->SetIdrChunkBytes(kIdrBytes0);
-        encp->SetBudgetScale(1.0);
+        failScale = 1.0;
         idrChunkBytes = kIdrBytes0;
       }
+      encp->SetBudgetScale(std::min(failScale, timeScale));
       ++sinceIdr;
       if (pauseTicks > 0) {
         --pauseTicks;
@@ -227,6 +235,14 @@ void Streamer::Run() {
       };
       int64_t t0 = QpcNow();
       if (encp->Encode(current.data(), idr, sink)) {
+        // The frame's last packet must be out before the next frame's first
+        // one (tick + period + 6 ms), with 1 ms to spare (chunk 4 normally
+        // ends around tick + 19 ms).
+        const int64_t deadline = tick + period + chunk0Delay - freq / 1000;
+        const int64_t tail = session_.VideoTailQpc();
+        if (tail > deadline) timeScale = std::max(0.25, timeScale * 0.8);
+        else if (tail < deadline - freq * 3 / 1000) timeScale = std::min(1.0, timeScale * 1.02);
+        budgetScalePct = (int)(std::min(failScale, timeScale) * 100);
         int64_t done = QpcNow();
         lastEncodeUs = (done - t0) * 1000000 / freq;
         if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();

@@ -42,7 +42,9 @@ class Streamer {
   std::atomic<int> lastQpEntry{0}, pendingMbs{0}, idrChunkBytes{0};
   std::atomic<uint64_t> streamResets{0};
   std::atomic<int> resetShiftUs{0};  // stamp offset chosen by the last stream reset
-  std::atomic<uint64_t> padKicks{0};  // reconnections forced because the pad refused every frame  // stream restarted because the pad refused every frame
+  std::atomic<uint64_t> padKicks{0};
+  std::atomic<uint64_t> framesSkipped{0};  // ticks skipped: the previous frame was still going out
+  std::atomic<int> budgetScalePct{100};    // budgets in use (time fit, pad refusals)  // reconnections forced because the pad refused every frame  // stream restarted because the pad refused every frame
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
