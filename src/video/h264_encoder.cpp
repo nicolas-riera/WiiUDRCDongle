@@ -53,17 +53,15 @@ constexpr int kQpFine = 1, kQpMid = 12, kQpEntryMin = 14, kQpChangedMax = 38, kQ
 // on every frame for minutes (frozen picture, log 2026-11-22 22:21). They
 // start at 5 KB per chunk and the streamer lowers that when the pad keeps
 // asking; refinement brings the picture back to QP 12 / 1 within frames.
-// Changed areas share a 36 KB frame target, chunk by chunk in proportion
-// to their complexity, and what a chunk does not use goes to the next ones
-// (when scrolling, only the strip of new text at the bottom costs anything).
-// Refinement spends what is left of the chunk. All P budgets are scaled down
-// by the streamer while the pad is rejecting frames.
-// (Chunk size is not what freezes the pad: it froze with chunks under 6 KB
-// too, 2026-11-22 23:11.) P chunks up to 10 KB, 13 KB hard.
-// Frames must leave within ~15 ms at 0.55 ms per 1400-byte packet (the
-// session's pacing): 27 packets, ~37 KB.
-constexpr int kChunkRefineBits = 7000 * 8, kChunkMaxBits = 9000 * 8, kChunkHardBits = 11000 * 8, kIdrChunkBytesDefault = 5000;
-constexpr double kChangedTargetBits = 36000 * 8;
+// Changed areas share a 42 KB frame target (~20 Mbit/s while everything
+// moves; the radio runs at MCS7, 72 Mbit/s), chunk by chunk in proportion to
+// their complexity, and what a chunk does not use goes to the next ones (when
+// scrolling, only the strip of new text at the bottom costs anything); P
+// chunks up to 10 KB. Refinement spends what is left up to 8 KB per chunk, so
+// a new page of small text is sharp after 2-3 frames. All P budgets are
+// scaled down by the streamer while the pad is rejecting frames.
+constexpr int kChunkRefineBits = 8000 * 8, kChunkMaxBits = 10000 * 8, kIdrChunkBytesDefault = 5000;
+constexpr double kChangedTargetBits = 42000 * 8;
 
 enum Kind : uint8_t { kHold, kChanged, kRefine, kIdr };
 
@@ -179,12 +177,12 @@ struct H264Encoder::Impl {
   // chunk that runs out does not drop to QP 45+: at those QPs x264 keeps the
   // previous picture under the new one (ghost text on page changes); it
   // overshoots instead, up to 1.3x its budget.
-  int UniformQp(int mb, int base, double budget, int softMax, int hardMax, double hardBits) {
+  int UniformQp(int mb, int base, double budget, int softMax, int hardMax) {
     double ratio = predSum > 2000 ? std::clamp(actSum / predSum, 0.05, 4.0) : 1.0;
     int c = mb / kMbPerChunk;
     double left = budget - chunkBits;
     int q;
-    if (chunkBits > std::min(budget * 1.3, hardBits)) {
+    if (chunkBits > budget * 1.3) {
       q = hardMax;
     } else {
       q = left > 0 ? (int)std::ceil(24 + 6 * std::log2(std::max(1e-9, kI * ratio * cLeft[c] / left))) : softMax;
@@ -216,10 +214,10 @@ struct H264Encoder::Impl {
     switch (s->kind[mb]) {
       case kIdr:
         // The budget is a hard limit (an oversized IDR is lost): up to QP 51.
-        q = s->UniformQp(mb, s->idrQp, s->idrChunkBits / 1.3, 51, 51, s->idrChunkBits);
+        q = s->UniformQp(mb, s->idrQp, s->idrChunkBits / 1.3, 51, 51);
         break;
       case kChanged:
-        q = s->UniformQp(mb, kQpEntryMin, s->changedBudget[c], kQpChangedMax, kQpEntryMax, kChunkHardBits);
+        q = s->UniformQp(mb, kQpEntryMin, s->changedBudget[c], kQpChangedMax, kQpEntryMax);
         break;
       case kRefine: {
         int target = s->level[mb] > kQpMid ? kQpMid : kQpFine;

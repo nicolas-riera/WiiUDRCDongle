@@ -50,7 +50,7 @@ struct EncodeStats {
 
 class H264Encoder {
  public:
-  explicit H264Encoder(const char* preset = "veryfast", const EncoderTuning& t = {});
+  explicit H264Encoder(const char* preset = "faster", const EncoderTuning& t = {});
   ~H264Encoder();
   H264Encoder(const H264Encoder&) = delete;
   H264Encoder& operator=(const H264Encoder&) = delete;

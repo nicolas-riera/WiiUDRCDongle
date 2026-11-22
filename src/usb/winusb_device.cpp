@@ -92,12 +92,6 @@ DWORD WinUsbDevice::ReadAsync(uint8_t ep, void* data, uint32_t len, OVERLAPPED* 
   return GetLastError();
 }
 
-DWORD WinUsbDevice::WriteAsync(uint8_t ep, const void* data, uint32_t len, OVERLAPPED* ov) {
-  ResetEvent(ov->hEvent);
-  if (WinUsb_WritePipe(wu_, ep, (PUCHAR)data, len, nullptr, ov)) return 0;
-  return GetLastError();
-}
-
 DWORD WinUsbDevice::GetResult(OVERLAPPED* ov, uint32_t* transferred, bool wait) {
   ULONG done = 0;
   DWORD err = WinUsb_GetOverlappedResult(wu_, ov, &done, wait ? TRUE : FALSE) ? 0 : GetLastError();

@@ -64,8 +64,6 @@ Wifi::Wifi(std::unique_ptr<usb::WinUsbDevice> dev, Logger log) : usb_(std::move(
 
 Wifi::~Wifi() {
   Stop();
-  for (auto& s : txSlots_)
-    if (s.ov.hEvent) CloseHandle(s.ov.hEvent);
   CloseHandle(stopEvent_);
 }
 
@@ -119,7 +117,6 @@ bool Wifi::Reboot() {
 }
 
 void Wifi::Stop() {
-  DrainTx();
   if (!rxThread_.joinable()) return;
   SetEvent(stopEvent_);
   usb_->AbortPipe(epIn_);
@@ -353,38 +350,12 @@ bool Wifi::SetControlPort(uint8_t staIdx, bool open) {
 
 // ------------------------------------------------------------------ TX
 
-void Wifi::CompleteTx(TxSlot& s, DWORD waitMs) {
-  if (!s.busy) return;
-  if (WaitForSingleObject(s.ov.hEvent, waitMs) == WAIT_TIMEOUT) {
-    Log("émission : transfert USB bloqué, annulé");
-    usb_->AbortPipe(epData_);
-  }
-  uint32_t got = 0;
-  DWORD e = usb_->GetResult(&s.ov, &got, true);
-  s.busy = false;
-  if (e) Log(std::format("émission : erreur USB {}", e));
-  else usbTxBytes += s.buf.size();
-}
-
-void Wifi::DrainTx() {
-  std::lock_guard l(txMutex_);
-  for (auto& s : txSlots_) CompleteTx(s, 500);
-}
-
 bool Wifi::WriteData(const std::vector<uint8_t>& buf) {
   std::lock_guard l(txMutex_);
-  TxSlot& s = txSlots_[txHead_];
-  if (!s.ov.hEvent) s.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  CompleteTx(s, 1000);  // the oldest transfer, usually long done
-  s.buf = buf;
-  DWORD e = usb_->WriteAsync(epData_, s.buf.data(), (uint32_t)s.buf.size(), &s.ov);
-  if (e && e != ERROR_IO_PENDING) {
-    Log(std::format("émission : erreur USB {}", e));
-    return false;
-  }
-  s.busy = true;
-  txHead_ = (txHead_ + 1) % kTxSlots;
-  return true;
+  DWORD e = usb_->Write(epData_, buf.data(), (uint32_t)buf.size(), 1000);
+  if (e) Log(std::format("émission : erreur USB {}", e));
+  else usbTxBytes += buf.size();
+  return e == 0;
 }
 
 static std::vector<uint8_t> BuildTx(const hostdesc& d, const uint8_t* payload, size_t len) {

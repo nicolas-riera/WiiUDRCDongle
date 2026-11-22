@@ -38,8 +38,6 @@ class WinUsbDevice {
   DWORD Read(uint8_t ep, void* data, uint32_t len, uint32_t* transferred, uint32_t timeoutMs);
   // Asynchronous read: returns 0 or ERROR_IO_PENDING; completion via ov->hEvent.
   DWORD ReadAsync(uint8_t ep, void* data, uint32_t len, OVERLAPPED* ov);
-  // Returns 0 or ERROR_IO_PENDING when the transfer is queued.
-  DWORD WriteAsync(uint8_t ep, const void* data, uint32_t len, OVERLAPPED* ov);
   DWORD GetResult(OVERLAPPED* ov, uint32_t* transferred, bool wait);
 
   DWORD SetPipePolicyBool(uint8_t ep, ULONG policy, bool value);
