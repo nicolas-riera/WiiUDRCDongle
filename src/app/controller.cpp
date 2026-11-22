@@ -154,6 +154,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (dongle_) dongle_->video().PushFrame(std::move(f));
   };
   h.setBacklight = [this](int level) {
+    Log(std::format("GamePad : rétroéclairage {}", level));
     if (dongle_ && dongle_->session().active()) dongle_->session().SetBrightness(level);
   };
   h.saveBrightness = [this](int level) {
@@ -231,7 +232,9 @@ void Controller::Start(const ui::WiiAssets& assets) {
         lastFrame_ = f;
         ++frameSeq_;
       }
-      if (dongle_) dongle_->video().PushFrame(std::move(f));
+      // Not under a popup (power menu...): the shell's frames and the
+      // captured ones alternated on the pad (flicker).
+      if (dongle_ && shell_->screenShown) dongle_->video().PushFrame(std::move(f));
     });
   };
   h.touchScreen = [this](bool down, float x, float y) {

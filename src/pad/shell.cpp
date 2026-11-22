@@ -680,6 +680,7 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 // ------------------------------------------------------------------ drawing
 
 void Shell::Render() {
+  screenShown = ShowingScreen();
   if (!rt_) return;
   if (ShowingScreen()) {
     // The duplicated screen is on the pad: draw nothing over it. After a

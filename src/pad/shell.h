@@ -6,6 +6,7 @@
 #include "ui/gfx.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -53,6 +54,9 @@ struct BatteryInfo {
 
 class Shell {
  public:
+  // True while the duplicated PC screen is what the pad shows (no popup over
+  // it): captured frames may go to the pad only then (read by other threads).
+  std::atomic<bool> screenShown{false};
   struct Host {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)
