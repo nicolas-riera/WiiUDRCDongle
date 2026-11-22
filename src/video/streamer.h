@@ -43,7 +43,8 @@ class Streamer {
   std::atomic<uint64_t> streamResets{0};
   std::atomic<int> resetShiftUs{0};  // stamp offset chosen by the last stream reset
   std::atomic<uint64_t> padKicks{0};
-  std::atomic<uint64_t> framesSkipped{0};  // ticks skipped: the previous frame was still going out
+  std::atomic<uint64_t> framesSkipped{0};
+  std::atomic<uint64_t> heldTicks{0};  // ticks with only the video format packet (around an IDR, like the console)  // ticks skipped: the previous frame was still going out
   std::atomic<int> budgetScalePct{100};    // budgets in use (time fit, pad refusals)  // reconnections forced because the pad refused every frame  // stream restarted because the pad refused every frame
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
 
