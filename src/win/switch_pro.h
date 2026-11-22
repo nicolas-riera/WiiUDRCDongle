@@ -1,0 +1,60 @@
+#pragma once
+// Emulated Nintendo Switch Pro Controller (USB, 057e:2009) served over USB/IP.
+// Implements the publicly documented USB HID protocol (handshake 0x80,
+// subcommands 0x01, standard full input report 0x30, SPI flash reads for
+// colours and calibration). The GamePad's state is fed with Update().
+#include "drc/input.h"
+#include "win/usbip_server.h"
+
+#include <windows.h>
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+namespace win {
+
+class SwitchPro : public UsbDevice {
+ public:
+  SwitchPro();
+  ~SwitchPro() override;
+
+  // Plugs the controller (server + `usbip attach`). Returns false with a
+  // message if usbip-win2 is missing or the attach failed.
+  bool Plug(std::wstring* error);
+  void Unplug();
+  bool plugged() const { return server_.attached(); }
+
+  // GamePad state (thread-safe; buttons in drc::Button bits).
+  void Update(const drc::InputState& s, uint32_t suppressedButtons);
+  std::function<void(bool on)> onRumble;
+
+  // UsbDevice
+  Info info() const override;
+  bool Control(const uint8_t setup[8], const std::vector<uint8_t>& out, std::vector<uint8_t>& in) override;
+  void Out(uint8_t ep, const uint8_t* data, size_t len) override;
+
+ private:
+  void HandleOutput(const uint8_t* d, size_t n);
+  void Subcommand(uint8_t id, const uint8_t* args, size_t n);
+  void ReplySub(uint8_t ack, uint8_t id, const uint8_t* data, size_t n);
+  std::vector<uint8_t> StateReport(uint8_t id);
+  void ReportLoop();
+  void InitSpi();
+
+  UsbIpServer server_;
+  std::thread reporter_;
+  std::atomic<bool> stopReports_{false};
+  std::atomic<bool> fullReports_{false};
+  std::mutex mutex_;
+  drc::InputState state_;
+  uint32_t suppressed_ = 0;
+  uint8_t timer_ = 0;
+  bool rumbleOn_ = false;
+  std::array<uint8_t, 0x10000> spi_{};
+  std::array<uint8_t, 6> mac_{};
+};
+
+}  // namespace win

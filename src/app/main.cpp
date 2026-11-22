@@ -4,6 +4,7 @@
 #include "app/settings_window.h"
 #include "app/tray.h"
 #include "pad/shell.h"
+#include "win/switch_pro.h"
 #include "video/h264_encoder.h"
 #include "ui/assets.h"
 #include "ui/gfx.h"
@@ -188,6 +189,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   if (args.find(L"--install-driver") != std::wstring::npos) return RunSetup(true);
   if (args.find(L"--uninstall-driver") != std::wstring::npos) return RunSetup(false);
   bool trayOnly = args.find(L"--tray") != std::wstring::npos;
+  if (args.find(L"--test-vpad") != std::wstring::npos) {
+    // Debug: plug the emulated Pro Controller for 30 s, log to vpad-test.log.
+    std::error_code ec;
+    std::filesystem::create_directories(app::Settings::Dir(), ec);
+    FILE* f = _wfopen((app::Settings::Dir() / L"vpad-test.log").c_str(), L"wb");
+    win::SwitchPro pro;
+    std::wstring err;
+    bool ok = pro.Plug(&err);
+    if (f) fwprintf(f, L"plug=%d err=%s\n", (int)ok, err.c_str());
+    for (int i = 0; i < 30 && ok; ++i) {
+      drc::InputState s{};
+      if (i % 4 < 2) s.buttons = drc::BTN_A;
+      s.lx = (i % 8) / 8.f;
+      pro.Update(s, 0);
+      Sleep(1000);
+      if (f) fwprintf(f, L"t=%d plugged=%d\n", i, (int)pro.plugged());
+      if (f) fflush(f);
+    }
+    pro.Unplug();
+    if (f) fclose(f);
+    return ok ? 0 : 1;
+  }
   if (auto p = args.find(L"--screenshots "); p != std::wstring::npos) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

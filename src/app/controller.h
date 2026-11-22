@@ -4,6 +4,8 @@
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"
+#include "win/switch_pro.h"
+#include "win/usbip_client.h"
 
 #include <windows.h>
 #include <cfgmgr32.h>
@@ -31,6 +33,11 @@ struct AppStatus {
   bool charging = false;
   std::wstring pairingSymbols;  // while pairing ("♠♥♦♣")
   std::wstring message;         // last error / info
+  // Virtual controller (USB/IP)
+  bool usbipInstalled = false;
+  std::wstring usbipVersion;
+  bool vpadPlugged = false;
+  std::wstring vpadError;
 };
 
 class Controller {
@@ -58,6 +65,8 @@ class Controller {
   // Driver management (UAC prompt). Returns false if declined/failed.
   bool InstallDriver();
   bool UninstallDriver();
+  void InstallUsbIp();  // download + install usbip-win2 (background)
+  void RefreshUsbIp();
 
  private:
   static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -92,6 +101,10 @@ class Controller {
   std::mutex openedMutex_;
 
   std::unique_ptr<pad::Shell> shell_;
+  std::unique_ptr<win::SwitchPro> vpad_;
+  std::thread vpadThread_;
+  std::atomic<bool> vpadWanted_{false};
+  void SetVirtualPad(bool on);
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;
   ULONGLONG disconnectedAt_ = 0;

@@ -26,6 +26,8 @@ constexpr UINT kMsgInput = WM_APP + 5;
 constexpr UINT kMsgDevChange = WM_APP + 6;
 constexpr UINT kMsgClosed = WM_APP + 7;      // w: next DongleState
 constexpr UINT kMsgCaptured = WM_APP + 8;    // w: combo
+constexpr UINT kMsgVpad = WM_APP + 9;        // virtual controller state changed
+constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / progress
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
@@ -161,8 +163,14 @@ void Controller::Start() {
   h.modeChanged = [this](pad::Mode m) {
     padMode_ = (int)m;
     if (m != pad::Mode::Settings) lastMode_ = m;
+    SetVirtualPad(m == pad::Mode::Controller);
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
+  vpad_ = std::make_unique<win::SwitchPro>();
+  vpad_->onRumble = [this](bool on) {
+    if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
+  };
+  RefreshUsbIp();
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
@@ -179,6 +187,9 @@ void Controller::Start() {
 }
 
 void Controller::Shutdown() {
+  vpadWanted_ = false;
+  if (vpadThread_.joinable()) vpadThread_.join();
+  if (vpad_) vpad_->Unplug();
   if (cmNotify_) {
     CM_Unregister_Notification(cmNotify_);
     cmNotify_ = nullptr;
@@ -252,6 +263,14 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       Changed();
       break;
     }
+    case kMsgVpad:
+      status_.vpadPlugged = vpad_ && vpad_->plugged();
+      Changed();
+      break;
+    case kMsgUsbIp:
+      RefreshUsbIp();
+      if (vpadWanted_) SetVirtualPad(true);
+      break;
     case WM_TIMER:
       if (w == kTimerShell) {
         KillTimer(hwnd_, kTimerShell);
@@ -505,7 +524,7 @@ void Controller::OnInput(const drc::InputState& s) {
           prevTy_ = s.touchY;
         }
       }
-      // TODO: virtual controller output (buttons minus the latched combo).
+      if (padMode_ == (int)pad::Mode::Controller && vpad_) vpad_->Update(s, comboLatched_ ? combo : 0);
       prevTouch_ = s.touched;
       prevHeld_ = held;
     }
@@ -609,6 +628,42 @@ bool Controller::UninstallDriver() {
   SetStatusMsg(rc == 0 ? L"Pilote désinstallé" : rc < 0 ? L"Désinstallation annulée" : L"Échec de la désinstallation");
   SetTimer(hwnd_, kTimerHotplug, 500, nullptr);
   return rc == 0;
+}
+
+// Plugs / unplugs the emulated Pro Controller on a worker thread (usbip
+// attach takes a moment).
+void Controller::SetVirtualPad(bool on) {
+  vpadWanted_ = on;
+  if (vpadThread_.joinable()) vpadThread_.join();
+  vpadThread_ = std::thread([this, on] {
+    std::wstring err;
+    if (on && vpadWanted_) {
+      if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
+      else Log("manette virtuelle branchée");
+    } else if (!on) {
+      vpad_->Unplug();
+    }
+    status_.vpadError = err;
+    Post(kMsgVpad);
+  });
+}
+
+void Controller::RefreshUsbIp() {
+  auto c = win::DetectUsbIpClient();
+  status_.usbipInstalled = c.installed;
+  status_.usbipVersion = c.version;
+  if (shell_) shell_->SetVirtualPadReady(c.installed);
+  Changed();
+}
+
+void Controller::InstallUsbIp() {
+  std::thread([this] {
+    win::InstallUsbIpClient([this](const std::wstring& m) {
+      status_.message = m;  // read on the UI thread at the next refresh
+      Post(kMsgVpad);
+    });
+    Post(kMsgUsbIp);
+  }).detach();
 }
 
 void Controller::PlaySfx(pad::Sfx) {

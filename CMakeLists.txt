@@ -45,9 +45,12 @@ add_library(ui STATIC
   src/ui/gfx.cpp
   src/ui/assets.cpp
   src/pad/shell.cpp
+  src/win/usbip_server.cpp
+  src/win/usbip_client.cpp
+  src/win/switch_pro.cpp
 )
 target_include_directories(ui PUBLIC src)
-target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs)
+target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)
 
 # The tray application.
 add_executable(WiiUDRCDongle WIN32
