@@ -691,6 +691,7 @@ void Shell::Render() {
     if (coveredScreen_ && host_.repeatScreen) host_.repeatScreen();
     coveredScreen_ = false;
     screenUnder_.Reset();
+    screenUnderSeq_ = 0;
     ScheduleWake();
     UpdateAnimating();
     return;
@@ -740,16 +741,18 @@ void Shell::Draw(Canvas& c) {
     return;
   }
   if (mode_ == Mode::Duplicate && dupStreaming_) {
-    // Under a popup: the duplicated screen stays visible (its last frame; the
-    // capture is held back meanwhile).
-    if (!screenUnder_ && host_.lastScreen) {
-      std::vector<uint8_t> i420, bgra;
-      if (host_.lastScreen(i420) && i420.size() == video::kI420Size) {
-        video::I420ToBgra(i420.data(), bgra);
+    // Under a popup: the duplicated screen stays visible and live (the
+    // popup is redrawn every animation step; the captured frames reach the
+    // pad only through it meanwhile).
+    std::vector<uint8_t> i420, bgra;
+    if (host_.lastScreen && host_.lastScreen(i420, screenUnderSeq_) && i420.size() == video::kI420Size) {
+      video::I420ToBgra(i420.data(), bgra);
+      if (screenUnder_)
+        screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
+      else
         rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
                           D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
                           screenUnder_.GetAddressOf());
-      }
     }
     c.Clear(pal::kBlack);
     if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});

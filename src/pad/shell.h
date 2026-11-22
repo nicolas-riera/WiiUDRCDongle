@@ -81,7 +81,8 @@ class Shell {
     std::function<void(int index)> startDuplicate;  // the screen frames replace the UI
     std::function<void(bool down, float x, float y)> touchScreen;
     std::function<void()> repeatScreen;  // re-send the last screen frame (a popup closed)
-    std::function<bool(std::vector<uint8_t>& i420)> lastScreen;  // last duplicated frame (drawn under popups)
+    // Latest duplicated frame if newer than seq (drawn live under popups).
+    std::function<bool(std::vector<uint8_t>& i420, uint64_t& seq)> lastScreen;
   };
 
   explicit Shell(Host host);
@@ -164,6 +165,7 @@ class Shell {
   bool dupStreaming_ = false;
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
+  uint64_t screenUnderSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
   bool ShowingScreen() const { return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !screenOff_; }
   void StartDuplicate(int index);

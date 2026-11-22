@@ -266,12 +266,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (in) touch_.Touch(down, pt);
     else if (!down) touch_.Touch(false, pt);
   };
-  h.lastScreen = [this](std::vector<uint8_t>& i420) {
-    std::lock_guard l(frameMutex_);
-    if (lastFrame_.empty()) return false;
-    i420 = lastFrame_;
-    return true;
-  };
+  h.lastScreen = [this](std::vector<uint8_t>& i420, uint64_t& seq) { return LastFrame(i420, seq); };
   h.repeatScreen = [this] {
     if (screenCap_) screenCap_->Repeat();
   };
