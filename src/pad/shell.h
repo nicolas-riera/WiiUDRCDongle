@@ -83,6 +83,10 @@ class Shell {
     std::function<void()> repeatScreen;  // re-send the last screen frame (a popup closed)
     // Latest duplicated frame if newer than seq (drawn live under popups).
     std::function<bool(std::vector<uint8_t>& i420, uint64_t& seq)> lastScreen;
+    // Screen picker: live thumbnails (setThumbsLive starts/stops their capture;
+    // liveThumbs returns the latest set if newer than seq).
+    std::function<void(bool on)> setThumbsLive;
+    std::function<bool(std::vector<std::vector<uint8_t>>& bgra, uint64_t& seq)> liveThumbs;
   };
 
   explicit Shell(Host host);
@@ -166,6 +170,7 @@ class Shell {
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
   uint64_t screenUnderSeq_ = 0;
+  uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
   bool ShowingScreen() const { return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !screenOff_; }
   void StartDuplicate(int index);

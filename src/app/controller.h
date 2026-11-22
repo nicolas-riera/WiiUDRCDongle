@@ -191,6 +191,16 @@ class Controller {
   std::atomic<int> padVolume_{-1};               // volume slider (raw), RX thread
   void ApplyPcAudioRoute();
   std::vector<win::MonitorInfo> monitors_;
+  // Screen picker live thumbnails (captured on their own thread, ~10 per s).
+  std::thread thumbThread_;
+  HANDLE thumbStop_ = nullptr;
+  std::mutex thumbMutex_;
+  std::vector<std::vector<uint8_t>> thumbs_;
+  uint64_t thumbSeq_ = 0;
+  void SetThumbsLive(bool on);
+  // Latest captured PC screen (drawn live under popups in duplication).
+  std::vector<uint8_t> lastScreen_;
+  uint64_t screenSeq_ = 0;
   win::TouchInjector touch_;
   // Duplication taps (see h.touchScreen): position held while the finger
   // stays near where it landed; the last tap, for double taps.

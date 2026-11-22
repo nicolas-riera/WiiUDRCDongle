@@ -170,9 +170,11 @@ void Shell::SetMode(Mode m) {
     screenThumbs_.clear();
     screens_ = host_.listScreens ? host_.listScreens() : std::vector<ScreenChoice>{};
     focus_ = screens_.empty() ? kBack : kScreen0;
+    if (host_.setThumbsLive) host_.setThumbsLive(screens_.size() > 1);
     if (screens_.size() == 1) StartDuplicate(0);  // nothing to choose
   } else {
     dupStreaming_ = false;
+    if (host_.setThumbsLive) host_.setThumbsLive(false);
   }
   if (m == Mode::Settings) {
     focus_ = kBright1 + brightness_ - 1;
@@ -582,8 +584,10 @@ void Shell::Back() {
 }
 
 void Shell::StartDuplicate(int index) {
+  if (host_.setThumbsLive) host_.setThumbsLive(false);
   dupStreaming_ = true;
   coveredScreen_ = false;
+  screenShown = ShowingScreen();
   if (host_.startDuplicate) host_.startDuplicate(index);
 }
 
@@ -1150,6 +1154,19 @@ void Shell::DrawScreenPicker(Canvas& c) {
   c.Text(L"Duplication", {30, 46, kW - 30, 82}, 26, pal::kText, Align::Left, true);
   c.Text(screens_.empty() ? L"Aucun écran trouvé." : L"Choisis l'écran à afficher sur le GamePad.", {30, 80, kW - 30, 104},
          15, pal::kTextDim);
+  // Live thumbnails (the picker is redrawn every animation step).
+  if (host_.liveThumbs) {
+    std::vector<std::vector<uint8_t>> th;
+    if (host_.liveThumbs(th, thumbSeq_)) {
+      const size_t bytes = (size_t)ScreenChoice::kThumbW * ScreenChoice::kThumbH * 4;
+      for (size_t i = 0; i < th.size() && i < screens_.size(); ++i) {
+        if (th[i].size() != bytes) continue;
+        screens_[i].thumb = std::move(th[i]);
+        if (i < screenThumbs_.size() && screenThumbs_[i])
+          screenThumbs_[i]->CopyFromMemory(nullptr, screens_[i].thumb.data(), ScreenChoice::kThumbW * 4);
+      }
+    }
+  }
   if (screenThumbs_.size() != screens_.size()) {
     screenThumbs_.clear();
     for (auto& s : screens_) {

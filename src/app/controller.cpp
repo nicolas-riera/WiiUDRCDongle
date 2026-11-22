@@ -227,14 +227,22 @@ void Controller::Start(const ui::WiiAssets& assets) {
     pcAudio_->Start();
     ApplyPcAudioRoute();
     screenCap_->Start(monitors_[i], [this](std::vector<uint8_t>&& f) {
-      {
-        std::lock_guard l(frameMutex_);  // PC preview window
-        lastFrame_ = f;
-        ++frameSeq_;
-      }
       // Not under a popup (power menu...): the shell's frames and the
-      // captured ones alternated on the pad (flicker).
-      if (dongle_ && shell_->screenShown) dongle_->video().PushFrame(std::move(f));
+      // captured ones alternated on the pad (flicker). The shell draws this
+      // screen under the popup itself, from lastScreen_ (lastFrame_ holds what
+      // the pad shows, the popup included: drawing that under the popup made
+      // it darker every step, down to black).
+      const bool shown = shell_->screenShown;
+      {
+        std::lock_guard l(frameMutex_);
+        lastScreen_ = f;
+        ++screenSeq_;
+        if (shown) {  // PC preview window
+          lastFrame_ = f;
+          ++frameSeq_;
+        }
+      }
+      if (dongle_ && shown) dongle_->video().PushFrame(std::move(f));
     });
   };
   h.touchScreen = [this](bool down, float x, float y) {
@@ -266,7 +274,21 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (in) touch_.Touch(down, pt);
     else if (!down) touch_.Touch(false, pt);
   };
-  h.lastScreen = [this](std::vector<uint8_t>& i420, uint64_t& seq) { return LastFrame(i420, seq); };
+  h.lastScreen = [this](std::vector<uint8_t>& i420, uint64_t& seq) {
+    std::lock_guard l(frameMutex_);
+    if (screenSeq_ == seq || lastScreen_.empty()) return false;
+    i420 = lastScreen_;
+    seq = screenSeq_;
+    return true;
+  };
+  h.setThumbsLive = [this](bool on) { SetThumbsLive(on); };
+  h.liveThumbs = [this](std::vector<std::vector<uint8_t>>& bgra, uint64_t& seq) {
+    std::lock_guard l(thumbMutex_);
+    if (thumbSeq_ == seq || thumbs_.empty()) return false;
+    bgra = thumbs_;
+    seq = thumbSeq_;
+    return true;
+  };
   h.repeatScreen = [this] {
     if (screenCap_) screenCap_->Repeat();
   };
@@ -348,6 +370,7 @@ void Controller::Shutdown() {
   animStop_ = true;
   if (animWake_) SetEvent(animWake_);
   if (animThread_.joinable()) animThread_.join();
+  SetThumbsLive(false);
   vpadWanted_ = false;
   if (vpadThread_.joinable()) vpadThread_.join();
   if (vpad_) vpad_->Unplug();
@@ -957,6 +980,30 @@ void Controller::DrainInputEvents() {
 }
 
 // ------------------------------------------------------------------ actions
+
+void Controller::SetThumbsLive(bool on) {
+  if (!on) {
+    if (thumbThread_.joinable()) {
+      SetEvent(thumbStop_);
+      thumbThread_.join();  // at most one capture round (a few ms)
+    }
+    return;
+  }
+  if (thumbThread_.joinable()) return;
+  if (!thumbStop_) thumbStop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  ResetEvent(thumbStop_);
+  thumbThread_ = std::thread([this, mons = monitors_] {
+    SetThreadDescription(GetCurrentThread(), L"screen-thumbnails");
+    do {
+      std::vector<std::vector<uint8_t>> th(mons.size());
+      for (size_t i = 0; i < mons.size(); ++i)
+        win::MonitorThumbnail(mons[i], pad::ScreenChoice::kThumbW, pad::ScreenChoice::kThumbH, th[i]);
+      std::lock_guard l(thumbMutex_);
+      thumbs_ = std::move(th);
+      ++thumbSeq_;
+    } while (WaitForSingleObject(thumbStop_, 100) == WAIT_TIMEOUT);
+  });
+}
 
 bool Controller::LastFrame(std::vector<uint8_t>& i420, uint64_t& seq) {
   std::lock_guard l(frameMutex_);
