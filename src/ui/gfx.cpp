@@ -245,12 +245,33 @@ void Canvas::IconSignal(D2D1_RECT_F r, int bars, D2D1_COLOR_F on, D2D1_COLOR_F o
 
 void Canvas::IconBattery(D2D1_RECT_F r, int level, bool charging, D2D1_COLOR_F c) {
   float w = W(r), h = H(r);
-  D2D1_RECT_F body{r.left, r.top, r.right - w * 0.1f, r.bottom};
-  Stroke(body, c, h * 0.12f, h * 0.18f);
-  Fill({body.right, r.top + h * 0.3f, r.right, r.bottom - h * 0.3f}, c, h * 0.08f);
-  D2D1_COLOR_F fill = level <= 15 ? pal::kRed : charging ? pal::kGreen : c;
-  float inner = (W(body) - h * 0.36f) * std::clamp(level, 0, 100) / 100.f;
-  if (inner > 0) Fill({body.left + h * 0.18f, body.top + h * 0.18f, body.left + h * 0.18f + inner, body.bottom - h * 0.18f}, fill, h * 0.06f);
+  float cap = std::max(2.f, w * 0.08f);
+  D2D1_RECT_F body{r.left, r.top, r.right - cap - 1, r.bottom};
+  float rad = h * 0.28f;
+  Fill(body, pal::Rgb(0xffffff, 0.9f), rad);
+  Stroke(body, c, 1.5f, rad);
+  Fill({body.right + 1, r.top + h * 0.3f, r.right, r.bottom - h * 0.3f}, c, cap * 0.5f);
+  D2D1_COLOR_F fill = charging ? pal::kGreen : level <= 15 ? pal::kRed : level <= 30 ? pal::kOrange : pal::Rgb(0x6c6c6c);
+  float pad = 2.5f;
+  float inner = (W(body) - 2 * pad) * std::clamp(level, 0, 100) / 100.f;
+  if (inner > 0.5f) Fill({body.left + pad, body.top + pad, body.left + pad + inner, body.bottom - pad}, fill, rad * 0.6f);
+  if (charging) {
+    // Lightning bolt, outlined so it reads over the fill.
+    float cx = (body.left + body.right) / 2, cy = (body.top + body.bottom) / 2, s2 = h * 0.42f;
+    D2D1_POINT_2F p[] = {{cx + s2 * 0.15f, cy - s2},        {cx - s2 * 0.55f, cy + s2 * 0.12f},
+                         {cx - s2 * 0.02f, cy + s2 * 0.12f}, {cx - s2 * 0.15f, cy + s2},
+                         {cx + s2 * 0.55f, cy - s2 * 0.12f}, {cx + s2 * 0.02f, cy - s2 * 0.12f}};
+    ComPtr<ID2D1PathGeometry> g;
+    ComPtr<ID2D1GeometrySink> sink;
+    D2D()->CreatePathGeometry(g.GetAddressOf());
+    g->Open(sink.GetAddressOf());
+    sink->BeginFigure(p[0], D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(p + 1, 5);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    rt_->DrawGeometry(g.Get(), Brush(pal::Rgb(0x2a2a2a)), 1.6f);
+    rt_->FillGeometry(g.Get(), Brush(pal::Rgb(0xfff27a)));
+  }
 }
 
 void Canvas::IconUser(D2D1_RECT_F r, D2D1_COLOR_F c) {

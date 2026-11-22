@@ -114,7 +114,10 @@ class Controller {
   std::atomic<bool> capture_{false};
   uint32_t captureUnion_ = 0;
   std::atomic<int> padMode_{0};  // pad::Mode, read from the RX thread
-  std::atomic<uint8_t> batteryLevel_{1}, power_{0};
+  std::atomic<uint8_t> batteryLevel_{1}, power_{0}, batteryRaw_{0};
+  uint32_t prevStick_ = 0, prevNav_ = 0;
+  ULONGLONG repeatAt_ = 0;
+  int lastBatteryPct_ = -1;
 
   FILE* log_ = nullptr;
   std::mutex logMutex_;

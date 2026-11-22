@@ -7,6 +7,9 @@
 #include "usb/driver_setup.h"
 
 #include <lmcons.h>
+#include <lm.h>
+#define SECURITY_WIN32
+#include <security.h>
 #include <sddl.h>
 #include <usbiodef.h>
 
@@ -25,6 +28,7 @@ constexpr UINT kMsgClosed = WM_APP + 7;      // w: next DongleState
 constexpr UINT kMsgCaptured = WM_APP + 8;    // w: combo
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
+constexpr uint32_t kHomeRequest = 0x80000000u;
 
 std::wstring Widen(const std::string& s) {
   if (s.empty()) return {};
@@ -40,10 +44,24 @@ std::wstring ComputerName() {
   return GetComputerNameW(b, &n) ? b : L"PC";
 }
 
+// Full name of the Windows account (e.g. the Microsoft account name), falling
+// back to the login name.
 std::wstring UserName() {
-  wchar_t b[UNLEN + 1];
+  wchar_t login[UNLEN + 1];
   DWORD n = UNLEN + 1;
-  return GetUserNameW(b, &n) ? b : L"";
+  if (!GetUserNameW(login, &n)) return L"";
+  USER_INFO_10* ui = nullptr;
+  std::wstring full;
+  if (NetUserGetInfo(nullptr, login, 10, (LPBYTE*)&ui) == NERR_Success && ui) {
+    if (ui->usri10_full_name && *ui->usri10_full_name) full = ui->usri10_full_name;
+    NetApiBufferFree(ui);
+  }
+  if (full.empty()) {
+    wchar_t disp[256];
+    ULONG dn = 256;
+    if (GetUserNameExW(NameDisplay, disp, &dn) && *disp) full = disp;
+  }
+  return full.empty() ? login : full;
 }
 
 // Windows account picture (largest available), from the per-user registry
@@ -135,6 +153,10 @@ void Controller::Start() {
     settings_.Save();
   };
   h.sound = [this](pad::Sfx s) { PlaySfx(s); };
+  h.saveSounds = [this](bool on) {
+    settings_.sounds = on;
+    settings_.Save();
+  };
   h.wakeIn = [this](int ms) { SetTimer(hwnd_, kTimerShell, std::max(ms, 10), nullptr); };
   h.modeChanged = [this](pad::Mode m) {
     padMode_ = (int)m;
@@ -142,6 +164,7 @@ void Controller::Start() {
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
   shell_->SetBrightness(settings_.brightness);
+  shell_->SetSounds(settings_.sounds);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
 
   CM_NOTIFY_FILTER f{};
@@ -396,7 +419,14 @@ void Controller::RefreshPadStatus() {
   status_.rssi = rssi;
   status_.signalPct = rssi ? std::clamp(2 * (rssi + 100), 0, 100) : 0;
   status_.charging = (power_ & drc::PWR_CHARGING) != 0 || batteryLevel_ == 0;
-  status_.batteryPct = BatteryPct(batteryLevel_);
+  // The 3-bit level is reported only on battery; while charging, estimate
+  // from the raw charge byte (calibration to refine: ~178 when full).
+  int pct = BatteryPct(batteryLevel_);
+  if (pct < 0 && batteryRaw_) pct = std::clamp((batteryRaw_ - 140) * 100 / 38, 0, 100) / 5 * 5;
+  if (pct >= 0) lastBatteryPct_ = pct;
+  status_.batteryPct = pct >= 0 ? pct : lastBatteryPct_;
+  Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}", (int)batteryLevel_,
+                  (int)batteryRaw_, (int)power_, status_.batteryPct, rssi));
   pad::Status ps;
   ps.userName = UserName();
   static std::wstring pic = UserPicture();
@@ -404,6 +434,7 @@ void Controller::RefreshPadStatus() {
   ps.pcName = ComputerName();
   ps.signalBars = !rssi ? 0 : rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0;
   ps.batteryPct = status_.batteryPct;
+  ps.rssi = rssi;
   ps.charging = status_.charging;
   shell_->SetStatus(ps);
   Changed();
@@ -412,18 +443,17 @@ void Controller::RefreshPadStatus() {
 void Controller::OnInput(const drc::InputState& s) {
   batteryLevel_ = s.batteryLevel;
   power_ = s.power;
+  batteryRaw_ = s.battery;
   uint32_t held = s.buttons;
-  InputEvent ev{};
+  constexpr uint32_t kDirs = drc::BTN_UP | drc::BTN_DOWN | drc::BTN_LEFT | drc::BTN_RIGHT;
   bool post = false;
   {
     std::lock_guard l(inMutex_);
-    uint32_t pressed = held & ~prevHeld_;
     if (capture_) {
       // Combination capture: collect everything held until all is released.
       if (held) captureUnion_ |= held;
       if (held != prevHeld_) {
-        ev = {0, held, false, 0, 0, false};
-        inEvents_.push_back(ev);
+        inEvents_.push_back({0, held, false, 0, 0, false});
         post = true;
       }
       if (!held && prevHeld_ && captureUnion_) {
@@ -435,21 +465,42 @@ void Controller::OnInput(const drc::InputState& s) {
       uint32_t combo = combo_;
       if (!comboLatched_ && combo && (held & combo) == combo) {
         comboLatched_ = true;
-        ev = {0x80000000u, held, false, 0, 0, false};  // home request
-        inEvents_.push_back(ev);
+        inEvents_.push_back({kHomeRequest, held, false, 0, 0, false});
         post = true;
       } else if (comboLatched_ && !(held & combo)) {
         comboLatched_ = false;
       }
-      bool menuish = padMode_ != (int)pad::Mode::Controller;
-      if (menuish) {
+      if (padMode_ != (int)pad::Mode::Controller) {
+        // Left stick acts as a d-pad (with hysteresis), and held directions
+        // repeat like on the Wii U menu.
+        uint32_t stick = 0;
+        auto axis = [&](float v, uint32_t neg, uint32_t pos) {
+          float on = 0.55f, off = 0.35f;
+          if (v > on || (v > off && (prevStick_ & pos))) stick |= pos;
+          if (v < -on || (v < -off && (prevStick_ & neg))) stick |= neg;
+        };
+        axis(s.lx, drc::BTN_LEFT, drc::BTN_RIGHT);
+        axis(s.ly, drc::BTN_DOWN, drc::BTN_UP);
+        prevStick_ = stick;
+        uint32_t nav = (held & ~kDirs) | ((held | stick) & kDirs);
+        uint32_t pressed = nav & ~prevNav_;
+        ULONGLONG now = GetTickCount64();
+        if (pressed & kDirs) repeatAt_ = now + 400;
+        else if ((nav & kDirs) && now >= repeatAt_) {
+          pressed |= nav & kDirs;
+          repeatAt_ = now + 120;
+        }
+        prevNav_ = nav;
+        // Touch: on release, keep the last touched position (the report of
+        // a released panel carries no coordinates).
         bool touchChanged = s.touched != prevTouch_ ||
                             (s.touched && (std::abs(s.touchX - prevTx_) > 0.006f || std::abs(s.touchY - prevTy_) > 0.01f));
+        float tx = s.touched ? s.touchX : prevTx_, ty = s.touched ? s.touchY : prevTy_;
         if ((pressed && !comboLatched_) || touchChanged) {
-          inEvents_.push_back({comboLatched_ ? 0 : pressed, held, s.touched, s.touchX, s.touchY, touchChanged});
+          inEvents_.push_back({comboLatched_ ? 0 : pressed, held, s.touched, tx, ty, touchChanged});
           post = true;
         }
-        if (touchChanged) {
+        if (s.touched) {
           prevTx_ = s.touchX;
           prevTy_ = s.touchY;
         }
@@ -477,7 +528,7 @@ void Controller::DrainInputEvents() {
       shell_->SetCaptureHeld(e.held);
       continue;
     }
-    if (e.pressed == 0x80000000u) {
+    if (e.pressed == kHomeRequest) {
       shell_->GoHome();
       continue;
     }
@@ -561,7 +612,8 @@ bool Controller::UninstallDriver() {
 }
 
 void Controller::PlaySfx(pad::Sfx) {
-  // Sounds come with the Wii U sound archive loader.
+  if (!settings_.sounds) return;
+  // Sounds come with the Wii U sound archive loader (played on the GamePad).
 }
 
 void Controller::SetStatusMsg(const std::wstring& m) {

@@ -331,7 +331,6 @@ void SettingsWindow::Layout(Canvas& c) {
 
   // ---- Options + footer
   buttons_.push_back({{30, y, 300, y + 30}, kAutostart, L"Lancer avec Windows", true, false, true, st.autostart});
-  buttons_.push_back({{300, y, 520, y + 30}, kSounds, L"Sons de l'interface", true, false, true, st.sounds});
   buttons_.push_back({{kW - 250, y - 2, kW - 30, y + 32}, kToggle,
                       st.enabled ? L"Désactiver la connexion" : L"Activer la connexion", true, !st.enabled});
   y += 40;

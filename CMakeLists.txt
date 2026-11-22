@@ -57,7 +57,7 @@ add_executable(WiiUDRCDongle WIN32
   src/app/tray.cpp
   src/app/settings_window.cpp
 )
-target_link_libraries(WiiUDRCDongle PRIVATE ui)
+target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)

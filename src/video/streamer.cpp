@@ -74,6 +74,15 @@ void Streamer::Run() {
   std::vector<uint8_t> lastP;
   std::array<size_t, 5> lastPSizes{};
   bool staticPic = false;
+  // Frames since the picture last changed, and whether a "settle" IDR was
+  // sent since: once the picture is still, one IDR wipes out any decoding
+  // error the GamePad may have accumulated (it does not always report them).
+  int stillFrames = 0;
+  bool settled = true;
+  constexpr int kSettleAfter = 20;
+  // An all-skip P frame is a handful of bytes; only those may be re-sent as
+  // is (re-applying a frame with residual data would drift).
+  constexpr size_t kMaxStaticBytes = 32;
   // Frames since the last IDR. The GamePad builds the slice headers itself
   // with a fixed idr_pic_id, so two IDR frames in a row look like the same
   // picture to its decoder: the second one is rejected, the pad asks for
@@ -117,9 +126,15 @@ void Streamer::Run() {
         pending_.clear();
         encodedGen = pushed_;
         staticPic = false;
+        stillFrames = 0;
+        settled = false;
       }
     }
     bool idr = idr_.exchange(false) || idrMode == 2;
+    if (!settled && ++stillFrames >= kSettleAfter) {
+      settled = true;
+      idr = true;
+    }
     if (idr && idrMode == 0 && sinceIdr < kIdrHoldoff) {
       idr = false;
       ++idrsDropped;
@@ -141,6 +156,7 @@ void Streamer::Run() {
       int64_t t0 = QpcNow();
       if (enc.Encode(current.data(), idr, c)) {
         lastEncodeUs = (QpcNow() - t0) * 1000000 / freq;
+        if (lastEncodeUs > 14000 && onSlowEncode) onSlowEncode((int)lastEncodeUs);
         session_.SendVideoFrame(c, idr, NextTs());
         ++sent;
         ++encoded;
@@ -155,7 +171,7 @@ void Streamer::Run() {
             flat.insert(flat.end(), c[i].begin(), c[i].end());
             sizes[i] = c[i].size();
           }
-          staticPic = flat == lastP && sizes == lastPSizes;
+          staticPic = flat.size() <= kMaxStaticBytes && flat == lastP && sizes == lastPSizes;
           lastP = std::move(flat);
           lastPSizes = sizes;
         } else {

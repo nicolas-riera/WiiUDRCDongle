@@ -16,7 +16,7 @@ namespace {
 constexpr float kW = (float)video::kWidth, kH = (float)video::kHeight;
 constexpr float kBarH = 40;
 
-enum Id { kTileController = 0, kTileDuplicate, kTileExtend, kTileSpace, kSettings, kBright1 = 10, kBack = 20 };
+enum Id { kTileController = 0, kTileDuplicate, kTileExtend, kTileSpace, kSettings, kBright1 = 10, kBack = 20, kSounds = 30 };
 
 int64_t NowMs() { return (int64_t)GetTickCount64(); }
 
@@ -72,7 +72,7 @@ void Shell::Start(bool fresh, Mode resume) {
 
 void Shell::SetStatus(const Status& s) {
   bool same = s.userName == status_.userName && s.userPicture == status_.userPicture && s.pcName == status_.pcName &&
-              s.signalBars == status_.signalBars && s.batteryPct == status_.batteryPct && s.charging == status_.charging;
+              s.signalBars == status_.signalBars && s.rssi == status_.rssi && s.batteryPct == status_.batteryPct && s.charging == status_.charging;
   status_ = s;
   if (!same && mode_ != Mode::Controller) Render();
 }
@@ -119,8 +119,9 @@ std::vector<Shell::Item> Shell::Items() const {
       break;
     }
     case Mode::Settings: {
-      const float sw = 92, gap = 10, x0 = 260, y = 150;
+      const float sw = 92, gap = 10, x0 = 260, y = 136;
       for (int i = 0; i < 5; ++i) v.push_back({{x0 + i * (sw + gap), y, x0 + i * (sw + gap) + sw, y + 64}, kBright1 + i});
+      v.push_back({{kW - 150, 252, kW - 44, 300}, kSounds});
       v.push_back({{20, 400, 230, 460}, kBack});
       break;
     }
@@ -142,8 +143,8 @@ void Shell::MoveFocus(int dx, int dy) {
     else if (dy < 0 && f == kSettings) f = 0;
     else if (f < 4) f = std::clamp(f + dx, 0, 3);
   } else if (mode_ == Mode::Settings) {
-    if (dy > 0) f = kBack;
-    else if (dy < 0 && f == kBack) f = kBright1 + brightness_ - 1;
+    if (dy > 0) f = f == kSounds || f == kBack ? kBack : kSounds;
+    else if (dy < 0) f = f == kBack ? kSounds : kBright1 + brightness_ - 1;
     else if (f >= kBright1 && f < kBright1 + 5) {
       f = std::clamp<int>(f + dx, kBright1, kBright1 + 4);
       if (f != focus_) {
@@ -164,6 +165,12 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   (void)held;
   if (capture_ || !pressed) return;
   if (mode_ == Mode::Controller) return;  // everything goes to the virtual controller
+  if (touchMode_) {
+    // First button press after touching: just bring the cursor back.
+    touchMode_ = false;
+    Render();
+    if (!(pressed & (drc::BTN_A | drc::BTN_B))) return;
+  }
   if (pressed & drc::BTN_LEFT) MoveFocus(-1, 0);
   if (pressed & drc::BTN_RIGHT) MoveFocus(1, 0);
   if (pressed & drc::BTN_UP) MoveFocus(0, -1);
@@ -184,6 +191,7 @@ void Shell::OnTouch(bool down, float x, float y) {
     if (In(it.r, px, py)) hit = it.id;
   if (down && !touchDown_) {  // finger down
     touchDown_ = true;
+    touchMode_ = true;
     pressed_ = hit;
     if (hit >= 0) {
       focus_ = hit;
@@ -231,6 +239,10 @@ void Shell::Activate(int id) {
       host_.setBacklight(level);
       host_.saveBrightness(level);
     }
+  } else if (id == kSounds) {
+    sounds_ = !sounds_;
+    host_.saveSounds(sounds_);
+    host_.sound(Sfx::Toggle);
   } else if (id == kBack) {
     Back();
     return;
@@ -361,26 +373,28 @@ void Shell::DrawStatusBar(Canvas& c) {
   } else {
     c.IconUser(pic, pal::kTextDim);
   }
-  c.Text(status_.userName, {48, 0, 220, kBarH}, 15, pal::kText);
-  float nameW = std::min(172.f, c.TextWidth(status_.userName, 15));
-  c.IconSignal({56 + nameW, 12, 78 + nameW, 30}, status_.signalBars, pal::kAccent, pal::Rgb(0xc8c8c8));
+  c.Text(status_.userName, {48, 0, 260, kBarH}, 15, pal::kText);
+  float nameW = std::min(212.f, c.TextWidth(status_.userName, 15));
+  float sx = 56 + nameW;
+  c.IconSignal({sx, 12, sx + 22, 30}, status_.signalBars, pal::kAccent, pal::Rgb(0xc8c8c8));
+  if (status_.rssi) c.Text(std::format(L"{} dBm", status_.rssi), {sx + 28, 0, sx + 110, kBarH}, 14, pal::kTextDim);
 
-  // Right: battery %, date & time, PC name.
+  // Right: PC name, date & time, battery (far right).
   float x = kW - 12;
-  float w = c.TextWidth(status_.pcName, 15);
-  c.Text(status_.pcName, {x - w, 0, x, kBarH}, 15, pal::kTextDim);
-  x -= w + 18;
-  std::wstring dt = DateText() + L"  " + TimeText();
-  w = c.TextWidth(dt, 15);
-  c.Text(dt, {x - w, 0, x, kBarH}, 15, pal::kText);
-  x -= w + 18;
   if (status_.batteryPct >= 0 || status_.charging) {
     std::wstring pct = status_.batteryPct >= 0 ? std::format(L"{} %", status_.batteryPct) : L"";
-    w = c.TextWidth(pct, 15);
+    float w = c.TextWidth(pct, 15);
     c.Text(pct, {x - w, 0, x, kBarH}, 15, pal::kText);
-    x -= w + 6;
-    c.IconBattery({x - 30, 13, x, 27}, status_.batteryPct < 0 ? 100 : status_.batteryPct, status_.charging, pal::kText);
+    x -= w + (pct.empty() ? 0 : 6);
+    c.IconBattery({x - 34, 12, x, 28}, status_.batteryPct < 0 ? 100 : status_.batteryPct, status_.charging, pal::kText);
+    x -= 34 + 18;
   }
+  std::wstring dt = DateText() + L"  " + TimeText();
+  float w = c.TextWidth(dt, 15);
+  c.Text(dt, {x - w, 0, x, kBarH}, 15, pal::kText);
+  x -= w + 18;
+  w = c.TextWidth(status_.pcName, 15);
+  c.Text(status_.pcName, {x - w, 0, x, kBarH}, 15, pal::kTextDim);
 }
 
 void Shell::DrawMenu(Canvas& c) {
@@ -389,7 +403,7 @@ void Shell::DrawMenu(Canvas& c) {
                                   L"Un écran de plus\npour Windows", L"Lance des applis\nsur le GamePad"};
   auto items = Items();
   for (auto& it : items) {
-    bool focused = it.id == focus_, pressed = it.id == pressed_;
+    bool focused = it.id == focus_ && !touchMode_, pressed = it.id == pressed_;
     D2D1_RECT_F r = it.r;
     if (it.id == kSettings) {
       if (focused) c.Fill(Grow(r, 4), pal::kAccent, 32);
@@ -423,25 +437,38 @@ void Shell::DrawMenu(Canvas& c) {
 
 void Shell::DrawSettings(Canvas& c) {
   c.Text(L"Paramètres", {30, 52, kW - 30, 96}, 26, pal::kText, Align::Left, true);
-  D2D1_RECT_F card{20, 110, kW - 20, 250};
+  D2D1_RECT_F card{20, 110, kW - 20, 226};
   c.Card(card, 16);
-  c.Text(L"Luminosité de l'écran", {44, 130, 250, 234}, 19, pal::kText);
+  c.Text(L"Luminosité de l'écran", {44, 110, 250, 226}, 19, pal::kText);
   for (auto& it : Items()) {
     if (it.id >= kBright1 && it.id < kBright1 + 5) {
       int level = it.id - kBright1 + 1;
       bool on = level <= brightness_;
-      if (it.id == focus_) c.Fill(Grow(it.r, 4), pal::kAccent, 14);
+      if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, 14);
       c.Fill(it.r, on ? pal::kAccent : pal::Rgb(0xe6e6e6), 10);
       c.Stroke(it.r, on ? pal::kAccentDark : pal::kCardBorder, 1, 10);
       c.Text(std::to_wstring(level), it.r, 22, on ? pal::kWhite : pal::kTextDim, Align::Center, true);
     } else if (it.id == kBack) {
-      if (it.id == focus_) c.Fill(Grow(it.r, 4), pal::kAccent, 32);
+      if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, 32);
       c.Card(it.r, 28, it.id == pressed_);
       c.Text(L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
     }
   }
+  D2D1_RECT_F card2{20, 236, kW - 20, 316};
+  c.Card(card2, 16);
+  c.Text(L"Sons de l'interface", {44, 236, 400, 316}, 19, pal::kText);
+  for (auto& it : Items()) {
+    if (it.id != kSounds) continue;
+    if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, 28);
+    float rad = (it.r.bottom - it.r.top) / 2;
+    c.Fill(it.r, sounds_ ? pal::kAccent : pal::Rgb(0xd2d2d2), rad);
+    float kx = sounds_ ? it.r.right - rad : it.r.left + rad;
+    c.Circle({kx, (it.r.top + it.r.bottom) / 2}, rad - 4, pal::kWhite);
+    c.Text(sounds_ ? L"Oui" : L"Non", {it.r.left - 70, it.r.top, it.r.left - 12, it.r.bottom}, 17, pal::kTextDim,
+           Align::Right);
+  }
   c.Text(L"Le mode manette éteint l'écran (luminosité minimale) et la rétablit en revenant au menu.",
-         {44, 262, kW - 44, 300}, 14, pal::kTextDim);
+         {44, 326, kW - 44, 360}, 14, pal::kTextDim);
 }
 
 void Shell::DrawController(Canvas& c) {
@@ -455,7 +482,7 @@ void Shell::DrawController(Canvas& c) {
 void Shell::DrawPlaceholder(Canvas& c) {
   c.Text(L"Bientôt disponible", {0, 180, kW, 240}, 28, pal::kText, Align::Center, true);
   for (auto& it : Items()) {
-    if (it.id == focus_) c.Fill(Grow(it.r, 4), pal::kAccent, 32);
+    if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, 32);
     c.Card(it.r, 28, it.id == pressed_);
     c.Text(L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
   }

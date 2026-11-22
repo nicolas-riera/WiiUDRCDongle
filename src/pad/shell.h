@@ -21,6 +21,7 @@ struct Status {
   std::wstring userPicture;  // image file, may be empty
   std::wstring pcName;
   int signalBars = 0;        // 0..4
+  int rssi = 0;              // dBm, 0 = unknown
   int batteryPct = -1;       // -1 unknown
   bool charging = false;
 };
@@ -31,6 +32,7 @@ class Shell {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)
     std::function<void(int level)> saveBrightness;  // user changed the setting
+    std::function<void(bool on)> saveSounds;
     std::function<void(Sfx)> sound;
     std::function<void(int ms)> wakeIn;             // call Tick() in ~ms
     std::function<void(Mode)> modeChanged;
@@ -43,6 +45,7 @@ class Shell {
   void Start(bool fresh, Mode resume);
   void SetStatus(const Status& s);
   void SetBrightness(int level);           // stored setting 1..5
+  void SetSounds(bool on) { sounds_ = on; }
   void SetComboText(const std::wstring& s);
   void SetModeAvailable(Mode m, bool available);
   void SetVirtualPadReady(bool ready) { vpad_ = ready; }
@@ -93,6 +96,8 @@ class Shell {
   bool touchDown_ = false;
   bool capture_ = false;
   bool vpad_ = false;
+  bool sounds_ = true;
+  bool touchMode_ = false;  // last interaction was touch: hide the cursor
   uint32_t captureHeld_ = 0;
   std::wstring toast_;
   int64_t toastUntil_ = 0;

@@ -18,7 +18,8 @@ using Chunks = std::array<std::span<const uint8_t>, 5>;
 
 class H264Encoder {
  public:
-  explicit H264Encoder(const char* preset = "slow");
+  // "faster": <= ~10 ms per frame without asm (slow peaks above a frame period).
+  explicit H264Encoder(const char* preset = "faster");
   ~H264Encoder();
   H264Encoder(const H264Encoder&) = delete;
   H264Encoder& operator=(const H264Encoder&) = delete;

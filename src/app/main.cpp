@@ -4,6 +4,7 @@
 #include "app/settings_window.h"
 #include "app/tray.h"
 #include "pad/shell.h"
+#include "video/h264_encoder.h"
 #include "ui/assets.h"
 #include "ui/gfx.h"
 #include "usb/driver_setup.h"
@@ -11,6 +12,7 @@
 #include <windows.h>
 #include <objbase.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -80,6 +82,7 @@ int Screenshots(const std::wstring& dir) {
   h.pushFrame = [](std::vector<uint8_t>&&) {};
   h.setBacklight = [](int) {};
   h.saveBrightness = [](int) {};
+  h.saveSounds = [](bool) {};
   h.sound = [](pad::Sfx) {};
   h.wakeIn = [](int) {};
   h.modeChanged = [](pad::Mode) {};
@@ -89,6 +92,8 @@ int Screenshots(const std::wstring& dir) {
   ps.pcName = L"MON-PC";
   ps.signalBars = 3;
   ps.batteryPct = 80;
+  ps.rssi = -52;
+  ps.charging = true;
   shell.SetStatus(ps);
   shell.SetComboText(L"L + \u2193 + \u2212");
   shell.Start(true, pad::Mode::Menu);
@@ -103,6 +108,46 @@ int Screenshots(const std::wstring& dir) {
   shell.ShowCapture(true);
   shell.SetCaptureHeld(0x20 | 0x100);
   shell.SaveSnapshot(dir + L"/pad-capture.png");
+  shell.ShowCapture(false);
+
+  // Encoder benchmark on real UI frames (focus moving around the menu).
+  {
+    std::vector<std::vector<uint8_t>> frames;
+    pad::Shell::Host bh;
+    bh.pushFrame = [&](std::vector<uint8_t>&& f) { frames.push_back(std::move(f)); };
+    bh.setBacklight = [](int) {};
+    bh.saveBrightness = [](int) {};
+    bh.saveSounds = [](bool) {};
+    bh.sound = [](pad::Sfx) {};
+    bh.wakeIn = [](int) {};
+    bh.modeChanged = [](pad::Mode) {};
+    pad::Shell s2(std::move(bh));
+    s2.SetStatus(ps);
+    s2.Start(true, pad::Mode::Menu);
+    for (int i = 0; i < 10; ++i) s2.DebugFocus(i % 5);
+    s2.DebugSetMode(pad::Mode::Settings);
+    s2.DebugSetMode(pad::Mode::Menu);
+    FILE* f = _wfopen((dir + L"/bench.txt").c_str(), L"wb");
+    for (const char* preset : {"slow", "medium", "faster", "veryfast", "superfast"}) {
+      video::H264Encoder enc(preset);
+      video::Chunks c;
+      LARGE_INTEGER fq, t0, t1;
+      QueryPerformanceFrequency(&fq);
+      int64_t worst = 0, total = 0;
+      size_t bytes = 0;
+      for (size_t i = 0; i < frames.size(); ++i) {
+        QueryPerformanceCounter(&t0);
+        enc.Encode(frames[i].data(), i == 0, c);
+        QueryPerformanceCounter(&t1);
+        int64_t us = (t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart;
+        if (i) worst = std::max(worst, us), total += us;
+        for (auto& ch : c) bytes += ch.size();
+      }
+      if (f) fprintf(f, "%-10s frames %zu  P avg %lld us  P worst %lld us  bytes %zu\n", preset, frames.size(),
+                     (long long)(total / (frames.size() - 1)), (long long)worst, bytes);
+    }
+    if (f) fclose(f);
+  }
 
   // Settings window (no dongle started).
   app::Controller ctl;
