@@ -84,7 +84,7 @@ void Streamer::Run() {
   std::vector<uint8_t> current;
   bool inited = false;
   int sinceIdr = 1 << 20, idrFails = 0, frameNo = 0, lastReset = -1000, pauseTicks = 0;
-  int shiftIdx = 5, resetShift = 0;
+  int resetShift = 0, failStart = 0, lastKick = -100000;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
   static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
@@ -151,10 +151,26 @@ void Streamer::Run() {
         // refinement restores the picture quality right after.
         // The P frame budgets shrink too while this lasts (a P frame the
         // pad could not take is what made it ask in the first place).
-        static constexpr int kIdrBytes[] = {5000, 3000, 1800, 1100};
-        static constexpr double kScale[] = {1.0, 0.6, 0.4, 0.3};
-        if (inited && sinceIdr < 120) idrFails = std::min(idrFails + 1, 3);
-        else idrFails = 0;
+        // (Smaller IDRs did not help: even 1.1 KB/chunk ones were refused
+        // mid-session, and they made the startup look like 144p.)
+        static constexpr int kIdrBytes[] = {5000, 5000, 5000, 5000};
+        static constexpr double kScale[] = {1.0, 0.7, 0.6, 0.6};
+        if (inited && sinceIdr < 120) {
+          if (!idrFails) failStart = frameNo;
+          idrFails = std::min(idrFails + 1, 3);
+        } else {
+          idrFails = 0;
+        }
+        // Mid-session the pad never came back from this state on its own
+        // (minutes; stream resets, other stamps or another TID changed
+        // nothing), while right after a connection it always does: after 4 s
+        // of refusals, make it reconnect.
+        // (Not in the first 15 s: the startup phase recovers by itself.)
+        if (idrFails >= 2 && failStart > 900 && frameNo - failStart > 240 && frameNo - lastKick > 1200) {
+          lastKick = frameNo;
+          ++padKicks;
+          session_.KickPad();
+        }
         // Still refused after two IDRs: the pad is stuck (seen after a 30 ms
         // radio stall: it then refused every frame, even small IDRs, for
         // minutes, while IDRs right after connecting are taken). Start the

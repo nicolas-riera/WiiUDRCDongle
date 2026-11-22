@@ -194,6 +194,8 @@ public:
     videoTid_ = videoTid_ == 5 ? 4 : 5;
   }
   int VideoTid() const { return videoTid_; }
+  // Last resort when the pad refuses every frame: make it reconnect.
+  void KickPad() { ap_.KickStations(); }
 private:
   bool vstrmInit_ = false, frameInit_ = false;
   std::atomic<int> videoTid_{5};

@@ -55,6 +55,8 @@ class AccessPoint {
   uint64_t TsfAtQpc(int64_t qpc) const;
   // Smoothed RSSI (dBm) of frames from associated stations, 0 if none yet.
   int StationRssi() const { return rssiX16_.load() / 16; }
+  // Deauthenticates every station (they reconnect by themselves).
+  void KickStations();
 
   // Callbacks
   std::function<void(const MacAddr& src, uint16_t ethertype, const uint8_t* payload, size_t len, uint64_t tsf)>

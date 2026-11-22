@@ -111,6 +111,17 @@ bool AccessPoint::Start(const ApSettings& s) {
   return true;
 }
 
+void AccessPoint::KickStations() {
+  loop_.Post([this] {
+    std::vector<MacAddr> macs;
+    {
+      std::lock_guard l(staMutex_);
+      for (auto& [m, st] : stations_) macs.push_back(m);
+    }
+    for (auto& m : macs) RemoveStation(m, true, 4);  // reason 4: inactivity
+  });
+}
+
 void AccessPoint::Stop() {
   if (!running_) return;
   std::vector<MacAddr> macs;
