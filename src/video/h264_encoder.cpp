@@ -37,7 +37,7 @@ constexpr int kMbPerChunk = kMbs / 5;  // 6 rows
 // QP ladder of the console (docs/console-stream.md): IDR frames mostly at 12,
 // changed areas enter at 18-32 (we allow up to 40 for heavy motion), then 12,
 // then 1.
-constexpr int kQpFine = 1, kQpMid = 12, kQpEntryMin = 18, kQpChangedMax = 38, kQpEntryMax = 45, kQpIdr = 12;
+constexpr int kQpFine = 1, kQpMid = 12, kQpEntryMin = 14, kQpChangedMax = 38, kQpEntryMax = 45, kQpIdr = 12;
 // Byte budgets per chunk, held macroblock by macroblock like a hardware
 // encoder's rate control: before each changed (or IDR) macroblock, the QP is
 // the finest whose predicted size fits what is left of the chunk's budget
