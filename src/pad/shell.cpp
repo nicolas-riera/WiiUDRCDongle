@@ -687,6 +687,7 @@ void Shell::Render() {
     // popup, put the last screen frame back.
     if (coveredScreen_ && host_.repeatScreen) host_.repeatScreen();
     coveredScreen_ = false;
+    screenUnder_.Reset();
     ScheduleWake();
     UpdateAnimating();
     return;
@@ -735,16 +736,29 @@ void Shell::Draw(Canvas& c) {
     }
     return;
   }
-  c.Background({0, 0, kW, kH});
-  DrawParticles(c);
-  switch (mode_) {
-    case Mode::Menu: DrawMenu(c); break;
-    case Mode::Settings: DrawSettings(c); break;
-    case Mode::Duplicate:
-      if (!dupStreaming_) DrawScreenPicker(c);
-      else c.Clear(pal::kBlack);  // under a popup
-      break;
-    default: DrawPlaceholder(c); break;
+  if (mode_ == Mode::Duplicate && dupStreaming_) {
+    // Under a popup: the duplicated screen stays visible (its last frame; the
+    // capture is held back meanwhile).
+    if (!screenUnder_ && host_.lastScreen) {
+      std::vector<uint8_t> i420, bgra;
+      if (host_.lastScreen(i420) && i420.size() == video::kI420Size) {
+        video::I420ToBgra(i420.data(), bgra);
+        rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
+                          D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+                          screenUnder_.GetAddressOf());
+      }
+    }
+    c.Clear(pal::kBlack);
+    if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
+  } else {
+    c.Background({0, 0, kW, kH});
+    DrawParticles(c);
+    switch (mode_) {
+      case Mode::Menu: DrawMenu(c); break;
+      case Mode::Settings: DrawSettings(c); break;
+      case Mode::Duplicate: DrawScreenPicker(c); break;
+      default: DrawPlaceholder(c); break;
+    }
   }
   DrawStatusBar(c);
   if (!debugLabel_.empty()) {
@@ -827,7 +841,7 @@ void Shell::DrawFocus(Canvas& c, const Item& it, float radius) {
 }
 
 void Shell::DrawStatusBar(Canvas& c) {
-  c.VGradient({0, 0, kW, kBarH}, pal::Rgb(0xffffff, 0.9f), pal::Rgb(0xeeeeee, 0.9f));
+  c.VGradient({0, 0, kW, kBarH}, pal::Rgb(0xffffff), pal::Rgb(0xeeeeee));
   c.Line({0, kBarH}, {kW, kBarH}, pal::kCardBorder);
   // Left: user picture + signal.
   D2D1_RECT_F pic{10, 5, 40, 35};

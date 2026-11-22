@@ -94,6 +94,7 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
   uvc_[13] = 16000 & 0xff;
   ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
+    Record(PAD_CMD, PORT_CMD, p, n);
     loop_.Post([this, b = Bytes(p, p + n)] { OnCmd(b.data(), b.size()); });
   });
   ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
@@ -230,6 +231,7 @@ void Session::SendCmd(uint16_t seq) {
     });
   }
   ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, pkt.data(), pkt.size(), 1);  // TID 1 like the console
+  Record(PORT_CMD, PAD_CMD, pkt.data(), pkt.size());
 }
 
 void Session::OnCmd(const uint8_t* p, size_t n) {
@@ -239,6 +241,7 @@ void Session::OnCmd(const uint8_t* p, size_t n) {
   if (type == CMD_REPLY) {  // always ack replies
     uint8_t ack[8] = {CMD_REPLY_ACK, 0, (uint8_t)qtype, (uint8_t)(qtype >> 8), 0, 0, (uint8_t)seq, (uint8_t)(seq >> 8)};
     ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, ack, sizeof(ack), 1);
+    Record(PORT_CMD, PAD_CMD, ack, sizeof(ack));
   }
   Reply cb;
   Bytes payload;
@@ -603,7 +606,7 @@ std::string Session::DumpRecent(const char* tag) {
   fwrite(hdr, 4, 6, f);
   for (auto& r : copy) {
     int64_t us = nowUs - (nowQpc - r.qpc) * 1000000 / fq;
-    bool fromPad = r.sp == 50110;
+    bool fromPad = r.sp >= 50100 && r.sp < 50200;  // pad ports are 501xx
     size_t len = 28 + r.data.size();
     uint8_t ip[28] = {0x45, 0, (uint8_t)(len >> 8), (uint8_t)len, 0, 0, 0, 0, 64, 17, 0, 0, 192, 168, 1,
                       (uint8_t)(fromPad ? 11 : 10), 192, 168, 1, (uint8_t)(fromPad ? 10 : 11)};
