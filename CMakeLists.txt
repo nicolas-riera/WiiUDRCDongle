@@ -20,10 +20,16 @@ add_library(dongle STATIC
   src/usb/modeswitch.cpp
   src/aic/aic_usb.cpp
   src/aic/wifi.cpp
+  src/core/event_loop.cpp
   src/net/ieee80211.cpp
+  src/net/crypto.cpp
+  src/net/wpa.cpp
+  src/net/wps.cpp
+  src/net/ap.cpp
+  src/net/ip.cpp
 )
 target_include_directories(dongle PUBLIC src)
-target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32)
+target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32 bcrypt)
 
 # Command-line tool for bring-up and driver management.
 add_executable(drcctl tools/drcctl.cpp)
@@ -32,3 +38,6 @@ target_link_libraries(drcctl PRIVATE dongle)
 add_custom_command(TARGET drcctl POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:drcctl>/firmware)
+
+add_executable(selftest tests/selftest.cpp)
+target_link_libraries(selftest PRIVATE dongle)
