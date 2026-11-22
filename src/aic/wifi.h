@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -122,6 +123,13 @@ class Wifi {
   std::function<void(uint16_t id, const uint8_t* param, size_t len)> onIndication;
   std::function<void(uint32_t hostIdx, uint32_t status)> onTxStatus;
 
+  // Diagnostics: ask a TX status for every data frame and count the statuses.
+  std::atomic<bool> statusAllData{false};
+  std::map<uint32_t, uint64_t> TxStatusHistogram() {
+    std::lock_guard l(statMutex_);
+    return txStatusHist_;
+  }
+
  private:
   bool SetupPipes();
   bool InitSequence();
@@ -134,6 +142,8 @@ class Wifi {
     if (log_) log_(s);
   }
 
+  std::mutex statMutex_;
+  std::map<uint32_t, uint64_t> txStatusHist_;
   std::unique_ptr<usb::WinUsbDevice> usb_;
   Logger log_;
   uint8_t epData_ = 0, epMsg_ = 0, epIn_ = 0;

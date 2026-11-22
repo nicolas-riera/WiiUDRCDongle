@@ -48,9 +48,12 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
     loop_.Post([this, b = Bytes(p, p + n)] { OnCmd(b.data(), b.size()); });
   });
   ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
-    if (n == 4 && memcmp(p, "\1\0\0\0", 4) == 0) loop_.Post([this] {
+    if (n == 4 && memcmp(p, "\1\0\0\0", 4) == 0) {
+      ++idrRequests;
+      loop_.Post([this] {
         if (onIdrRequest) onIdrRequest();
       });
+    }
   });
   ip_.BindUdp(PORT_ASTRM, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnAstrm(p, n); });
   ip_.BindUdp(PORT_VSTRM, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnVstrm(p, n); });
@@ -384,6 +387,17 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
   uint8_t format = p[0] >> 5;
   bool mono = (p[0] >> 4) & 1, isVideoFmt = (p[0] >> 2) & 1;
   if (isVideoFmt) return;
+  {
+    // Diagnostics: the pad stamps its packets with its TSF (synced to our
+    // beacons); compare with the TSF we put on video frames.
+    uint32_t padTs = (uint32_t)(p[4] | (p[5] << 8) | (p[6] << 16) | ((uint32_t)p[7] << 24));
+    int64_t now = NowMs();
+    if (now - lastTsfLog_ > 2000) {
+      lastTsfLog_ = now;
+      uint32_t local = (uint32_t)ap_.TsfNow();
+      Log(std::format("micro : horodatage pad {} / TSF local {} (écart {} µs)", padTs, local, (int32_t)(local - padTs)));
+    }
+  }
   uint16_t size = (uint16_t)((p[2] << 8) | p[3]);
   if (8 + (size_t)size > n) return;
   if (format != 0 && format != 1) {
@@ -398,9 +412,10 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
 
 // ------------------------------------------------------------------ video
 
-void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr) {
+uint64_t Session::TsfAtQpc(int64_t qpc) const { return ap_.TsfAtQpc(qpc); }
+
+void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr, uint32_t ts) {
   std::lock_guard l(videoMutex_);
-  uint32_t ts = (uint32_t)ap_.TsfNow();
   // astrm video format packet first (libdrc).
   uint8_t fmt[8 + 24] = {0x04, 0, 0, 24, 0x00, 0x00, 0x10, 0x00};  // type=video format, ts header 0x00100000
   const uint8_t body[24] = {0, 0, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0, 0};

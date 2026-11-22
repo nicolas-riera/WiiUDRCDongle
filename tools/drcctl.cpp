@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -536,48 +537,113 @@ static std::string Buttons(uint32_t b) {
   return s.empty() ? "-" : s;
 }
 
-static int CmdRun(int seconds) {
+// SMPTE-like colour bars (I420, limited range), to check that the pad decodes.
+static std::vector<uint8_t> ColorBars() {
+  // Y, U, V of white, yellow, cyan, green, magenta, red, blue, black.
+  static const uint8_t bars[8][3] = {{235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34},
+                                     {106, 202, 222}, {81, 90, 240},  {41, 240, 110}, {16, 128, 128}};
+  const int W = video::kWidth, H = video::kHeight;
+  std::vector<uint8_t> f(video::kI420Size);
+  uint8_t* u = f.data() + W * H;
+  uint8_t* v = u + (W / 2) * (H / 2);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      int b = x * 8 / W;
+      f[(size_t)y * W + x] = y > H * 3 / 4 ? (uint8_t)(16 + x * 219 / W) : bars[b][0];
+      if (!(x & 1) && !(y & 1)) {
+        size_t c = (size_t)(y / 2) * (W / 2) + x / 2;
+        u[c] = y > H * 3 / 4 ? 128 : bars[b][1];
+        v[c] = y > H * 3 / 4 ? 128 : bars[b][2];
+      }
+    }
+  return f;
+}
+
+// Draws a touch stroke as ASCII art (screen 854x480 -> 64x18 cells).
+static void DrawStroke(const std::vector<std::pair<float, float>>& pts) {
+  constexpr int W = 64, H = 18;
+  std::vector<std::string> g(H, std::string(W, '.'));
+  for (auto [x, y] : pts) {
+    int cx = std::clamp((int)(x * W), 0, W - 1), cy = std::clamp((int)(y * H), 0, H - 1);
+    g[cy][cx] = '#';
+  }
+  Out(std::format("tracé tactile : {} points", pts.size()));
+  for (auto& l : g) Out("  |" + l + "|");
+}
+
+static int CmdRun(int seconds, int idrMode, int tsShift) {
   core::Dongle d([](const std::string& s) { Out(s); });
   if (!d.hasPairing()) {
     Out("Aucun GamePad appairé : lance d'abord « drcctl pair ».");
     return 1;
   }
   if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
+  d.wifi().statusAllData = true;
+  d.video().PushFrame(ColorBars());
+  d.video().idrMode = idrMode;
+  d.video().tsShiftUs = tsShift;
   std::atomic<int> reports{0};
   std::mutex m;
   drc::InputState last;
-  d.onPadConnected = [&](const net::MacAddr& mac) { Out("GamePad connecté : " + net::MacStr(mac)); };
+  uint32_t prevButtons = 0;
+  bool prevTouch = false;
+  std::vector<std::pair<float, float>> stroke;
+  d.onPadConnected = [&](const net::MacAddr& mac) {
+    Out("GamePad connecté : " + net::MacStr(mac));
+    d.session().SetMicrophone(true);  // diagnostics: mic packets carry the pad's TSF
+  };
   d.onPadDisconnected = [] { Out("GamePad déconnecté"); };
   d.session().onInput = [&](const drc::InputState& s) {
     ++reports;
     std::lock_guard l(m);
     last = s;
+    if (s.buttons != prevButtons) {
+      uint32_t down = s.buttons & ~prevButtons;
+      if (down) Out("appui : " + Buttons(down));
+      prevButtons = s.buttons;
+    }
+    if (s.touched) stroke.emplace_back(s.touchX, s.touchY);
+    if (prevTouch && !s.touched) {
+      DrawStroke(stroke);
+      stroke.clear();
+    }
+    prevTouch = s.touched;
   };
   if (!d.StartNormal()) return 1;
   Out("En attente du GamePad (allume-le)...");
-  for (int i = 0; i < seconds * 2; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  uint64_t lastSent = 0, lastIdrReq = 0, lastIdr = 0, lastEnc = 0;
+  std::map<uint32_t, uint64_t> lastHist;
+  for (int i = 0; i < seconds / 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));
     int n = reports.exchange(0);
     if (!n) continue;
+    auto& v = d.video();
+    uint64_t sent = v.sent, idrReq = d.session().idrRequests, idr = v.idrs;
+    auto hist = d.wifi().TxStatusHistogram();
+    std::string h;
+    for (auto& [st, c] : hist)
+      if (uint64_t dc = c - lastHist[st]) h += std::format(" {:x}:{}", st, dc);
     std::lock_guard l(m);
-    Out(std::format("{:3d} rapports/s | {:<20} | G({:+.2f},{:+.2f}) D({:+.2f},{:+.2f}) | tactile {} ({:.2f},{:.2f}) | "
-                    "accel {} {} {} | gyro {} {} {} | batterie {} vol {} | vidéo {} img ({} encodées, {} IDR, {} µs)",
-                    n * 2, Buttons(last.buttons), last.lx, last.ly, last.rx, last.ry, last.touched ? "oui" : "non",
-                    last.touchX, last.touchY, last.accel[0], last.accel[1], last.accel[2], last.gyro[0], last.gyro[1],
-                    last.gyro[2], last.battery, last.volume, d.video().sent.load(), d.video().encoded.load(),
-                    d.video().idrs.load(), d.video().lastEncodeUs.load()));
+    Out(std::format("{} rapports/s | G({:+.2f},{:+.2f}) D({:+.2f},{:+.2f}) | batterie {} vol {} | vidéo {} img/s, "
+                    "{} IDR envoyées, {} demandes IDR, {} encodées | statuts TX{}",
+                    n / 2, last.lx, last.ly, last.rx, last.ry, last.battery, last.volume, (sent - lastSent) / 2,
+                    idr - lastIdr, idrReq - lastIdrReq, (v.encoded - lastEnc) / 2, h));
+    lastEnc = v.encoded;
+    lastSent = sent;
+    lastIdrReq = idrReq;
+    lastIdr = idr;
+    lastHist = hist;
   }
   d.Close();
   return 0;
 }
 
-
 // ---------------------------------------------------------------- encode-test
 // Encodes a few test frames and writes them as a standard Annex B .h264 file,
 // rebuilding the SPS/PPS/slice headers the GamePad has hard-coded (libdrc's
 // DumpH264Frame), so any decoder can check the stream.
-static int CmdEncodeTest(const std::wstring& outPath) {
-  video::H264Encoder enc;
+static int CmdEncodeTest(const std::wstring& outPath, const std::string& preset) {
+  video::H264Encoder enc(preset.c_str());
   if (!enc.ok()) {
     Out("x264 : échec d'ouverture de l'encodeur");
     return 1;
@@ -667,8 +733,8 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"pair") rc = CmdPair(argc > 2 ? usb::Narrow(argv[2]) : "");
   else if (cmd == L"sniff")
     rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
-  else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264");
-  else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120);
+  else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264", argc > 3 ? usb::Narrow(argv[3]) : "slow");
+  else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120, argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -16683);
   else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {
     Out("usage : drcctl status|install|uninstall|switch|info|boot|ap|pair [symboles]|run [secondes]");

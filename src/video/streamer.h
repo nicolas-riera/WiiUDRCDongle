@@ -28,9 +28,14 @@ class Streamer {
   void PushFrame(std::vector<uint8_t> i420);
   void ShowBlack();
   void RequestIdr() { idr_ = true; }
+  // Diagnostics: 0 = normal, 1 = answer every IDR request at once, 2 = IDR only.
+  std::atomic<int> idrMode{0};
+  // Timestamp shift vs. send time (µs). libdrc stamps a frame when it starts
+  // encoding it and sends it one tick later, i.e. about one frame in the past.
+  std::atomic<int> tsShiftUs{-16683};
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
-  std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0};
+  std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};
   std::atomic<int64_t> lastEncodeUs{0};
 
  private:

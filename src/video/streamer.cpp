@@ -74,10 +74,40 @@ void Streamer::Run() {
   std::vector<uint8_t> lastP;
   std::array<size_t, 5> lastPSizes{};
   bool staticPic = false;
+  // Frames since the last IDR. The GamePad builds the slice headers itself
+  // with a fixed idr_pic_id, so two IDR frames in a row look like the same
+  // picture to its decoder: the second one is rejected, the pad asks for
+  // another IDR, and so on. Requests arriving shortly after an IDR are most
+  // likely about frames sent before it, so they are dropped.
+  constexpr int kIdrHoldoff = 10;
+  int sinceIdr = kIdrHoldoff;
 
   const int64_t freq = QpcFreq();
   const int64_t period = freq * 1001 / 60000;  // 59.94 Hz
   int64_t next = QpcNow();
+
+  // Presentation timestamps: an exact 16683.3 µs cadence anchored on the
+  // radio TSF, slewed slowly to follow it (the pad scans its screen out in
+  // step with these, a jittery timestamp makes the picture roll).
+  bool tsAnchored = false;
+  uint32_t tsBase = 0;
+  uint64_t tsCount = 0;
+  auto NextTs = [&]() -> uint32_t {
+    uint32_t actual = (uint32_t)session_.TsfAtQpc(QpcNow()) + (uint32_t)tsShiftUs.load();
+    uint32_t ts = tsBase + (uint32_t)(tsCount * 1001000 / 60000);
+    int32_t err = (int32_t)(actual - ts);
+    if (!tsAnchored || err > 5000 || err < -5000) {
+      tsAnchored = true;
+      tsBase = actual;
+      tsCount = 0;
+      ts = actual;
+    } else if (err > 200 || err < -200) {
+      tsBase += err > 0 ? 20 : (uint32_t)-20;
+      ts += err > 0 ? 20 : (uint32_t)-20;
+    }
+    ++tsCount;
+    return ts;
+  };
 
   while (!stop_) {
     {
@@ -89,7 +119,11 @@ void Streamer::Run() {
         staticPic = false;
       }
     }
-    bool idr = idr_.exchange(false);
+    bool idr = idr_.exchange(false) || idrMode == 2;
+    if (idr && idrMode == 0 && sinceIdr < kIdrHoldoff) {
+      idr = false;
+      ++idrsDropped;
+    }
     if (idr) staticPic = false;
 
     if (staticPic) {
@@ -99,17 +133,19 @@ void Streamer::Run() {
         c[i] = {lastP.data() + o, lastPSizes[i]};
         o += lastPSizes[i];
       }
-      session_.SendVideoFrame(c, false);
+      session_.SendVideoFrame(c, false, NextTs());
       ++sent;
+      ++sinceIdr;
     } else if (!current.empty()) {
       Chunks c;
       int64_t t0 = QpcNow();
       if (enc.Encode(current.data(), idr, c)) {
         lastEncodeUs = (QpcNow() - t0) * 1000000 / freq;
-        session_.SendVideoFrame(c, idr);
+        session_.SendVideoFrame(c, idr, NextTs());
         ++sent;
         ++encoded;
         if (idr) ++idrs;
+        sinceIdr = idr ? 0 : sinceIdr + 1;
         if (!idr) {
           // Same input, same output twice in a row: the reconstruction has
           // converged and every further frame would be identical.

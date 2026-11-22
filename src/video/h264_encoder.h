@@ -18,7 +18,7 @@ using Chunks = std::array<std::span<const uint8_t>, 5>;
 
 class H264Encoder {
  public:
-  explicit H264Encoder(const char* preset = "veryfast");
+  explicit H264Encoder(const char* preset = "slow");
   ~H264Encoder();
   H264Encoder(const H264Encoder&) = delete;
   H264Encoder& operator=(const H264Encoder&) = delete;

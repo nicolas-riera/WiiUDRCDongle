@@ -47,8 +47,11 @@ class AccessPoint {
   // Data plane (thread-safe). `tid` selects the WMM queue (5 = video, 6 = voice).
   bool Send(const MacAddr& dst, uint16_t ethertype, const uint8_t* payload, size_t len, uint8_t tid = 0);
 
-  // Estimated current TSF (µs), from the latest received frame + host clock.
+  // Estimated radio TSF (µs) now / at a given QueryPerformanceCounter value.
+  // TSF - host clock offset taken from RX descriptors; host-side delays only
+  // make a sample look later, so the largest offset of the last ~1 s wins.
   uint64_t TsfNow() const;
+  uint64_t TsfAtQpc(int64_t qpc) const;
 
   // Callbacks
   std::function<void(const MacAddr& src, uint16_t ethertype, const uint8_t* payload, size_t len, uint64_t tsf)>
@@ -114,9 +117,11 @@ class AccessPoint {
 
   // TSF correlation
   mutable std::mutex tsfMutex_;
-  uint64_t tsfRef_ = 0;
-  int64_t qpcRef_ = 0;
   int64_t qpcFreq_ = 1;
+  int64_t QpcUs(int64_t qpc) const { return qpc / qpcFreq_ * 1'000'000 + qpc % qpcFreq_ * 1'000'000 / qpcFreq_; }
+  bool tsfValid_ = false;
+  int64_t offCur_ = 0, offPrev_ = 0;  // TSF - host µs, max over current / previous window
+  int64_t offWinStart_ = 0;           // host µs
 };
 
 }  // namespace net

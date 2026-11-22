@@ -69,9 +69,13 @@ class Session {
   void PushAudio(const int16_t* stereo, size_t frames);
   void SetAudioActive(bool on);
   // One encoded frame: 5 chunks of CABAC slice data (no NAL/slice header).
-  void SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr);
+  // `ts`: presentation timestamp (TSF µs, low 32 bits), regular from frame to
+  // frame: the pad paces its display on it.
+  void SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr, uint32_t ts);
 
+  uint64_t TsfAtQpc(int64_t qpc) const;  // radio TSF estimate (µs)
   const DeviceInfo& device() const { return device_; }
+  std::atomic<uint64_t> idrRequests{0};  // diagnostics
   const InputState& lastInput() const { return lastInput_; }
 
  private:
@@ -127,6 +131,7 @@ class Session {
   std::thread audioThread_;
   HANDLE audioWake_ = nullptr;  // auto-reset: audio or vibration enabled / stop
   uint16_t astrmSeq_ = 0;
+  int64_t lastTsfLog_ = 0;
 
   // video out / camera in
   std::mutex videoMutex_;

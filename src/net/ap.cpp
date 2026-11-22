@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstring>
+#include <algorithm>
 #include <format>
 
 namespace net {
@@ -130,9 +131,22 @@ void AccessPoint::Stop() {
 
 void AccessPoint::OnFrame(const aic::RxFrame& f) {
   {
+    int64_t hostUs = QpcUs(Qpc());
+    int64_t off = (int64_t)f.tsf - hostUs;
     std::lock_guard l(tsfMutex_);
-    tsfRef_ = f.tsf;
-    qpcRef_ = Qpc();
+    if (!tsfValid_) {
+      tsfValid_ = true;
+      offCur_ = offPrev_ = off;
+      offWinStart_ = hostUs;
+    } else {
+      if (hostUs - offWinStart_ > 1'000'000) {
+        offPrev_ = offCur_;
+        offCur_ = off;
+        offWinStart_ = hostUs;
+      } else if (off > offCur_) {
+        offCur_ = off;
+      }
+    }
   }
   if (!running_ || f.len < 24) return;
   const uint8_t* d = f.data;
@@ -550,10 +564,12 @@ bool AccessPoint::Send(const MacAddr& dst, uint16_t ethertype, const uint8_t* pa
   return wifi_.SendData(vif_, staIdx, qos ? tid : 0, dst, bssid_, ethertype, payload, len);
 }
 
-uint64_t AccessPoint::TsfNow() const {
+uint64_t AccessPoint::TsfNow() const { return TsfAtQpc(Qpc()); }
+
+uint64_t AccessPoint::TsfAtQpc(int64_t qpc) const {
   std::lock_guard l(tsfMutex_);
-  if (!qpcRef_) return 0;
-  return tsfRef_ + (uint64_t)((Qpc() - qpcRef_) * 1'000'000 / qpcFreq_);
+  if (!tsfValid_) return 0;
+  return (uint64_t)(QpcUs(qpc) + std::max(offCur_, offPrev_));
 }
 
 }  // namespace net

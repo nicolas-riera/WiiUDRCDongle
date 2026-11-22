@@ -405,7 +405,7 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
   d.ac = HwQueue(tid);
   d.vif_idx = vifIdx;
   d.staid = staIdx;
-  if (wantStatus || ethertype == 0x888E) d.status_desc_addr = (1u << 31) | (txStatusIdx_++ & 0xff);
+  if (wantStatus || statusAllData || ethertype == 0x888E) d.status_desc_addr = (1u << 31) | (txStatusIdx_++ & 0xff);
   return WriteData(BuildTx(d, payload, len));
 }
 
@@ -475,7 +475,13 @@ void Wifi::ParseTransfer(const uint8_t* p, size_t n) {
           HandleMessage(q + 4, len);
           break;
         case USB_TYPE_CFG_DATA_CFM:
-          if (len >= 8 && onTxStatus) onTxStatus(Get32(q + 8), Get32(q + 4));
+          if (len >= 8) {
+            {
+              std::lock_guard l(statMutex_);
+              ++txStatusHist_[Get32(q + 4)];
+            }
+            if (onTxStatus) onTxStatus(Get32(q + 8), Get32(q + 4));
+          }
           break;
         case USB_TYPE_CFG_PRINT:
           Log("fw: " + std::string((const char*)q + 4, strnlen((const char*)q + 4, len)));
