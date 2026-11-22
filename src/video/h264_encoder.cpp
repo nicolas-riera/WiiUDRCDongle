@@ -53,18 +53,15 @@ constexpr int kQpFine = 1, kQpMid = 12, kQpEntryMin = 14, kQpChangedMax = 38, kQ
 // on every frame for minutes (frozen picture, log 2026-11-22 22:21). They
 // start at 5 KB per chunk and the streamer lowers that when the pad keeps
 // asking; refinement brings the picture back to QP 12 / 1 within frames.
-// Changed areas share a 27.5 KB frame target, chunk by chunk in proportion
+// Changed areas share a 42 KB frame target, chunk by chunk in proportion
 // to their complexity, and what a chunk does not use goes to the next ones
 // (when scrolling, only the strip of new text at the bottom costs anything).
 // Refinement spends what is left of the chunk. All P budgets are scaled down
 // by the streamer while the pad is rejecting frames.
-// Chunk size is a hard pad limit: every freeze of 2026-11-22 (the pad then
-// refuses every frame until it reconnects) started right after chunks of
-// 8-10 KB, while sessions with chunks up to ~6.5 KB ran for minutes; the
-// console's P chunks stay under 6.2 KB. Chunks are kept under 6 KB: budget
-// 5.5 KB, and past 6 KB the rest of the chunk goes to QP 45.
-constexpr int kChunkRefineBits = 5500 * 8, kChunkMaxBits = 5500 * 8, kChunkHardBits = 6000 * 8, kIdrChunkBytesDefault = 5000;
-constexpr double kChangedTargetBits = 27500 * 8;
+// (Chunk size is not what freezes the pad: it froze with chunks under 6 KB
+// too, 2026-11-22 23:11.) P chunks up to 10 KB, 13 KB hard.
+constexpr int kChunkRefineBits = 8000 * 8, kChunkMaxBits = 10000 * 8, kChunkHardBits = 13000 * 8, kIdrChunkBytesDefault = 5000;
+constexpr double kChangedTargetBits = 42000 * 8;
 
 enum Kind : uint8_t { kHold, kChanged, kRefine, kIdr };
 

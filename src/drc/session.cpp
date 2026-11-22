@@ -98,6 +98,7 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
   });
   ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     if (n == 4 && memcmp(p, "\1\0\0\0", 4) == 0) {
+      Record(50110, PORT_MSG, p, n);
       ++idrRequests;
       loop_.Post([this] {
         if (onIdrRequest) onIdrRequest();
@@ -500,6 +501,7 @@ void Session::AudioThread() {
       // queues audio behind the video bursts (up to 26 ms measured) and the pad
       // drops late audio (crackles); the voice queue goes first.
       if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt.data(), pkt.size(), 6);
+      Record(PORT_ASTRM, PAD_ASTRM, pkt.data(), pkt.size());
       ++audioPackets;
     }
   }
@@ -570,6 +572,54 @@ void Session::Pace(PacedPacket p) {
   SetEvent(pacerWake_);
 }
 
+void Session::Record(uint16_t sp, uint16_t dp, const uint8_t* p, size_t n) {
+  int64_t now = QpcNow(), keep = QpcFreq() * 6;
+  std::lock_guard l(recMutex_);
+  rec_.push_back({now, sp, dp, Bytes(p, p + n)});
+  while (!rec_.empty() && now - rec_.front().qpc > keep) rec_.pop_front();
+}
+
+std::string Session::DumpRecent(const char* tag) {
+  std::deque<RecPkt> copy;
+  {
+    std::lock_guard l(recMutex_);
+    if (dumps_ >= 5 || rec_.empty()) return {};
+    ++dumps_;
+    copy = rec_;
+  }
+  char dir[MAX_PATH] = {};
+  if (!GetEnvironmentVariableA("APPDATA", dir, sizeof(dir))) return {};
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  std::string path = std::format("{}/WiiUDRCDongle/{}-{:02}{:02}{:02}.pcap", dir, tag, st.wHour, st.wMinute, st.wSecond);
+  FILE* f = fopen(path.c_str(), "wb");
+  if (!f) return {};
+  // Wall clock of each packet from its QPC time.
+  FILETIME ft;
+  GetSystemTimePreciseAsFileTime(&ft);
+  int64_t nowUs = (int64_t)((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10 - 11644473600000000ULL);
+  int64_t nowQpc = QpcNow(), fq = QpcFreq();
+  const uint32_t hdr[6] = {0xa1b2c3d4, 0x00040002, 0, 0, 65535, 101};  // raw IP
+  fwrite(hdr, 4, 6, f);
+  for (auto& r : copy) {
+    int64_t us = nowUs - (nowQpc - r.qpc) * 1000000 / fq;
+    bool fromPad = r.sp == 50110;
+    size_t len = 28 + r.data.size();
+    uint8_t ip[28] = {0x45, 0, (uint8_t)(len >> 8), (uint8_t)len, 0, 0, 0, 0, 64, 17, 0, 0, 192, 168, 1,
+                      (uint8_t)(fromPad ? 11 : 10), 192, 168, 1, (uint8_t)(fromPad ? 10 : 11)};
+    ip[20] = (uint8_t)(r.sp >> 8), ip[21] = (uint8_t)r.sp, ip[22] = (uint8_t)(r.dp >> 8), ip[23] = (uint8_t)r.dp;
+    size_t ulen = 8 + r.data.size();
+    ip[24] = (uint8_t)(ulen >> 8), ip[25] = (uint8_t)ulen;
+    const uint32_t rh[4] = {(uint32_t)(us / 1000000), (uint32_t)(us % 1000000), (uint32_t)len, (uint32_t)len};
+    fwrite(rh, 4, 4, f);
+    fwrite(ip, 1, 28, f);
+    fwrite(r.data.data(), 1, r.data.size(), f);
+  }
+  fclose(f);
+  Log("flux : enregistrement du gel écrit dans " + path);
+  return path;
+}
+
 void Session::PacerThread() {
   // Sends the queued video packets at their due time. Waits use the
   // high-resolution timer (good to ~0.5 ms), plus a short spin for the rest;
@@ -610,6 +660,7 @@ void Session::PacerThread() {
     }
     if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
     lastSent = QpcNow();
+    Record(p.srcPort, p.dstPort, p.data.data(), p.data.size());
   }
   CloseHandle(timer);
 }

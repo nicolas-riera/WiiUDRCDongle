@@ -110,6 +110,7 @@ void AudioLoopback::Run() {
     std::wstring id = devId ? devId : L"";
     ULONGLONG lastCheck = GetTickCount64();
     std::vector<int16_t> out;
+    float lastGain = 1.f;
     while (!stop_) {
       // Mute / unmute the PC device as asked (restoring the user's state).
       bool want = wantMute_;
@@ -145,10 +146,16 @@ void AudioLoopback::Run() {
       // The captured mix follows the device volume (software volume): the pad
       // gets the full level whatever the PC volume is (and its mute, which we
       // set ourselves, does not reach the capture).
+      // The slider position (scalar) is audio-tapered: 50 % is about -10 dB,
+      // so the attenuation is undone from the level in dB.
       float gain = 1.f;
       if (vol) {
-        float level = 1.f;
-        if (SUCCEEDED(vol->GetMasterVolumeLevelScalar(&level))) gain = 1.f / std::max(level, 0.05f);
+        float db = 0.f;
+        if (SUCCEEDED(vol->GetMasterVolumeLevel(&db))) gain = std::min(std::pow(10.f, -db / 20.f), 30.f);
+        if (std::abs(gain - lastGain) > 0.01f) {
+          lastGain = gain;
+          Log(std::format("son du PC : volume du périphérique {:.1f} dB, gain {:.2f}", db, gain));
+        }
       }
       BYTE* data;
       UINT32 frames;

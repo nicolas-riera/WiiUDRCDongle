@@ -164,9 +164,9 @@ void Streamer::Run() {
         // Mid-session the pad never came back from this state on its own
         // (minutes; stream resets, other stamps or another TID changed
         // nothing), while right after a connection it always does: after 4 s
-        // of refusals, make it reconnect.
+        // of refusals (1.5 s), make it reconnect.
         // (Not in the first 15 s: the startup phase recovers by itself.)
-        if (idrFails >= 2 && failStart > 900 && frameNo - failStart > 240 && frameNo - lastKick > 1200) {
+        if (idrFails >= 2 && failStart > 900 && frameNo - failStart > 90 && frameNo - lastKick > 1200) {
           lastKick = frameNo;
           ++padKicks;
           session_.KickPad();
@@ -180,6 +180,7 @@ void Streamer::Run() {
           lastReset = frameNo;
           // (Shifting our stamps by -50..+8 ms on each reset did not help,
           // 2026-11-22 22:55: the stamps are not the cause.)
+          if (frameNo - failStart < 200) session_.DumpRecent("freeze");
           encp = std::make_unique<H264Encoder>();
           session_.ResetVideoStream();
           ++streamResets;
