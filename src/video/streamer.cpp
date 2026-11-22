@@ -162,17 +162,12 @@ void Streamer::Run() {
         // from 0, first-frame flags, and a short pause before the IDR.
         if (idrFails >= 2 && frameNo - lastReset > 90) {
           lastReset = frameNo;
-          // Hypothesis under test: after a late frame the pad moves the window
-          // of stamps it accepts. Each reset tries the next offset of our video
-          // stamps (us, added to the base stamps); the one that works stays.
-          static constexpr int kShifts[] = {-16683, -33367, 8000, -8000, -50050, 0};
-          shiftIdx = (shiftIdx + 1) % 6;
-          resetShift = kShifts[shiftIdx];
-          resetShiftUs = resetShift;
+          // (Shifting our stamps by -50..+8 ms on each reset did not help,
+          // 2026-11-22 22:55: the stamps are not the cause.)
           encp = std::make_unique<H264Encoder>();
           session_.ResetVideoStream();
           ++streamResets;
-          pauseTicks = 6;
+          pauseTicks = 60;  // 1 s without video, like before a connection
         }
         encp->SetIdrChunkBytes(kIdrBytes[idrFails]);
         encp->SetBudgetScale(kScale[idrFails]);

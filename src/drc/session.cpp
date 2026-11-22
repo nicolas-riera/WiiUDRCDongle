@@ -608,7 +608,7 @@ void Session::PacerThread() {
       p = std::move(paced_.front());
       paced_.pop_front();
     }
-    if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), 5);
+    if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
     lastSent = QpcNow();
   }
   CloseHandle(timer);

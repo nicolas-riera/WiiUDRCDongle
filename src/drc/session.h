@@ -184,13 +184,19 @@ class Session {
   uint16_t vstrmSeq_ = 0;
 public:
   // Video sequence numbers and first-frame state back to a fresh stream.
+  // Also moves the video to the other TID of the video access category
+  // (5 <-> 4): if the pad's block-ack reorder window on the old TID is stuck
+  // waiting for a frame our firmware gave up on, a fresh TID starts clean.
   void ResetVideoStream() {
     std::lock_guard l(videoMutex_);
     vstrmSeq_ = 0;
     vstrmInit_ = false;
+    videoTid_ = videoTid_ == 5 ? 4 : 5;
   }
+  int VideoTid() const { return videoTid_; }
 private:
   bool vstrmInit_ = false, frameInit_ = false;
+  std::atomic<int> videoTid_{5};
   // video pacer: packets sorted by due time
   std::mutex pacerMutex_;
   std::deque<PacedPacket> paced_;
