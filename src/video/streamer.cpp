@@ -231,19 +231,7 @@ void Streamer::Run() {
       // libdrc timing the pad accepts: 10.7 ms less latency.
       const bool early = oldTiming && lowLatency;
       const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
-      uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
-      // Once in error the pad asks for an IDR on every frame and ignores an
-      // IDR stamped before its latest request (ours were stamped 10.7 ms in
-      // the past, so always "older" than the last request: it never took one
-      // mid-session, flight recorder 23:23). An IDR is stamped just after
-      // the latest request we received; later frames are stamped later still.
-      if (idr && inited) {
-        const uint32_t after = session_.lastIdrRequestTsf.load() + 1000;
-        if ((int32_t)(after - vts) > 0 && (int32_t)(after - vts) < 100000) {
-          idrStampLiftUs = (int)(after - vts);
-          vts = after;
-        }
-      }
+      const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
       ++frameNo;
       session_.SendVideoFormat(vts, oldTiming ? chunk0 : tick + vfmtDelay);
       uint64_t fb = 0;

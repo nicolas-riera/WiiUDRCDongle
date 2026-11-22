@@ -106,8 +106,6 @@ class Session {
   uint64_t TsfAtQpc(int64_t qpc) const;  // radio TSF estimate (µs)
   const DeviceInfo& device() const { return device_; }
   std::atomic<uint64_t> idrRequests{0}, audioPackets{0};  // diagnostics
-  // TSF (our estimate) when the last IDR request arrived.
-  std::atomic<uint32_t> lastIdrRequestTsf{0};
   // Diagnostics: shift added to audio timestamps (µs); INT32_MIN = send 0.
   std::atomic<int32_t> audioTsShift{0};
   std::atomic<int32_t> audioClockPpm{0};

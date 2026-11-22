@@ -99,7 +99,6 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
   ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     if (n == 4 && memcmp(p, "\1\0\0\0", 4) == 0) {
       Record(50110, PORT_MSG, p, n);
-      lastIdrRequestTsf = (uint32_t)ap_.TsfNow();
       ++idrRequests;
       loop_.Post([this] {
         if (onIdrRequest) onIdrRequest();
