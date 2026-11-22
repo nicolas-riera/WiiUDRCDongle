@@ -100,7 +100,9 @@ void Streamer::Run() {
   // 23:55:18, 2026-11-22), while 25 KB frames went on for minutes. The
   // console averages 3-4 KB per frame, p99 20 KB. Frames may average
   // kRateBytes; up to kBurstBytes more go through at once (page changes).
-  constexpr double kRateBytes = 28000, kBurstBytes = 40000, kFullFrameBytes = 42000;
+  // (28 KB / 40 KB: Ball x Pit still froze the pad after 24 frames at the
+  // 28 KB cap, flight recording 00:25:38, 2026-11-23.)
+  constexpr double kRateBytes = 20000, kBurstBytes = 30000, kFullFrameBytes = 42000;
   double bucket = 0;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
