@@ -711,6 +711,9 @@ void Controller::OnPadConnected() {
   shell_->Start(fresh, lastMode_);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
   dongle_->wifi().statusSampleEvery = 16;  // diagnostics: TX latency in the log
+  // Diagnostics: the status of every data frame, so a frame lost on air (never
+  // acked by the pad) is logged; stalls also start during still pictures.
+  dongle_->wifi().statusAllData = true;
   if (animTest) {
     SetTimer(hwnd_, kTimerAnim, 250, nullptr);
     char v[8] = {};

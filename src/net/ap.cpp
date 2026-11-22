@@ -85,6 +85,8 @@ bool AccessPoint::Start(const ApSettings& s) {
   wifi_.onTxStatus = [this](uint32_t idx, uint32_t status) {
     if (settings_.mode == ApSettings::Mode::Pairing)
       Log(std::format("statut TX #{} : 0x{:08x}", idx, status));
+    else if (!(status & 0x8))  // diagnostics: a frame the pad never acked (lost on air)
+      Log(std::format("émission : trame non acquittée #{} (statut 0x{:08x})", idx, status));
   };
 
   auto b = BuildBeacon(Bss(false));
