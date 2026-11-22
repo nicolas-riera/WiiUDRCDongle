@@ -22,6 +22,10 @@ constexpr int kWarmupS = 180;           // voltage settles after unplugging
 constexpr int kGapS = 180;              // longer without update = pad was off
 constexpr double kMaxLearnMin = 1200;   // keep ~20 h of drain history (recent weighs more)
 constexpr int kKeepHistoryS = 7 * 24 * 3600;
+constexpr double kDefaultChargePctPerH = 40;  // ~2.5 h for a full charge, until learned
+constexpr int kStateDebounceS = 5;      // a power state must last this long to count
+constexpr int kFullConfirmS = 60;       // "full" must last this long (it flaps at plug-in)
+constexpr int kDropStepS = 20;          // the displayed percentage drops 1 point per 20 s at most
 
 int64_t Now() { return (int64_t)time(nullptr); }
 
@@ -68,8 +72,26 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
   BatteryView v;
   if (!raw) return v;  // no input report yet
   bool external = (power & (drc::PWR_AC | drc::PWR_USB)) || level == 0;
-  PowerState st = (power & drc::PWR_CHARGING) ? PowerState::Charging : external ? PowerState::Full : PowerState::Battery;
+  const PowerState rs =
+      (power & drc::PWR_CHARGING) ? PowerState::Charging : external ? PowerState::Full : PowerState::Battery;
   level_ = level;
+  // Debounce: at plug-in and unplug the pad flaps between charging, full and
+  // battery for a few seconds (each "full" showed 100 %, each "battery"
+  // started a new session from inflated readings). "Full" is only believed
+  // after a minute; until then external power counts as charging.
+  if (rs != pendingSt_) {
+    pendingSt_ = rs;
+    pendingSince_ = now;
+  }
+  const int64_t held = now - pendingSince_;
+  PowerState st = state_;
+  if (rs == PowerState::Full) {
+    if (held >= kFullConfirmS) st = PowerState::Full;
+    else if (state_ == PowerState::Unknown || (state_ == PowerState::Battery && held >= kStateDebounceS))
+      st = PowerState::Charging;
+  } else if (state_ == PowerState::Unknown || held >= kStateDebounceS) {
+    st = rs;
+  }
 
   // A long gap means the pad was off: whatever ran before is over.
   if (state_ == PowerState::Battery && lastT_ && now - lastT_ > kGapS) {
@@ -100,11 +122,23 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
       sessBegin_ = now;
       sessT_ = 0;
       sessPct_ = -1;
-      sessFromFull_ = prev == PowerState::Full || prev == PowerState::Charging;
+      sessFromFull_ = prev == PowerState::Full;  // (a confirmed full charge calibrates "100 %")
       fullLearned_ = false;
       rawEma_ = 0;
       pct_ = -1;
-      if (prev == PowerState::Unknown && lastState_ == PowerState::Battery && now - lastT_ < 6 * 3600) pct_ = lastPct_;
+      afterCharge_ = prev == PowerState::Full || prev == PowerState::Charging;
+      lastDropT_ = now;
+      if (prev == PowerState::Full) {
+        pct_ = 100;
+      } else if (prev == PowerState::Charging && chargeT_ && chargePct_ >= 0) {
+        // Unplugged before full: where it started plus what the charge added
+        // (the voltage and the pad's level read high for minutes after
+        // charging: a short charge at 39 % showed 85-100 %, 2026-11-23).
+        double rate = learned_.chargePctPerH > 0 ? learned_.chargePctPerH : kDefaultChargePctPerH;
+        pct_ = std::min(100, (int)std::lround(chargePct_ + rate * (now - chargeT_) / 3600.0));
+      } else if (prev == PowerState::Unknown && lastState_ == PowerState::Battery && now - lastT_ < 6 * 3600) {
+        pct_ = lastPct_;
+      }
     }
     if (st != PowerState::Charging && prev == PowerState::Charging && st != PowerState::Full) chargeT_ = 0;
     state_ = st;
@@ -122,8 +156,22 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
       int p = PctFromRaw(level);
       int lo, hi;
       Band(level, &lo, &hi);
-      // Only goes down while on battery, unless the level proves it is higher.
-      pct_ = pct_ < 0 ? p : std::clamp(std::min(pct_, p), lo, hi);
+      // Only goes down while on battery, unless the level proves it is
+      // higher; right after a charge the readings are inflated, so they are
+      // not used until they settle. Drops are paced (1 point per 20 s at
+      // most) so a reading catching up does not show as a fall.
+      const bool settling = afterCharge_ && now - sessBegin_ < kWarmupS;
+      if (pct_ < 0) {
+        pct_ = p;
+      } else if (!settling) {
+        int target = std::clamp(std::min(pct_, p), lo, hi);
+        if (target > pct_) {
+          pct_ = target;
+        } else if (target < pct_ && now - lastDropT_ >= kDropStepS) {
+          --pct_;
+          lastDropT_ = now;
+        }
+      }
       if (!sessT_ && now - sessBegin_ >= kWarmupS) {
         sessT_ = now;
         sessPct_ = pct_;

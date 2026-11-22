@@ -82,6 +82,12 @@ class BatteryTracker {
   int64_t chargeT_ = 0;       // charge session start
   int chargePct_ = -1;        // percentage when the charge started (-1 unknown)
   int64_t lastRecord_ = 0;
+  // Power state debouncing: plugging/unplugging flaps between charging, full
+  // and battery for a few seconds.
+  PowerState pendingSt_ = PowerState::Unknown;
+  int64_t pendingSince_ = 0;
+  bool afterCharge_ = false;  // battery session right after a charge (readings inflated)
+  int64_t lastDropT_ = 0;     // last time the displayed percentage went down
 };
 
 }  // namespace app
