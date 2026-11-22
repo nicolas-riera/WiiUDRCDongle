@@ -7,6 +7,8 @@
 //   drcctl info        USB descriptors / endpoints of the Wi-Fi device
 //   drcctl boot        upload and start the Wi-Fi firmware
 #include "aic/aic_usb.h"
+#include "aic/wifi.h"
+#include "net/ieee80211.h"
 #include "usb/devenum.h"
 #include "usb/driver_install.h"
 #include "usb/modeswitch.h"
@@ -288,6 +290,72 @@ static int CmdBoot() {
   return CmdStatus();
 }
 
+// ---------------------------------------------------------------- ap (test)
+
+static bool IsRuntime(uint16_t pid) { return pid == aic::kPidRuntimeD80; }
+
+// Test: open AP on channel 36, answer probe requests, log what is received.
+static int CmdAp(int seconds, const std::string& ssid) {
+  if (!FindPresent(IsRuntime)) {
+    if (FindPresent(IsAnyStorage) && CmdSwitch() != 0) return 1;
+    if (CmdBoot() != 0) return 1;
+    if (!WaitFor(IsRuntime, 8000)) {
+      Out("la clé n'est pas revenue en 368b:8d85");
+      return 1;
+    }
+  }
+  auto d = FindPresent(IsRuntime);
+  auto dev = OpenWinUsb(*d);
+  if (!dev) return 1;
+  aic::Wifi wifi(std::move(dev), [](const std::string& s) { Out(s); });
+  if (!wifi.Start()) {
+    Out("échec de l'initialisation radio");
+    return 1;
+  }
+  uint8_t vif = 0;
+  if (!wifi.AddInterface(aic::lmac::MM_AP, wifi.mac(), &vif)) return 1;
+
+  net::BssConfig bss;
+  bss.bssid = wifi.mac();
+  bss.ssid = ssid;
+  bss.channel = 36;
+  auto bcn = net::BuildBeacon(bss);
+  aic::ApConfig ap;
+  ap.freq = 5180;
+  ap.beacon = bcn.frame;
+  ap.timOffset = bcn.timOffset;
+  ap.timLen = bcn.timLen;
+  ap.basicRates = {0x8c, 0x98, 0xb0};
+  aic::lmac::apm_start_cfm cfm{};
+  if (!wifi.StartAp(vif, ap, &cfm)) return 1;
+  Out(std::format("point d'accès « {} » sur le canal 36 (vif {}, bcmc sta {})", ssid, cfm.vif_idx, cfm.bcmc_idx));
+
+  std::atomic<int> frames{0}, probes{0};
+  wifi.onFrame = [&](const aic::RxFrame& f) {
+    int n = ++frames;
+    if (f.len < 24) return;
+    uint8_t fc = f.data[0];
+    auto src = net::MacAt(f.data + 10);
+    if (fc == net::FC_PROBE_REQ) {
+      ++probes;
+      auto resp = net::BuildProbeResponse(bss, src);
+      wifi.SendMgmt(vif, 0xFF, resp.data(), resp.size());
+    }
+    if (n <= 40 || fc != net::FC_PROBE_REQ)
+      Out(std::format("rx fc=0x{:02x} de {} len={} rssi={} tsf={} freq={} mpdu={} vif={} sta={}", fc,
+                      net::MacStr(src), f.len, f.rssi, f.tsf, f.freq, f.isMpdu, f.vif, f.sta));
+  };
+  wifi.onIndication = [](uint16_t id, const uint8_t*, size_t len) {
+    Out(std::format("indication 0x{:04X} ({} octets)", id, len));
+  };
+  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  Out(std::format("{} trames reçues dont {} probe requests", frames.load(), probes.load()));
+  wifi.onFrame = nullptr;
+  wifi.StopAp(vif);
+  wifi.Stop();
+  return 0;
+}
+
 // ---------------------------------------------------------------- main
 
 int wmain(int argc, wchar_t** argv) {
@@ -303,8 +371,9 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"switch") rc = CmdSwitch();
   else if (cmd == L"info") rc = CmdInfo();
   else if (cmd == L"boot") rc = CmdBoot();
+  else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {
-    Out("usage : drcctl status|install|uninstall|switch|info|boot");
+    Out("usage : drcctl status|install|uninstall|switch|info|boot|ap [secondes] [ssid]");
     rc = 2;
   }
   if (g_logFile) fclose(g_logFile);

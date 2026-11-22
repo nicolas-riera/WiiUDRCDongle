@@ -36,6 +36,10 @@ class WinUsbDevice {
   // Blocking (with timeout) transfers. Return Win32 error code, 0 on success.
   DWORD Write(uint8_t ep, const void* data, uint32_t len, uint32_t timeoutMs);
   DWORD Read(uint8_t ep, void* data, uint32_t len, uint32_t* transferred, uint32_t timeoutMs);
+  // Asynchronous read: returns 0 or ERROR_IO_PENDING; completion via ov->hEvent.
+  DWORD ReadAsync(uint8_t ep, void* data, uint32_t len, OVERLAPPED* ov);
+  DWORD GetResult(OVERLAPPED* ov, uint32_t* transferred, bool wait);
+
   DWORD SetPipePolicyBool(uint8_t ep, ULONG policy, bool value);
   DWORD AbortPipe(uint8_t ep);
   DWORD FlushPipe(uint8_t ep);
@@ -49,7 +53,6 @@ class WinUsbDevice {
 
   HANDLE file_ = INVALID_HANDLE_VALUE;
   WINUSB_INTERFACE_HANDLE wu_ = nullptr;
-  HANDLE event_ = nullptr;
   USB_DEVICE_DESCRIPTOR devDesc_{};
   USB_INTERFACE_DESCRIPTOR ifDesc_{};
   std::vector<Pipe> pipes_;

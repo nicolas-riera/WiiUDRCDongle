@@ -16,7 +16,6 @@ std::unique_ptr<WinUsbDevice> WinUsbDevice::Open(const std::wstring& path, std::
     if (error) *error = std::format(L"WinUsb_Initialize: erreur {}", GetLastError());
     return nullptr;
   }
-  d->event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
   ULONG got = 0;
   WinUsb_GetDescriptor(d->wu_, USB_DEVICE_DESCRIPTOR_TYPE, 0, 0, (PUCHAR)&d->devDesc_, sizeof(d->devDesc_), &got);
@@ -36,7 +35,6 @@ std::unique_ptr<WinUsbDevice> WinUsbDevice::Open(const std::wstring& path, std::
 WinUsbDevice::~WinUsbDevice() {
   if (wu_) WinUsb_Free(wu_);
   if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
-  if (event_) CloseHandle(event_);
 }
 
 std::wstring WinUsbDevice::StringDescriptor(uint8_t index) {
@@ -56,15 +54,21 @@ uint8_t WinUsbDevice::FindPipe(bool in, USBD_PIPE_TYPE type) const {
 
 DWORD WinUsbDevice::Transfer(bool in, uint8_t ep, void* data, uint32_t len, uint32_t* transferred,
                              uint32_t timeoutMs) {
+  // One event per calling thread: reads and writes may run concurrently.
+  struct ThreadEvent {
+    HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ~ThreadEvent() { CloseHandle(h); }
+  };
+  thread_local ThreadEvent ev;
   OVERLAPPED ov{};
-  ov.hEvent = event_;
-  ResetEvent(event_);
+  ov.hEvent = ev.h;
+  ResetEvent(ev.h);
   ULONG done = 0;
   BOOL ok = in ? WinUsb_ReadPipe(wu_, ep, (PUCHAR)data, len, nullptr, &ov)
                : WinUsb_WritePipe(wu_, ep, (PUCHAR)data, len, nullptr, &ov);
   DWORD err = ok ? 0 : GetLastError();
   if (!ok && err != ERROR_IO_PENDING) return err;
-  if (WaitForSingleObject(event_, timeoutMs) == WAIT_TIMEOUT) {
+  if (WaitForSingleObject(ev.h, timeoutMs) == WAIT_TIMEOUT) {
     WinUsb_AbortPipe(wu_, ep);
     WinUsb_GetOverlappedResult(wu_, &ov, &done, TRUE);
     return ERROR_TIMEOUT;
@@ -80,6 +84,19 @@ DWORD WinUsbDevice::Write(uint8_t ep, const void* data, uint32_t len, uint32_t t
 
 DWORD WinUsbDevice::Read(uint8_t ep, void* data, uint32_t len, uint32_t* transferred, uint32_t timeoutMs) {
   return Transfer(true, ep, data, len, transferred, timeoutMs);
+}
+
+DWORD WinUsbDevice::ReadAsync(uint8_t ep, void* data, uint32_t len, OVERLAPPED* ov) {
+  ResetEvent(ov->hEvent);
+  if (WinUsb_ReadPipe(wu_, ep, (PUCHAR)data, len, nullptr, ov)) return 0;
+  return GetLastError();
+}
+
+DWORD WinUsbDevice::GetResult(OVERLAPPED* ov, uint32_t* transferred, bool wait) {
+  ULONG done = 0;
+  DWORD err = WinUsb_GetOverlappedResult(wu_, ov, &done, wait ? TRUE : FALSE) ? 0 : GetLastError();
+  if (transferred) *transferred = done;
+  return err;
 }
 
 DWORD WinUsbDevice::SetPipePolicyBool(uint8_t ep, ULONG policy, bool value) {

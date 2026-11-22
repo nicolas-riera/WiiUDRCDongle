@@ -19,6 +19,8 @@ add_library(dongle STATIC
   src/usb/winusb_device.cpp
   src/usb/modeswitch.cpp
   src/aic/aic_usb.cpp
+  src/aic/wifi.cpp
+  src/net/ieee80211.cpp
 )
 target_include_directories(dongle PUBLIC src)
 target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32)
