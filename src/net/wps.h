@@ -39,6 +39,7 @@ class Registrar {
   // Feeds an EAP packet from the enrollee; returns the EAP packet to send (may be empty).
   Bytes OnEap(const uint8_t* eap, size_t len);
 
+  bool started() const { return begun_; }  // Begin() was called
   bool succeeded() const { return state_ == State::Done; }
   bool failed() const { return state_ == State::Failed; }
 
@@ -65,6 +66,7 @@ class Registrar {
   MacAddr enrollee_;
   Logger log_;
   State state_ = State::Identity;
+  bool begun_ = false;
   uint8_t eapId_ = 0;
   Bytes frag_;  // reassembly of fragmented WSC messages
 

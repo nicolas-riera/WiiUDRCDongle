@@ -18,13 +18,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace net {
 
 struct ApSettings {
   enum class Mode { Normal, Pairing } mode = Mode::Normal;
-  uint8_t channel = 36;
+  uint8_t channel = 44;  // the console's channel in the reference capture
   // Normal mode: hidden SSID, WPA2-PSK with Nintendo selectors.
   std::string ssid;                // "WiiU" + hex(bssid)
   std::array<uint8_t, 32> psk{};   // raw PSK (= PMK)
@@ -72,6 +73,8 @@ class AccessPoint {
     core::EventLoop::TimerId retryTimer = 0;
     int retries = 0;
     std::chrono::steady_clock::time_point lastSeen;
+    std::array<int, 17> lastDataSeq;  // per TID (16 = non-QoS), duplicate detection
+    Station() { lastDataSeq.fill(-1); }
   };
 
   void OnFrame(const aic::RxFrame& f);           // RX thread
@@ -79,6 +82,7 @@ class AccessPoint {
   void OnEapol(const MacAddr& src, std::vector<uint8_t> body);  // loop
   void HandleProbe(const uint8_t* f, size_t n);
   void HandleAuth(const uint8_t* f, size_t n);
+  void HandleAction(const uint8_t* f, size_t n);
   void HandleAssoc(const uint8_t* f, size_t n, bool reassoc);
   void RemoveStation(const MacAddr& mac, bool sendDeauth, uint16_t reason = 3);
   void SendEapol(Station& st, uint8_t type, const std::vector<uint8_t>& body);
@@ -94,6 +98,8 @@ class AccessPoint {
   core::EventLoop& loop_;
   Logger log_;
   ApSettings settings_;
+  std::map<MacAddr, int> mgmtSeq_;  // last management sequence control per source (loop thread)
+  std::set<std::string> probesSeen_;  // pairing diagnostics: (mac, ssid) already logged
   MacAddr bssid_{};
   uint8_t vif_ = 0xFF;
   bool ifaceAdded_ = false;

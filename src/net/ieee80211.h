@@ -33,7 +33,8 @@ struct BssConfig {
   uint16_t beaconInterval = 100;
   uint8_t dtimPeriod = 3;
   bool rsn = false;           // WPA2-PSK CCMP with Nintendo selectors (a4:c0:e1)
-  std::vector<uint8_t> wpsIe; // complete vendor IE (dd ...) when pairing
+  std::vector<uint8_t> wpsIe;      // beacon WPS IE (dd ...) when pairing
+  std::vector<uint8_t> probeWpsIe; // probe response WPS IE (dd ...) when pairing
 };
 
 struct Beacon {

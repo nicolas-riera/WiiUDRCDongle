@@ -69,7 +69,8 @@ Wifi::~Wifi() {
 
 // ------------------------------------------------------------------ lifecycle
 
-bool Wifi::Start() {
+bool Wifi::SetupPipes() {
+  if (epIn_) return true;
   // Endpoints: first bulk OUT = data, second bulk OUT = messages, bulk IN.
   for (const auto& p : usb_->pipes()) {
     if (p.type != UsbdPipeTypeBulk) continue;
@@ -83,14 +84,19 @@ bool Wifi::Start() {
   }
   if (!epIn_ || !epData_) {
     Log("endpoints introuvables");
+    epIn_ = 0;
     return false;
   }
   if (!epMsg_) epMsg_ = epData_;
   usb_->SetPipePolicyBool(epData_, SHORT_PACKET_TERMINATE, true);
   usb_->SetPipePolicyBool(epMsg_, SHORT_PACKET_TERMINATE, true);
   usb_->SetPipePolicyBool(epIn_, ALLOW_PARTIAL_READS, true);
-  usb_->FlushPipe(epIn_);
+  return true;
+}
 
+bool Wifi::Start() {
+  if (!SetupPipes()) return false;
+  usb_->FlushPipe(epIn_);
   ResetEvent(stopEvent_);
   rxThread_ = std::thread(&Wifi::RxThread, this);
   if (!InitSequence()) {
@@ -98,6 +104,16 @@ bool Wifi::Start() {
     return false;
   }
   return true;
+}
+
+bool Wifi::Reboot() {
+  // DBG_START_APP with HOST_START_APP_REBOOT: the chip resets after `delay` ms
+  // and comes back through the ROM bootloader. No confirmation is waited for:
+  // the device drops off the bus.
+  if (!SetupPipes()) return false;
+  const uint32_t prm[2] = {2000 /* delay ms */, 3 /* HOST_START_APP_REBOOT */};
+  constexpr uint16_t kDbgStartAppReq = (TASK_DBG << 10) | 13;
+  return Request(kDbgStartAppReq, TASK_DBG, prm, sizeof(prm), 0);
 }
 
 void Wifi::Stop() {
@@ -256,7 +272,9 @@ bool Wifi::StartAp(uint8_t vifIdx, const ApConfig& cfg, apm_start_cfm* cfm) {
   r.tim_len = cfg.timLen;
   r.bcn_int = cfg.beaconInterval;
   r.flags = CONTROL_PORT_HOST | (cfg.wpa2 ? WPA_WPA2_IN_USE : 0);
-  r.ctrl_port_ethertype = 0x888E;
+  // Network byte order (cfg80211 passes a __be16), like hostdesc.ethertype:
+  // the firmware compares the two raw to let EAPOL through a closed port.
+  r.ctrl_port_ethertype = 0x8E88;
   r.vif_idx = vifIdx;
   if (!Request(APM_START_REQ, TASK_APM, r, APM_START_CFM, cfm)) return false;
   if (cfm->status) {
@@ -351,12 +369,22 @@ static std::vector<uint8_t> BuildTx(const hostdesc& d, const uint8_t* payload, s
   return buf;
 }
 
+namespace {
+// The descriptor's `ac` field selects the hardware TX queue (rwnx_tid2hwq):
+// BK 0, BE 1, VI 2, VO 3. Management frames go on VO.
+uint8_t HwQueue(uint8_t tid) {
+  static const uint8_t kTid2Hwq[8] = {1, 0, 0, 1, 2, 2, 3, 3};
+  return tid < 8 ? kTid2Hwq[tid] : 3;
+}
+}  // namespace
+
 bool Wifi::SendMgmt(uint8_t vifIdx, uint8_t staIdx, const uint8_t* frame, size_t len, bool wantStatus) {
   hostdesc d{};
   d.packet_len = (uint16_t)len;
   d.vif_idx = vifIdx;
   d.staid = staIdx;
   d.tid = 0xFF;
+  d.ac = HwQueue(0xFF);
   d.flags = TXU_CNTRL_MGMT | TXU_CNTRL_MGMT_NO_CCK;
   // Action (0xd0), assoc resp (0x10), reassoc resp (0x30) are confirmed in the
   // vendor driver; the firmware may expect that.
@@ -374,6 +402,7 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
   ToMacAddr(d.eth_src_addr, src);
   d.ethertype = (uint16_t)((ethertype >> 8) | (ethertype << 8));  // network order, as in skb
   d.tid = tid;
+  d.ac = HwQueue(tid);
   d.vif_idx = vifIdx;
   d.staid = staIdx;
   if (wantStatus || ethertype == 0x888E) d.status_desc_addr = (1u << 31) | (txStatusIdx_++ & 0xff);

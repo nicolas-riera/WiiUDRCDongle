@@ -45,7 +45,11 @@ void Attr16(Bytes& b, uint16_t type, uint16_t v) {
   uint8_t x[2] = {(uint8_t)(v >> 8), (uint8_t)v};
   Attr(b, type, Span(x, 2));
 }
+// WPS 2.0 "Version2" vendor extension. The reference AP (drc-hostap, the
+// config known to pair GamePads) is built without CONFIG_WPS2, so stay WPS 1.0.
+constexpr bool kWps2 = false;
 void WfaExt(Bytes& b) {
+  if (!kWps2) return;
   const uint8_t v[] = {0x00, 0x37, 0x2a, 0x00 /* Version2 */, 0x01, 0x20};
   Attr(b, ATTR_VENDOR_EXT, Span(v, sizeof(v)));
 }
@@ -89,11 +93,13 @@ Bytes BuildWpsIe(const Config& c, bool probeResp) {
     Attr8(a, ATTR_RESPONSE_TYPE, 0x03);  // AP
     Attr(a, ATTR_UUID_E, Span(c.uuid));
     DeviceAttrs(a, c);
-    Attr16(a, ATTR_CONFIG_METHODS, kConfigMethods);
-    Attr8(a, ATTR_RF_BANDS, 0x02);  // 5 GHz
+    Attr16(a, ATTR_CONFIG_METHODS, kConfigMethods);  // (no RF Bands: single-band AP, as hostapd)
   }
   WfaExt(a);
-  Bytes ie = {EID_VENDOR, (uint8_t)(4 + a.size()), 0x00, 0x50, 0xf2, 0x04};
+  // The console tags its WPS IE with Nintendo's OUI (a4:c0:e1, type f4)
+  // instead of the WFA one (00:50:f2:04); a GamePad in SYNC mode ignores APs
+  // that only carry the standard IE. Content is plain WPS 1.0.
+  Bytes ie = {EID_VENDOR, (uint8_t)(4 + a.size()), 0xa4, 0xc0, 0xe1, 0xf4};
   ie.insert(ie.end(), a.begin(), a.end());
   return ie;
 }
@@ -104,6 +110,7 @@ Registrar::Registrar(const Config& c, const MacAddr& enrollee, Logger log)
 // ------------------------------------------------------------------ EAP
 
 Bytes Registrar::Begin() {
+  begun_ = true;
   state_ = State::Identity;
   Bytes e = {1, ++eapId_, 0, 5, 1};  // Request / Identity
   return e;

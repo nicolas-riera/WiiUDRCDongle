@@ -43,6 +43,7 @@ class Dongle {
   static std::filesystem::path StoreDir();
 
   drc::Session& session() { return *session_; }
+  aic::Wifi& wifi() { return *wifi_; }
   net::AccessPoint& ap() { return *ap_; }
   EventLoop& loop() { return loop_; }
 

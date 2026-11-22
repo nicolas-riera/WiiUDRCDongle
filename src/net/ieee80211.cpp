@@ -44,7 +44,7 @@ std::vector<uint8_t> RsnIeNintendo() {
           0xa4, 0xc0, 0xe1, 0x04,  // group: CCMP (Nintendo OUI)
           0x01, 0x00, 0xa4, 0xc0, 0xe1, 0x04,  // pairwise: CCMP
           0x01, 0x00, 0xa4, 0xc0, 0xe1, 0x02,  // AKM: PSK
-          0x0c, 0x00};             // RSN capabilities: 16 PTKSA replay counters (WMM)
+          0x08, 0x00};             // RSN capabilities, as the console (4 PTKSA replay counters)
 }
 
 std::vector<uint8_t> HtCapIe() {
@@ -71,7 +71,7 @@ std::vector<uint8_t> WmmParamIe() {
   struct Ac { uint8_t aci, aifsn, ecwmin, ecwmax; uint16_t txop; };
   const Ac acs[4] = {{0, 2, 4, 5, 47}, {1, 7, 4, 10, 0}, {2, 3, 4, 5, 94}, {3, 3, 4, 5, 47}};  // BE BK VI VO
   std::vector<uint8_t> f = {EID_VENDOR, 24, 0x00, 0x50, 0xf2, 0x02, 0x01, 0x01,
-                            0x80,  // QoS info: U-APSD supported, param set count 0
+                            0x86,  // QoS info: U-APSD supported, param set count 6 (as the console)
                             0x00}; // reserved
   for (const Ac& a : acs) {
     f.push_back((uint8_t)((a.aci << 5) | a.aifsn));
@@ -91,7 +91,10 @@ static void PutFixed(std::vector<uint8_t>& f, const BssConfig& c) {
   f.push_back((uint8_t)(cap >> 8));
 }
 
-static void PutTail(std::vector<uint8_t>& f, const BssConfig& c) {
+// IE order and vendor IEs copied from a real console (Broadcom-based):
+//   beacon:     [TIM] RSN HTcap HTop 00:90:4c(7) [WPS] 00:10:18 WMM
+//   probe resp:       RSN HTcap HTop [a4:c0:e1:f5, WPS full] 00:10:18 WMM
+static void PutTail(std::vector<uint8_t>& f, const BssConfig& c, bool probe) {
   if (c.rsn) {
     auto r = RsnIeNintendo();
     f.insert(f.end(), r.begin(), r.end());
@@ -100,7 +103,13 @@ static void PutTail(std::vector<uint8_t>& f, const BssConfig& c) {
   f.insert(f.end(), ht.begin(), ht.end());
   auto op = HtOpIe(c.channel);
   f.insert(f.end(), op.begin(), op.end());
-  f.insert(f.end(), c.wpsIe.begin(), c.wpsIe.end());
+  if (!probe) f.insert(f.end(), {EID_VENDOR, 8, 0x00, 0x90, 0x4c, 0x07, 0x00, 0x45, 0x55, 0x17});
+  const auto& wps = probe && !c.probeWpsIe.empty() ? c.probeWpsIe : c.wpsIe;
+  if (!wps.empty()) {
+    if (probe) f.insert(f.end(), {EID_VENDOR, 5, 0xa4, 0xc0, 0xe1, 0xf5, 0x00});
+    f.insert(f.end(), wps.begin(), wps.end());
+  }
+  f.insert(f.end(), {EID_VENDOR, 9, 0x00, 0x10, 0x18, 0x02, 0x00, 0x00, 0x04, 0x00, 0x00});
   auto wmm = WmmParamIe();
   f.insert(f.end(), wmm.begin(), wmm.end());
 }
@@ -118,11 +127,10 @@ Beacon BuildBeacon(const BssConfig& c) {
     f.insert(f.end(), c.ssid.begin(), c.ssid.end());
   auto rates = RatesIe();
   f.insert(f.end(), rates.begin(), rates.end());
-  Ie(f, EID_DS, {c.channel});
   b.timOffset = (uint16_t)f.size();
   Ie(f, EID_TIM, {0, c.dtimPeriod, 0, 0});
   b.timLen = 6;
-  PutTail(f, c);
+  PutTail(f, c, false);
   return b;
 }
 
@@ -135,8 +143,7 @@ std::vector<uint8_t> BuildProbeResponse(const BssConfig& c, const MacAddr& dst) 
   f.insert(f.end(), c.ssid.begin(), c.ssid.end());
   auto rates = RatesIe();
   f.insert(f.end(), rates.begin(), rates.end());
-  Ie(f, EID_DS, {c.channel});
-  PutTail(f, c);
+  PutTail(f, c, true);
   return f;
 }
 

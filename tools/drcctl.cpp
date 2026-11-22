@@ -6,6 +6,9 @@
 //   drcctl switch      switch storage mode -> Wi-Fi mode
 //   drcctl info        USB descriptors / endpoints of the Wi-Fi device
 //   drcctl boot        upload and start the Wi-Fi firmware
+//   drcctl pair [code] pairing AP (WPS), code = 4 digits 0-3
+//   drcctl run [s]     normal AP, print GamePad input
+//   drcctl sniff [canal] [secondes] [ap]  monitor mode: dump GamePad (40:d2:8a) frames
 #include "aic/aic_usb.h"
 #include "aic/wifi.h"
 #include "core/dongle.h"
@@ -22,6 +25,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -30,7 +36,10 @@ using usb::DevNode;
 
 static FILE* g_logFile = nullptr;
 
-static void Out(const std::string& s) {
+static void Out(const std::string& s0) {
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  std::string s = std::format("{:02}:{:02}:{:02}.{:03} {}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, s0);
   std::fputs((s + "\n").c_str(), stdout);
   std::fflush(stdout);
   if (g_logFile) {
@@ -377,11 +386,140 @@ static int CmdPair(std::string symbols) {
   Out("Sur le GamePad : appuie sur SYNC (au dos), puis touche ces symboles :");
   Out("        " + core::SymbolsToText(symbols) + "   (code " + symbols + ")");
   Out("");
-  for (int i = 0; i < 180 && result < 0; ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
-  if (result < 0) Out("pas d'appairage au bout de 3 minutes");
+  for (int i = 0; i < 300 && result < 0; ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+  if (result < 0) Out("pas d'appairage au bout de 5 minutes");
   std::this_thread::sleep_for(std::chrono::seconds(1));
   d.Close();
   return result == 1 ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- sniff (diagnostic)
+
+static std::string HexBytes(const uint8_t* p, size_t n) {
+  std::string s;
+  for (size_t i = 0; i < n; ++i) s += std::format("{:02x}", p[i]);
+  return s;
+}
+
+// Monitor interface on one channel; dumps every frame sent by a Nintendo
+// device (GamePad: 40:d2:8a, consoles: 9c:e6:35 / 40:d2:8a...), and a summary
+// of the rest. With "ap", the pairing AP runs at the same time (code 0123).
+static int CmdSniff(int channel, int seconds, bool withAp) {
+  core::Dongle d([](const std::string& s) { Out(s); });
+  if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
+  auto& wifi = d.wifi();
+  if (withAp && channel != 0 && !d.StartPairing("0123")) return 1;
+
+  uint8_t monVif = 0;
+  aic::MacAddr monMac = wifi.mac();
+  monMac[0] |= 0x02;  // locally administered, distinct from the AP
+  monMac[5] ^= 0x01;
+  if (!wifi.AddInterface(aic::lmac::MM_MONITOR, monMac, &monVif)) {
+    Out("impossible d'ajouter l'interface moniteur");
+    return 1;
+  }
+  #pragma pack(push, 1)
+  struct MonCfg {
+    uint8_t band, type;
+    uint16_t prim20, center1, center2;
+    int8_t txPower;
+    uint8_t flags;
+    uint8_t chanSet, uf, autoReply;
+  };
+  #pragma pack(pop)
+  auto tune = [&](int ch) {
+    MonCfg mon{};
+    uint16_t freq = (uint16_t)(ch > 14 ? 5000 + 5 * ch : 2407 + 5 * ch);
+    mon.band = ch > 14 ? 1 : 0;
+    mon.type = 0;  // 20 MHz
+    mon.prim20 = mon.center1 = freq;
+    mon.txPower = 20;
+    mon.chanSet = 1;
+    std::vector<uint8_t> cfm;
+    if (!wifi.Request(0x1411 /* ME_CONFIG_MONITOR_REQ */, aic::lmac::TASK_ME, &mon, sizeof(mon), 0x1412, &cfm))
+      Out(std::format("ME_CONFIG_MONITOR canal {} sans confirmation", ch));
+  };
+  // channel 0 = hop over the 5 GHz channels (no AP possible then).
+  static const int kHop[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 149, 153, 157, 161, 165};
+  const bool hop = channel == 0;
+  tune(hop ? kHop[0] : channel);
+  uint32_t filter = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << 10) |
+                    (1u << 13) | (1u << 15) | (1u << 17) | (1u << 24) | (1u << 26) | (1u << 28) | (1u << 29);
+  if (!wifi.Request(0x000E /* MM_SET_FILTER_REQ */, aic::lmac::TASK_MM, &filter, sizeof(filter), 0x000F))
+    Out("MM_SET_FILTER sans confirmation");
+  Out(std::format("écoute {} pendant {} s{}", hop ? std::string("de tous les canaux 5 GHz") : std::format("du canal {}", channel), seconds,
+                  withAp ? " avec le point d'accès d'appairage (code ♠♥♦♣)" : ""));
+
+  std::mutex m;
+  std::set<std::string> seen;
+  std::map<std::string, int> counts;
+  auto prev = wifi.onFrame;
+  wifi.onFrame = [&, prev](const aic::RxFrame& f) {
+    if (prev) prev(f);
+    if (f.len < 24) return;
+    const uint8_t* p = f.data;
+    uint8_t type = (p[0] >> 2) & 3, sub = p[0] >> 4;
+    auto a2 = net::MacAt(p + 10);
+    bool nintendo = (a2[0] == 0x40 && a2[1] == 0xd2 && a2[2] == 0x8a) || (a2[0] == 0x9c && a2[1] == 0xe6 && a2[2] == 0x35);
+    std::lock_guard l(m);
+    counts[std::format("type {} sub {:x}", type, sub)]++;
+    // Any frame carrying a WPS IE (an enrollee's probe requests have one), or a
+    // Nintendo vendor IE (a4:c0:e1), whatever the source MAC.
+    bool wps = false;
+    if (type == 0 && (sub == 4 || sub == 0 || sub == 2)) {
+      size_t o = 24 + (sub == 0 ? 4 : sub == 2 ? 10 : 0);
+      for (size_t i = o; i + 2 <= f.len && i + 2 + p[i + 1] <= f.len; i += 2 + p[i + 1])
+        if (p[i] == 221 && p[i + 1] >= 4 &&
+            ((p[i + 2] == 0x00 && p[i + 3] == 0x50 && p[i + 4] == 0xf2 && p[i + 5] == 0x04) ||
+             (p[i + 2] == 0xa4 && p[i + 3] == 0xc0 && p[i + 4] == 0xe1)))
+          wps = true;
+    }
+    if (type == 0 && sub == 4) {
+      std::string ssid;
+      if (f.len > 26 && p[24] == 0) ssid.assign((const char*)p + 26, std::min<size_t>(p[25], f.len - 26));
+      counts[std::format("sonde {} « {} » {} MHz", net::MacStr(a2), ssid, f.freq)]++;
+    }
+    if (!nintendo && !wps && !(type == 0 && sub == 5 && memcmp(p + 10, wifi.mac().data(), 6) == 0)) return;
+    // Dedupe on the frame body (skip header seq/duration).
+    std::string key = std::format("{:02x}", p[0]) + HexBytes(p + 4, 18) + HexBytes(p + 24, f.len - 24);
+    if (!seen.insert(key).second) return;
+    Out(std::format("[{}] fc={:02x}{:02x} de {} à {} bssid {} len={} rssi={} freq={} vif={}", f.tsf, p[0], p[1],
+                    net::MacStr(a2), net::MacStr(net::MacAt(p + 4)), net::MacStr(net::MacAt(p + 16)), f.len, f.rssi,
+                    f.freq, f.vif));
+    size_t off = 24;
+    if (type == 0 && (sub == 5 || sub == 8)) off += 12;  // probe resp / beacon fixed fields
+    if (type == 0 && sub == 0) off += 4;                 // assoc req
+    if (type == 0 && sub == 0xb) off += 6;               // auth
+    if (type != 0) {
+      Out("   corps " + HexBytes(p + 24, std::min<size_t>(f.len - 24, 64)));
+      return;
+    }
+    for (size_t i = off; i + 2 <= f.len;) {
+      uint8_t id = p[i], len = p[i + 1];
+      if (i + 2 + len > f.len) break;
+      std::string txt;
+      if (id == 0) txt = " « " + std::string((const char*)p + i + 2, len) + " »";
+      Out(std::format("   IE {:3} len {:3}: {}{}", id, len, HexBytes(p + i + 2, len), txt));
+      i += 2 + len;
+    }
+  };
+  if (hop) {
+    // 120 ms per channel: longer than a beacon interval (~102 ms).
+    for (int i = 0, n = seconds * 1000 / 120; i < n; ++i) {
+      tune(kHop[i % std::size(kHop)]);
+      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    }
+  } else {
+    for (int i = 0; i < seconds; ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+  wifi.onFrame = prev;
+  {
+    std::lock_guard l(m);
+    for (auto& [k, v] : counts) Out(std::format("{} : {}", k, v));
+  }
+  wifi.RemoveInterface(monVif);
+  d.Close();
+  return 0;
 }
 
 static std::string Buttons(uint32_t b) {
@@ -446,6 +584,8 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"info") rc = CmdInfo();
   else if (cmd == L"boot") rc = CmdBoot();
   else if (cmd == L"pair") rc = CmdPair(argc > 2 ? usb::Narrow(argv[2]) : "");
+  else if (cmd == L"sniff")
+    rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
   else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120);
   else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {

@@ -74,6 +74,9 @@ class Wifi {
   // Starts the RX thread and runs the firmware init sequence.
   bool Start();
   void Stop();
+  // Asks the running firmware to reset the chip (back to the ROM bootloader).
+  // Used when a previous process left the firmware in an unknown state.
+  bool Reboot();
 
   const MacAddr& mac() const { return mac_; }
   const std::string& firmwareVersion() const { return fwVersion_; }
@@ -120,6 +123,7 @@ class Wifi {
   std::function<void(uint32_t hostIdx, uint32_t status)> onTxStatus;
 
  private:
+  bool SetupPipes();
   bool InitSequence();
   void RxThread();
   void ParseTransfer(const uint8_t* p, size_t n);

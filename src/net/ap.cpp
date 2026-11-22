@@ -62,8 +62,10 @@ BssConfig AccessPoint::Bss(bool forProbe) const {
     c.hideSsid = !forProbe;
     c.rsn = true;
   } else {
-    c.ssid = "WiiU" + Hex(bssid_) + Hex(bssid_, 11) + "_STA1";
-    c.wpsIe = wps::BuildWpsIe(wpsConfig, forProbe);
+    // Console format: "WiiU" + MAC truncated to 11 hex digits + full MAC + "_STA1".
+    c.ssid = "WiiU" + Hex(bssid_, 11) + Hex(bssid_) + "_STA1";
+    c.wpsIe = wps::BuildWpsIe(wpsConfig, false);      // short, as the console's beacon
+    c.probeWpsIe = wps::BuildWpsIe(wpsConfig, true);  // full, in probe responses
   }
   return c;
 }
@@ -71,12 +73,18 @@ BssConfig AccessPoint::Bss(bool forProbe) const {
 bool AccessPoint::Start(const ApSettings& s) {
   if (running_) Stop();
   settings_ = s;
+  probesSeen_.clear();
+  mgmtSeq_.clear();
   bssid_ = wifi_.mac();
   if (!ifaceAdded_) {
     if (!wifi_.AddInterface(aic::lmac::MM_AP, bssid_, &vif_)) return false;
     ifaceAdded_ = true;
   }
   wifi_.onFrame = [this](const aic::RxFrame& f) { OnFrame(f); };
+  wifi_.onTxStatus = [this](uint32_t idx, uint32_t status) {
+    if (settings_.mode == ApSettings::Mode::Pairing)
+      Log(std::format("statut TX #{} : 0x{:08x}", idx, status));
+  };
 
   auto b = BuildBeacon(Bss(false));
   aic::ApConfig cfg;
@@ -137,13 +145,24 @@ void AccessPoint::OnFrame(const aic::RxFrame& f) {
     return;
   }
   if (type != 2) return;
-  if ((fc1 & 0x03) != 0x01) return;  // must be ToDS
   MacAddr src = MacAt(d + 10);
+  if (settings_.mode == ApSettings::Mode::Pairing) {
+    // Diagnostics (pairing traffic is tiny): every data frame we receive.
+    std::string hex;
+    for (size_t i = 24; i < std::min<size_t>(f.len, 48); ++i) hex += std::format("{:02x}", d[i]);
+    Log(std::format("données de {} fc={:02x}{:02x} len={} mpdu={} sta={} : {}", MacStr(src), fc0, fc1, f.len, f.isMpdu,
+                    f.sta, hex));
+  }
+  if ((fc1 & 0x03) != 0x01) return;  // must be ToDS
   {
     std::lock_guard l(staMutex_);
     auto it = stations_.find(src);
     if (it == stations_.end()) return;
     it->second.lastSeen = std::chrono::steady_clock::now();
+    int sc = d[22] | (d[23] << 8);
+    int tid = (fc0 & 0x80) && f.len >= 26 ? (d[24] & 0x0f) : 16;
+    if (it->second.lastDataSeq[tid] == sc) return;  // retransmission / duplicate
+    it->second.lastDataSeq[tid] = sc;
   }
   if (!(fc0 & 0x08) && (fc0 & 0xf0) == 0x40) return;  // null data (no QoS)
   size_t hdr = 24;
@@ -169,6 +188,14 @@ void AccessPoint::OnFrame(const aic::RxFrame& f) {
 
 void AccessPoint::OnMgmt(std::vector<uint8_t> f) {
   if (!running_) return;
+  // Duplicate detection (802.11 §10.3.2.14): a retransmission carries the same
+  // sequence control as the frame already received.
+  if (f[0] != FC_PROBE_REQ && f[0] != FC_BEACON) {
+    int sc = f[22] | (f[23] << 8);
+    auto [it, fresh] = mgmtSeq_.try_emplace(MacAt(f.data() + 10), sc);
+    if (!fresh && it->second == sc) return;
+    it->second = sc;
+  }
   switch (f[0]) {
     case FC_PROBE_REQ:
       HandleProbe(f.data(), f.size());
@@ -181,6 +208,9 @@ void AccessPoint::OnMgmt(std::vector<uint8_t> f) {
       break;
     case FC_REASSOC_REQ:
       HandleAssoc(f.data(), f.size(), true);
+      break;
+    case FC_ACTION:
+      HandleAction(f.data(), f.size());
       break;
     case FC_DISASSOC:
     case FC_DEAUTH: {
@@ -201,9 +231,37 @@ void AccessPoint::HandleProbe(const uint8_t* f, size_t n) {
   BssConfig c = Bss(true);
   bool wildcard = !ssid || ssid->empty();
   bool match = ssid && ssid->size() == c.ssid.size() && memcmp(ssid->data(), c.ssid.data(), c.ssid.size()) == 0;
-  if (settings_.mode == ApSettings::Mode::Normal ? !match : !(wildcard || match)) return;
+  bool answer = settings_.mode == ApSettings::Mode::Normal ? match : (wildcard || match);
+  if (settings_.mode == ApSettings::Mode::Pairing) {
+    // Diagnostics: log each (station, SSID) pair once.
+    std::string who = MacStr(MacAt(f + 10)) + " « " + (ssid ? std::string(ssid->begin(), ssid->end()) : "") + " »";
+    if (probesSeen_.insert(who).second)
+      Log(std::format("sonde de {}{}", who, answer ? "" : " (ignorée)"));
+  }
+  if (!answer) return;
   auto resp = BuildProbeResponse(c, MacAt(f + 10));
   wifi_.SendMgmt(vif_, 0xFF, resp.data(), resp.size());
+}
+
+void AccessPoint::HandleAction(const uint8_t* f, size_t n) {
+  // Block Ack setup (category 3). The GamePad asks for an RX agreement right
+  // after associating; the fullmac firmware doesn't answer, so decline it
+  // (status 37): the GamePad then sends without aggregation, which is all
+  // standard 802.11. Its few uplink packets don't need A-MPDU.
+  if (n < 24 + 9 || f[24] != 3 || f[25] != 0) return;  // ADDBA Request only
+  MacAddr src = MacAt(f + 10);
+  uint8_t sta = 0xFF;
+  {
+    std::lock_guard l(staMutex_);
+    auto it = stations_.find(src);
+    if (it == stations_.end()) return;
+    sta = it->second.staIdx;
+  }
+  std::vector<uint8_t> r;
+  PutMgmtHeader(r, FC_ACTION, src, bssid_, bssid_);
+  r.insert(r.end(), {3, 1, f[26], 37, 0, f[27], f[28], f[29], f[30]});  // ADDBA Response: token, status, params, timeout
+  wifi_.SendMgmt(vif_, sta, r.data(), r.size());
+  Log(std::format("{} : demande Block Ack (TID {}) refusée", MacStr(src), (f[27] >> 2) & 0x0f));
 }
 
 void AccessPoint::HandleAuth(const uint8_t* f, size_t n) {
@@ -308,16 +366,22 @@ void AccessPoint::HandleAssoc(const uint8_t* f, size_t n, bool reassoc) {
   }
   if (!inactivityTimer_) inactivityTimer_ = loop_.After(3s, [this] { CheckInactivity(); });
 
-  // Kick off the security exchange shortly after the association response.
-  loop_.After(20ms, [this, src] {
+  // Kick off the security exchange. WPA: message 1 right after the
+  // association response (as the console). WPS: the GamePad sends EAPOL-Start
+  // about 1 s after associating and the console waits for it; only start the
+  // EAP exchange ourselves if it doesn't come.
+  bool wps = settings_.mode == ApSettings::Mode::Pairing;
+  loop_.After(wps ? 2000ms : 20ms, [this, src] {
     std::lock_guard l(staMutex_);
     auto it = stations_.find(src);
     if (it == stations_.end()) return;
     Station& s = it->second;
-    if (s.wpa)
+    if (s.wpa) {
       SendEapol(s, 3, s.wpa->Message1());
-    else if (s.wps)
+    } else if (s.wps) {
+      if (s.wps->started()) return;  // EAPOL-Start already received
       SendEapol(s, 0, s.wps->Begin());
+    }
     ArmRetry(src);
   });
 }
@@ -332,7 +396,10 @@ void AccessPoint::SendEapol(Station& st, uint8_t type, const std::vector<uint8_t
     frame = {1, type, (uint8_t)(body.size() >> 8), (uint8_t)body.size()};  // EAPOL v1 (Wii U pairing config)
     frame.insert(frame.end(), body.begin(), body.end());
   }
-  wifi_.SendData(vif_, st.staIdx, 7, st.mac, bssid_, kEthEapol, frame.data(), frame.size());
+  bool ok = wifi_.SendData(vif_, st.staIdx, 7, st.mac, bssid_, kEthEapol, frame.data(), frame.size());
+  if (settings_.mode == ApSettings::Mode::Pairing)
+    Log(std::format("EAPOL type {} ({} octets) envoyé à {} (sta {}){}", type, frame.size(), MacStr(st.mac), st.staIdx,
+                    ok ? "" : " : ÉCHEC USB"));
 }
 
 void AccessPoint::ArmRetry(const MacAddr& mac) {

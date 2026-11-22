@@ -14,7 +14,11 @@ class WinUsbDevice;
 // Storage mode bound to WinUSB: we speak Bulk-Only Transport ourselves.
 DWORD EjectViaBulkOnly(WinUsbDevice& dev);
 
-// Storage mode bound to USBSTOR: IOCTL_STORAGE_EJECT_MEDIA on the child disk.
+// Storage mode bound to USBSTOR: IOCTL_STORAGE_EJECT_MEDIA on the child disk;
+// falls back to EjectViaPnp when the disk can't be opened (not admin).
 DWORD EjectViaStorageStack(const std::wstring& usbInstanceId);
+
+// "Safely remove hardware" on the USB device node. Works without admin.
+DWORD EjectViaPnp(const std::wstring& usbInstanceId);
 
 }  // namespace usb

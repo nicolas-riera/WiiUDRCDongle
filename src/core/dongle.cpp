@@ -44,15 +44,19 @@ std::unique_ptr<usb::WinUsbDevice> OpenWinUsb(const DevNode& d, std::string& err
     err = std::format("{:04x}:{:04x} n'utilise pas WinUSB (installer le pilote)", d.vid, d.pid);
     return nullptr;
   }
-  auto path = usb::GetWinUsbPath(d.instanceId);
-  if (!path) {
-    err = "interface WinUSB introuvable";
-    return nullptr;
-  }
+  // Right after a re-enumeration the device node shows up before its WinUSB
+  // interface is registered/openable: retry for a moment.
   std::wstring werr;
-  auto dev = usb::WinUsbDevice::Open(*path, &werr);
-  if (!dev) err = usb::Narrow(werr);
-  return dev;
+  for (int i = 0; i < 25; ++i) {
+    if (auto path = usb::GetWinUsbPath(d.instanceId)) {
+      if (auto dev = usb::WinUsbDevice::Open(*path, &werr)) return dev;
+    } else {
+      werr = L"interface WinUSB introuvable";
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  err = usb::Narrow(werr);
+  return nullptr;
 }
 
 std::string Hex(const uint8_t* p, size_t n) {
@@ -115,6 +119,18 @@ bool Dongle::SavePairing() const {
 
 bool Dongle::Open(const std::filesystem::path& fwDir) {
   std::string err;
+  // 0. Firmware already running (left by a previous process): its state is
+  //    unknown (AP/stations still configured, stack already started), so
+  //    reset the chip and boot it again from scratch.
+  if (auto rt = FindAic(IsRuntime); rt && !FindAic(IsRom) && !FindAic(IsStorage)) {
+    Log("firmware déjà actif : redémarrage de la puce");
+    if (auto dev = OpenWinUsb(*rt, err)) {
+      aic::Wifi w(std::move(dev), nullptr);
+      w.Reboot();
+    }
+    if (!WaitFor([](uint16_t v, uint16_t p) { return IsRom(v, p) || IsStorage(v, p); }, 10000))
+      Log("pas de redémarrage : on tente l'init telle quelle");
+  }
   // 1. Storage mode -> Wi-Fi mode.
   if (auto st = FindAic(IsStorage)) {
     Log("clé en mode stockage : passage en mode Wi-Fi");
