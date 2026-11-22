@@ -8,6 +8,8 @@
 //   drcctl boot        upload and start the Wi-Fi firmware
 #include "aic/aic_usb.h"
 #include "aic/wifi.h"
+#include "core/dongle.h"
+#include "net/crypto.h"
 #include "net/ieee80211.h"
 #include "usb/devenum.h"
 #include "usb/driver_install.h"
@@ -356,6 +358,78 @@ static int CmdAp(int seconds, const std::string& ssid) {
   return 0;
 }
 
+// ---------------------------------------------------------------- pair / run
+
+static int CmdPair(std::string symbols) {
+  if (symbols.size() != 4 || symbols.find_first_not_of("0123") != std::string::npos) {
+    uint8_t r[4];
+    net::crypto::Random(r, 4);
+    symbols.clear();
+    for (uint8_t b : r) symbols += (char)('0' + (b & 3));
+  }
+  core::Dongle d([](const std::string& s) { Out(s); });
+  if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
+  std::atomic<int> result{-1};
+  d.onPairingDone = [&](bool ok) { result = ok ? 1 : 0; };
+  if (!d.StartPairing(symbols)) return 1;
+  Out("");
+  Out("=== Appairage ===");
+  Out("Sur le GamePad : appuie sur SYNC (au dos), puis touche ces symboles :");
+  Out("        " + core::SymbolsToText(symbols) + "   (code " + symbols + ")");
+  Out("");
+  for (int i = 0; i < 180 && result < 0; ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+  if (result < 0) Out("pas d'appairage au bout de 3 minutes");
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  d.Close();
+  return result == 1 ? 0 : 1;
+}
+
+static std::string Buttons(uint32_t b) {
+  static const std::pair<uint32_t, const char*> names[] = {
+      {drc::BTN_A, "A"}, {drc::BTN_B, "B"}, {drc::BTN_X, "X"}, {drc::BTN_Y, "Y"}, {drc::BTN_L, "L"},
+      {drc::BTN_R, "R"}, {drc::BTN_ZL, "ZL"}, {drc::BTN_ZR, "ZR"}, {drc::BTN_PLUS, "+"}, {drc::BTN_MINUS, "-"},
+      {drc::BTN_HOME, "HOME"}, {drc::BTN_UP, "HAUT"}, {drc::BTN_DOWN, "BAS"}, {drc::BTN_LEFT, "GAUCHE"},
+      {drc::BTN_RIGHT, "DROITE"}, {drc::BTN_L3, "L3"}, {drc::BTN_R3, "R3"}, {drc::BTN_TV, "TV"}, {drc::BTN_SYNC, "SYNC"}};
+  std::string s;
+  for (auto& [m, n] : names)
+    if (b & m) s += std::string(s.empty() ? "" : " ") + n;
+  return s.empty() ? "-" : s;
+}
+
+static int CmdRun(int seconds) {
+  core::Dongle d([](const std::string& s) { Out(s); });
+  if (!d.hasPairing()) {
+    Out("Aucun GamePad appairé : lance d'abord « drcctl pair ».");
+    return 1;
+  }
+  if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
+  std::atomic<int> reports{0};
+  std::mutex m;
+  drc::InputState last;
+  d.onPadConnected = [&](const net::MacAddr& mac) { Out("GamePad connecté : " + net::MacStr(mac)); };
+  d.onPadDisconnected = [] { Out("GamePad déconnecté"); };
+  d.session().onInput = [&](const drc::InputState& s) {
+    ++reports;
+    std::lock_guard l(m);
+    last = s;
+  };
+  if (!d.StartNormal()) return 1;
+  Out("En attente du GamePad (allume-le)...");
+  for (int i = 0; i < seconds * 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    int n = reports.exchange(0);
+    if (!n) continue;
+    std::lock_guard l(m);
+    Out(std::format("{:3d} rapports/s | {:<20} | G({:+.2f},{:+.2f}) D({:+.2f},{:+.2f}) | tactile {} ({:.2f},{:.2f}) | "
+                    "accel {} {} {} | gyro {} {} {} | batterie {} vol {}",
+                    n * 2, Buttons(last.buttons), last.lx, last.ly, last.rx, last.ry, last.touched ? "oui" : "non",
+                    last.touchX, last.touchY, last.accel[0], last.accel[1], last.accel[2], last.gyro[0], last.gyro[1],
+                    last.gyro[2], last.battery, last.volume));
+  }
+  d.Close();
+  return 0;
+}
+
 // ---------------------------------------------------------------- main
 
 int wmain(int argc, wchar_t** argv) {
@@ -371,9 +445,11 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"switch") rc = CmdSwitch();
   else if (cmd == L"info") rc = CmdInfo();
   else if (cmd == L"boot") rc = CmdBoot();
+  else if (cmd == L"pair") rc = CmdPair(argc > 2 ? usb::Narrow(argv[2]) : "");
+  else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120);
   else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {
-    Out("usage : drcctl status|install|uninstall|switch|info|boot|ap [secondes] [ssid]");
+    Out("usage : drcctl status|install|uninstall|switch|info|boot|ap|pair [symboles]|run [secondes]");
     rc = 2;
   }
   if (g_logFile) fclose(g_logFile);

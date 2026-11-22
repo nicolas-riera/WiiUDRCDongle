@@ -27,6 +27,9 @@ add_library(dongle STATIC
   src/net/wps.cpp
   src/net/ap.cpp
   src/net/ip.cpp
+  src/drc/input.cpp
+  src/drc/session.cpp
+  src/core/dongle.cpp
 )
 target_include_directories(dongle PUBLIC src)
 target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32 bcrypt)
