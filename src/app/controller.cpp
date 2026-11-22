@@ -1079,18 +1079,29 @@ bool Controller::UninstallDriver() {
 // Plugs / unplugs the emulated Pro Controller on a worker thread (usbip
 // attach takes a moment).
 void Controller::SetVirtualPad(bool on) {
+  // Never waits here (UI thread): usbip attach can take seconds, and once
+  // hung forever, freezing the whole app. One worker applies the latest wish;
+  // a call while it runs only updates the wish.
   vpadWanted_ = on;
-  if (vpadThread_.joinable()) vpadThread_.join();
-  vpadThread_ = std::thread([this, on] {
-    std::wstring err;
-    if (on && vpadWanted_) {
-      if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
-      else Log("manette virtuelle branchée");
-    } else if (!on) {
-      vpad_->Unplug();
+  if (vpadBusy_.exchange(true)) return;
+  if (vpadThread_.joinable()) vpadThread_.join();  // already finished (not busy)
+  vpadThread_ = std::thread([this] {
+    for (;;) {
+      bool want = vpadWanted_;
+      std::wstring err;
+      if (want) {
+        if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
+        else Log("manette virtuelle branchée");
+      } else {
+        vpad_->Unplug();
+      }
+      status_.vpadError = err;
+      Post(kMsgVpad);
+      if (want != vpadWanted_) continue;  // changed meanwhile
+      vpadBusy_ = false;
+      // A wish that arrived between the check and the flag is ours to apply.
+      if (want == vpadWanted_ || vpadBusy_.exchange(true)) break;
     }
-    status_.vpadError = err;
-    Post(kMsgVpad);
   });
 }
 

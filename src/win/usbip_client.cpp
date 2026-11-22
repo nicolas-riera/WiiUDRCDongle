@@ -10,6 +10,8 @@
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <algorithm>
+#include <vector>
 
 namespace win {
 
@@ -63,19 +65,45 @@ bool RunUsbIp(const UsbIpClient& c, const std::wstring& args, std::wstring* outp
   HANDLE rd, wr;
   if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
   SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-  STARTUPINFOW si{sizeof(si)};
-  si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdOutput = si.hStdError = wr;
+  // Only the output pipe is inherited (not our sockets or other handles).
+  SIZE_T attrSize = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+  std::vector<uint8_t> attrBuf(attrSize);
+  auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+  InitializeProcThreadAttributeList(attrs, 1, 0, &attrSize);
+  UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &wr, sizeof(wr), nullptr, nullptr);
+  STARTUPINFOEXW si{};
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = wr;
+  si.lpAttributeList = attrs;
   PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + c.exe + L"\" " + args;
-  BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                           nullptr, nullptr, &si.StartupInfo, &pi);
+  DeleteProcThreadAttributeList(attrs);
   CloseHandle(wr);
   std::string out;
+  bool timedOut = false;
   if (ok) {
+    // Read what is available while waiting for the process, 15 s at most:
+    // a stuck usbip.exe is killed instead of blocking the caller forever.
+    const ULONGLONG deadline = GetTickCount64() + 15000;
     char buf[512];
-    DWORD n;
-    while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) out.append(buf, n);
-    WaitForSingleObject(pi.hProcess, 15000);
+    for (;;) {
+      bool exited = WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0;
+      DWORD avail = 0, n = 0;
+      while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail &&
+             ReadFile(rd, buf, (DWORD)std::min<size_t>(sizeof(buf), avail), &n, nullptr) && n)
+        out.append(buf, n);
+      if (exited) break;
+      if (GetTickCount64() > deadline) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+        timedOut = true;
+        break;
+      }
+    }
   }
   CloseHandle(rd);
   DWORD code = 1;
@@ -85,6 +113,7 @@ bool RunUsbIp(const UsbIpClient& c, const std::wstring& args, std::wstring* outp
     CloseHandle(pi.hThread);
   }
   while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+  if (timedOut) out += out.empty() ? "no answer after 15 s" : " (no answer after 15 s)";
   if (output) *output = Widen(out);
   return ok && code == 0;
 }

@@ -145,7 +145,7 @@ class Controller {
   snd::Archive sounds_;
   std::unique_ptr<snd::Player> player_;
   std::thread vpadThread_;
-  std::atomic<bool> vpadWanted_{false};
+  std::atomic<bool> vpadWanted_{false}, vpadBusy_{false};
   void SetVirtualPad(bool on);
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;
