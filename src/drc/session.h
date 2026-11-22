@@ -196,6 +196,8 @@ public:
   int VideoTid() const { return videoTid_; }
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
+  // Largest delay of a video packet behind its due time since last read (us).
+  std::atomic<int64_t> maxVideoLagUs{0};
   // Writes the last ~6 s of stream traffic (video, video format, audio sent;
   // IDR requests received) as a raw-IP pcap in %APPDATA%/WiiUDRCDongle for
   // tools/drc_analyze.py. Returns the path ("" if nothing was written).

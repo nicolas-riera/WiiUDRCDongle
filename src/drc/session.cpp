@@ -660,6 +660,7 @@ void Session::PacerThread() {
     }
     if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
     lastSent = QpcNow();
+    if (int64_t lag = (lastSent - p.due) * 1000000 / f; lag > maxVideoLagUs.load()) maxVideoLagUs = lag;
     Record(p.srcPort, p.dstPort, p.data.data(), p.data.size());
   }
   CloseHandle(timer);

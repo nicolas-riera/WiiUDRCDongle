@@ -41,7 +41,8 @@ class Streamer {
   // still being refined, totals of refined macroblocks and reused skip frames.
   std::atomic<int> lastQpEntry{0}, pendingMbs{0}, idrChunkBytes{0};
   std::atomic<uint64_t> streamResets{0};
-  std::atomic<int> onTimeScalePct{100};  // P budget kept so that frames leave within their period
+  std::atomic<int> onTimeScalePct{100};
+  std::atomic<int64_t> maxLagUs{0};  // worst video packet lag behind its due time (diagnostics)  // P budget kept so that frames leave within their period
   std::atomic<int> resetShiftUs{0};  // stamp offset chosen by the last stream reset
   std::atomic<uint64_t> padKicks{0};  // reconnections forced because the pad refused every frame  // stream restarted because the pad refused every frame
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
