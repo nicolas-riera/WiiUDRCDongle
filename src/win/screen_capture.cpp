@@ -1,4 +1,5 @@
 #include "win/screen_capture.h"
+#include "video/convert.h"
 
 #include <d2d1.h>
 #include <d3d11_1.h>
@@ -59,7 +60,7 @@ std::vector<MonitorInfo> ListMonitors() {
         m.rect = mi.rcMonitor;
         m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
         auto it = c.names->find(mi.szDevice);
-        m.name = it != c.names->end() && !it->second.empty() ? it->second : std::wstring(L"Écran");
+        m.name = it != c.names->end() && !it->second.empty() ? it->second : std::wstring(L"Ã‰cran");
         c.v->push_back(m);
         return TRUE;
       },
@@ -155,7 +156,7 @@ void ScreenCapture::Run() {
                         D3D11_SDK_VERSION, &dev, nullptr, &ctx);
     HRESULT hr = dev ? output->DuplicateOutput(dev.Get(), &dup) : E_FAIL;
     if (FAILED(hr)) {
-      Log(std::format("capture d'écran : impossible de dupliquer l'écran (0x{:08x}), nouvel essai", (uint32_t)hr));
+      Log(std::format("capture d'Ã©cran : impossible de dupliquer l'Ã©cran (0x{:08x}), nouvel essai", (uint32_t)hr));
       for (int i = 0; i < 10 && !stop_; ++i) Sleep(100);
       continue;
     }
@@ -181,7 +182,10 @@ void ScreenCapture::Run() {
                                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
           &d2);
 
-    // GPU scaling + BGRA -> NV12 (BT.601, 16-235).
+    // GPU scaling to 854x480 BGRA, then BGRA -> I420 on the CPU with 2x2
+    // averaged chroma (video::BgraToI420). The video processor's own NV12
+    // output left red/blue fringes on every edge (chroma sited/sampled off the
+    // luma, 2026-11-23); it stays as a fallback.
     ComPtr<ID3D11VideoDevice> vdev;
     ComPtr<ID3D11VideoContext> vctx;
     dev.As(&vdev);
@@ -192,7 +196,11 @@ void ScreenCapture::Run() {
                                           D3D11_VIDEO_USAGE_PLAYBACK_NORMAL};
     if (vdev) vdev->CreateVideoProcessorEnumerator(&cd, &ven);
     if (ven) vdev->CreateVideoProcessor(ven.Get(), 0, &vp);
-    D3D11_TEXTURE2D_DESC od{kW, kH, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    UINT outFmtFlags = 0;
+    const bool bgraOut = ven && SUCCEEDED(ven->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM, &outFmtFlags)) &&
+                         (outFmtFlags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT);
+    D3D11_TEXTURE2D_DESC od{kW, kH, 1, 1, bgraOut ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_NV12, {1, 0},
+                            D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
     ComPtr<ID3D11Texture2D> nv12, staging;
     dev->CreateTexture2D(&od, nullptr, &nv12);
     od.Usage = D3D11_USAGE_STAGING;
@@ -208,14 +216,18 @@ void ScreenCapture::Run() {
       vdev->CreateVideoProcessorInputView(composed.Get(), ven.Get(), &ivd, &iv);
     }
     if (!vp || !ov || !iv || !staging || !d2) {
-      Log("capture d'écran : processeur vidéo indisponible");
+      Log("capture d'Ã©cran : processeur vidÃ©o indisponible");
       for (int i = 0; i < 20 && !stop_; ++i) Sleep(100);
       continue;
     }
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE in{}, out{};
     in.RGB_Range = 0;  // full
-    out.YCbCr_Matrix = 0;  // BT.601
-    out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    if (bgraOut) {
+      out.RGB_Range = 0;  // full-range RGB out, converted by BgraToI420
+    } else {
+      out.YCbCr_Matrix = 0;  // BT.601
+      out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    }
     vctx->VideoProcessorSetStreamColorSpace(vp.Get(), 0, &in);
     vctx->VideoProcessorSetOutputColorSpace(vp.Get(), &out);
     // A rotated (portrait) screen is duplicated in the panel's own orientation:
@@ -243,13 +255,14 @@ void ScreenCapture::Run() {
     vctx->VideoProcessorSetOutputTargetRect(vp.Get(), TRUE, &all);
     vctx->VideoProcessorSetStreamDestRect(vp.Get(), 0, TRUE, &dst);
     D3D11_VIDEO_COLOR black{};
-    black.YCbCr = {16 / 255.f, 0.5f, 0.5f, 1.f};
-    vctx->VideoProcessorSetOutputBackgroundColor(vp.Get(), TRUE, &black);
+    if (bgraOut) black.RGBA = {0.f, 0.f, 0.f, 1.f};
+    else black.YCbCr = {16 / 255.f, 0.5f, 0.5f, 1.f};
+    vctx->VideoProcessorSetOutputBackgroundColor(vp.Get(), bgraOut ? FALSE : TRUE, &black);
     vctx->VideoProcessorSetStreamFrameFormat(vp.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     vctx->VideoProcessorSetStreamAutoProcessingMode(vp.Get(), 0, FALSE);
-    Log(std::format("screen capture: {}x{} rotation {}, desktop ({},{})-({},{}), picture {}x{} at ({},{})", W, H,
+    Log(std::format("screen capture: {}x{} rotation {}, desktop ({},{})-({},{}), picture {}x{} at ({},{}), {}", W, H,
                     (int)dd.Rotation, mon_.rect.left, mon_.rect.top, mon_.rect.right, mon_.rect.bottom, dw, dh,
-                    dst.left, dst.top));
+                    dst.left, dst.top, bgraOut ? "BGRA out" : "NV12 out (fallback)"));
 
     // Pointer.
     bool ptrVisible = false;
@@ -344,6 +357,16 @@ void ScreenCapture::Run() {
       if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) continue;
       std::vector<uint8_t> i420((size_t)kW * kH * 3 / 2);
       const uint8_t* src = (const uint8_t*)m.pData;
+      if (bgraOut) {
+        video::BgraToI420(src, (int)m.RowPitch, i420);
+        ctx->Unmap(staging.Get(), 0);
+        {
+          std::lock_guard l(lastMutex_);
+          last_ = i420;
+        }
+        onFrame_(std::move(i420));
+        continue;
+      }
       for (int y = 0; y < kH; ++y) memcpy(&i420[(size_t)y * kW], src + (size_t)y * m.RowPitch, kW);
       const uint8_t* uv = src + (size_t)m.RowPitch * kH;
       uint8_t* U = i420.data() + kW * kH;
