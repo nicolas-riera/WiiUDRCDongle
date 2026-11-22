@@ -188,6 +188,20 @@ class Wifi {
   std::vector<uint8_t> cfmData_;
 
   std::mutex txMutex_;
+  // Data writes are queued (up to kTxSlots in flight) instead of waiting for
+  // each one: a synchronous write took ~0.5 ms, which capped the video at
+  // ~30 KB per frame period (2026-11-22). Two in flight: 16 sent bursts the
+  // dongle could not keep up with.
+  static constexpr int kTxSlots = 2;
+  struct TxSlot {
+    OVERLAPPED ov{};
+    std::vector<uint8_t> buf;
+    bool busy = false;
+  };
+  std::array<TxSlot, kTxSlots> txSlots_{};
+  int txHead_ = 0;
+  void CompleteTx(TxSlot& s, DWORD waitMs);  // txMutex_ held
+  void DrainTx();
   std::atomic<uint32_t> txStatusIdx_{0};
 
   MacAddr mac_{};
