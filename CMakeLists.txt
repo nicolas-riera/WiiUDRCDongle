@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(WiiUDRCDongle LANGUAGES CXX)
+project(WiiUDRCDongle LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,9 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 if(MSVC)
-  add_compile_options(/W4 /utf-8 /permissive- /Zc:__cplusplus)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/Zc:__cplusplus>")
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 endif()
+
+add_subdirectory(third_party/drc-x264)
 
 # Dongle backend: USB plumbing (enumeration, driver install, WinUSB, mode switch)
 # and the AIC8800 chip driver.
@@ -29,10 +31,12 @@ add_library(dongle STATIC
   src/net/ip.cpp
   src/drc/input.cpp
   src/drc/session.cpp
+  src/video/h264_encoder.cpp
+  src/video/streamer.cpp
   src/core/dongle.cpp
 )
 target_include_directories(dongle PUBLIC src)
-target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32 bcrypt)
+target_link_libraries(dongle PUBLIC x264 setupapi cfgmgr32 newdev winusb shell32 ole32 bcrypt)
 
 # Command-line tool for bring-up and driver management.
 add_executable(drcctl tools/drcctl.cpp)

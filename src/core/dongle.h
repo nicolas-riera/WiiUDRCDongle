@@ -6,6 +6,7 @@
 #include "drc/session.h"
 #include "net/ap.h"
 #include "net/ip.h"
+#include "video/streamer.h"
 
 #include <filesystem>
 #include <functional>
@@ -45,6 +46,7 @@ class Dongle {
   drc::Session& session() { return *session_; }
   aic::Wifi& wifi() { return *wifi_; }
   net::AccessPoint& ap() { return *ap_; }
+  video::Streamer& video() { return *video_; }
   EventLoop& loop() { return loop_; }
 
   // Events (loop thread unless noted)
@@ -55,6 +57,7 @@ class Dongle {
  private:
   bool LoadPairing();
   bool SavePairing() const;
+  void StopSession();
   void Log(const std::string& s) {
     if (log_) log_(s);
   }
@@ -65,6 +68,7 @@ class Dongle {
   std::unique_ptr<net::AccessPoint> ap_;
   std::unique_ptr<net::IpStack> ip_;
   std::unique_ptr<drc::Session> session_;
+  std::unique_ptr<video::Streamer> video_;
   Pairing pairing_;
   Pairing pending_;  // credentials being handed out during pairing
   bool pairingMode_ = false;

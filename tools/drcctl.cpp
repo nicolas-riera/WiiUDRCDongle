@@ -18,6 +18,7 @@
 #include "usb/driver_install.h"
 #include "usb/modeswitch.h"
 #include "usb/winusb_device.h"
+#include "video/h264_encoder.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -30,6 +31,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using usb::DevNode;
@@ -559,12 +561,91 @@ static int CmdRun(int seconds) {
     if (!n) continue;
     std::lock_guard l(m);
     Out(std::format("{:3d} rapports/s | {:<20} | G({:+.2f},{:+.2f}) D({:+.2f},{:+.2f}) | tactile {} ({:.2f},{:.2f}) | "
-                    "accel {} {} {} | gyro {} {} {} | batterie {} vol {}",
+                    "accel {} {} {} | gyro {} {} {} | batterie {} vol {} | vidéo {} img ({} encodées, {} IDR, {} µs)",
                     n * 2, Buttons(last.buttons), last.lx, last.ly, last.rx, last.ry, last.touched ? "oui" : "non",
                     last.touchX, last.touchY, last.accel[0], last.accel[1], last.accel[2], last.gyro[0], last.gyro[1],
-                    last.gyro[2], last.battery, last.volume));
+                    last.gyro[2], last.battery, last.volume, d.video().sent.load(), d.video().encoded.load(),
+                    d.video().idrs.load(), d.video().lastEncodeUs.load()));
   }
   d.Close();
+  return 0;
+}
+
+
+// ---------------------------------------------------------------- encode-test
+// Encodes a few test frames and writes them as a standard Annex B .h264 file,
+// rebuilding the SPS/PPS/slice headers the GamePad has hard-coded (libdrc's
+// DumpH264Frame), so any decoder can check the stream.
+static int CmdEncodeTest(const std::wstring& outPath) {
+  video::H264Encoder enc;
+  if (!enc.ok()) {
+    Out("x264 : échec d'ouverture de l'encodeur");
+    return 1;
+  }
+  FILE* f = _wfopen(outPath.c_str(), L"wb");
+  if (!f) return 1;
+  const uint8_t start[] = {0, 0, 0, 1};
+  const uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac, 0x2b, 0x40, 0x6c, 0x1e, 0xf3, 0x68};
+  const uint8_t pps[] = {0x68, 0xee, 0x06, 0x0c, 0xe8};
+  fwrite(start, 4, 1, f);
+  fwrite(sps, sizeof(sps), 1, f);
+  fwrite(start, 4, 1, f);
+  fwrite(pps, sizeof(pps), 1, f);
+
+  std::vector<uint8_t> img(video::kI420Size, (uint8_t)128);
+  uint32_t frameNum = 0;
+  for (int i = 0; i < 40; ++i) {
+    // Frames 0-9 black, then a moving gradient with a bright square.
+    for (int y = 0; y < video::kHeight; ++y)
+      for (int x = 0; x < video::kWidth; ++x) {
+        uint8_t v = 16;
+        if (i >= 10) {
+          v = (uint8_t)(16 + (x + i * 8) % 220);
+          int sx = 100 + i * 10, sy = 150;
+          if (x >= sx && x < sx + 120 && y >= sy && y < sy + 120) v = 235;
+        }
+        img[(size_t)y * video::kWidth + x] = v;
+      }
+    bool idr = i == 0 || i == 30;
+    video::Chunks c;
+    auto t0 = std::chrono::steady_clock::now();
+    if (!enc.Encode(img.data(), idr, c)) {
+      Out(std::format("image {} : échec de l'encodage", i));
+      fclose(f);
+      return 1;
+    }
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    Out(std::format("image {:2} {} : {} {} {} {} {} octets, {} µs", i, idr ? "IDR" : "P  ", c[0].size(), c[1].size(),
+                    c[2].size(), c[3].size(), c[4].size(), us));
+    uint8_t hdr[4];
+    if (idr) {
+      frameNum = 0;
+      const uint8_t h[] = {0x25, 0xb8, 0x04, 0xff};
+      memcpy(hdr, h, 4);
+    } else {
+      frameNum = (frameNum + 1) & 0xFF;
+      const uint8_t h[] = {0x21, (uint8_t)(0xe0 | (frameNum >> 3)), (uint8_t)(0x03 | (frameNum << 5)), 0xff};
+      memcpy(hdr, h, 4);
+    }
+    fwrite(start, 4, 1, f);
+    fwrite(hdr, 4, 1, f);
+    std::vector<uint8_t> raw;
+    for (auto& ch : c) raw.insert(raw.end(), ch.begin(), ch.end());
+    // Emulation prevention (the previous header bytes end in 0xff).
+    std::vector<uint8_t> esc;
+    int zeros = 0;
+    for (uint8_t b : raw) {
+      if (zeros >= 2 && b <= 3) {
+        esc.push_back(3);
+        zeros = 0;
+      }
+      esc.push_back(b);
+      zeros = b ? 0 : zeros + 1;
+    }
+    fwrite(esc.data(), esc.size(), 1, f);
+  }
+  fclose(f);
+  Out("écrit : " + std::filesystem::path(outPath).string());
   return 0;
 }
 
@@ -586,6 +667,7 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"pair") rc = CmdPair(argc > 2 ? usb::Narrow(argv[2]) : "");
   else if (cmd == L"sniff")
     rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
+  else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264");
   else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120);
   else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {

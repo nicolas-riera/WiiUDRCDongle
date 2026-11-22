@@ -1,0 +1,37 @@
+#pragma once
+// H.264 encoder for the GamePad screen (drc-x264 with libdrc's settings):
+// 854x480, CABAC, one slice per frame cut into 5 chunks of 6 macroblock rows,
+// no SPS/PPS/slice header (the GamePad has them hard-coded).
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+
+namespace video {
+
+constexpr int kWidth = 854;
+constexpr int kHeight = 480;
+// I420: Y plane (854x480) then U and V planes (427x240).
+constexpr size_t kI420Size = kWidth * kHeight * 3 / 2;
+
+using Chunks = std::array<std::span<const uint8_t>, 5>;
+
+class H264Encoder {
+ public:
+  explicit H264Encoder(const char* preset = "veryfast");
+  ~H264Encoder();
+  H264Encoder(const H264Encoder&) = delete;
+  H264Encoder& operator=(const H264Encoder&) = delete;
+
+  bool ok() const;
+  // Encodes one I420 frame. The chunks point into the encoder and stay valid
+  // until the next call. Returns false if x264 failed or did not produce the
+  // 5 expected chunks.
+  bool Encode(const uint8_t* i420, bool idr, Chunks& out);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace video

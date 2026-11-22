@@ -184,18 +184,21 @@ bool Dongle::Open(const std::filesystem::path& fwDir) {
   ap_ = std::make_unique<net::AccessPoint>(*wifi_, loop_, [this](const std::string& s) { Log(s); });
   ip_ = std::make_unique<net::IpStack>(*ap_, [this](const std::string& s) { Log(s); });
   session_ = std::make_unique<drc::Session>(*ip_, *ap_, loop_, [this](const std::string& s) { Log(s); });
+  video_ = std::make_unique<video::Streamer>(*session_);
+  session_->onIdrRequest = [this] { video_->RequestIdr(); };
 
   ip_->onLease = [this](const net::MacAddr& mac, net::Ipv4 ip) {
     loop_.Post([this, mac, ip] {
       if (pairingMode_) return;
-      if (session_->active()) session_->Stop();
+      StopSession();
       session_->Start(ip);
+      video_->Start();
       if (onPadConnected) onPadConnected(mac);
     });
   };
   ap_->onDisconnected = [this](const net::MacAddr&) {
     if (session_->active()) {
-      session_->Stop();
+      StopSession();
       if (onPadDisconnected) onPadDisconnected();
     }
   };
@@ -210,15 +213,21 @@ bool Dongle::Open(const std::filesystem::path& fwDir) {
     if (onPairingDone) onPairingDone(ok);
   };
   session_->onTimeout = [this] {
-    session_->Stop();
+    StopSession();
     if (onPadDisconnected) onPadDisconnected();
   };
   return true;
 }
 
+void Dongle::StopSession() {
+  if (video_) video_->Stop();
+  if (session_ && session_->active()) session_->Stop();
+}
+
 void Dongle::Close() {
-  if (session_) session_->Stop();
+  StopSession();
   if (ap_) ap_->Stop();
+  video_.reset();
   session_.reset();
   ip_.reset();
   ap_.reset();
@@ -229,7 +238,7 @@ void Dongle::Close() {
 bool Dongle::StartPairing(const std::string& symbols) {
   if (!ap_) return false;
   pairingMode_ = true;
-  if (session_->active()) session_->Stop();
+  StopSession();
   const auto& mac = wifi_->mac();
   pending_ = {};
   pending_.ssid = "WiiU" + Hex(mac.data(), 6);

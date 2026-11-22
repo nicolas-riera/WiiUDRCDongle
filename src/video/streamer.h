@@ -1,0 +1,50 @@
+#pragma once
+// Feeds the GamePad screen: a paced 59.94 Hz thread that encodes the latest
+// pushed frame and sends it through the session. Without a source it shows
+// black. When the picture does not change the last (all-skip) P frame is
+// re-sent as is, so a static screen costs no encoding at all.
+#include "drc/session.h"
+#include "video/h264_encoder.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace video {
+
+class Streamer {
+ public:
+  explicit Streamer(drc::Session& session);
+  ~Streamer();
+
+  void Start();  // GamePad connected
+  void Stop();
+  bool running() const { return thread_.joinable(); }
+
+  // Thread-safe. `i420` must be kI420Size bytes.
+  void PushFrame(std::vector<uint8_t> i420);
+  void ShowBlack();
+  void RequestIdr() { idr_ = true; }
+
+  // Statistics: frames sent, frames actually encoded, last encode time (µs).
+  std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0};
+  std::atomic<int64_t> lastEncodeUs{0};
+
+ private:
+  void Run();
+
+  drc::Session& session_;
+  std::thread thread_;
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> idr_{true};
+  HANDLE timer_ = nullptr;
+
+  std::mutex frameMutex_;
+  std::vector<uint8_t> pending_;  // latest pushed frame, not yet encoded
+  uint64_t pushed_ = 0;           // generation of pending_
+};
+
+}  // namespace video
