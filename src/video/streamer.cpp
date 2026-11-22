@@ -86,8 +86,6 @@ void Streamer::Run() {
   int sinceIdr = 1 << 20, idrFails = 0, frameNo = 0, lastReset = -1000, pauseTicks = 0;
   int resetShift = 0, failStart = 0, lastKick = -100000;
   double timeScale = 1.0, failScale = 1.0;
-  int idrWait = -1;  // ticks left before the IDR answering a request (-1: none)
-  bool holdAfterIdr = false;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
   static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
@@ -162,30 +160,9 @@ void Streamer::Run() {
     }
     if (!current.empty()) {
       bool idr = !inited;
-      // How the console answers the pad's IDR requests (its capture,
-      // docs/console-stream.md): from the first request it stops sending
-      // frames (the video format packet still goes out every tick), sends one
-      // IDR on the third tick (~35 ms), skips the tick after it, then resumes.
-      // Its request runs last 3 ticks. Ours kept sending P frames around an
-      // IDR 250 ms later, and the pad never recovered mid-session.
-      bool holdOnly = false;
-      if (inited && idr_ && sinceIdr >= idrGap && idrWait < 0) {
-        idr_ = false;
-        idrWait = 2;
-      } else if (idr_ && sinceIdr < idrGap) {
-        ++idrsDropped;
-      }
-      if (idrWait > 0) {
-        --idrWait;
-        holdOnly = true;
-      } else if (idrWait == 0) {
-        idrWait = -1;
-        idr = true;
-        holdAfterIdr = true;
-      } else if (holdAfterIdr) {
-        holdAfterIdr = false;
-        holdOnly = true;
-      }
+      if (idr_ && sinceIdr >= idrGap) idr = true;
+      if (idr) idr_ = false;
+      else if (idr_) ++idrsDropped;
       if (idr) {
         // The pad repeats its request until it decodes an IDR: a request
         // within 2 s of our last IDR means that one was not taken (too big
@@ -257,10 +234,6 @@ void Streamer::Run() {
       const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
       ++frameNo;
       session_.SendVideoFormat(vts, oldTiming ? chunk0 : tick + vfmtDelay);
-      if (holdOnly) {
-        ++heldTicks;
-        goto wait;
-      }
       uint64_t fb = 0;
       auto sink = [&](int k, std::span<const uint8_t> data) {
         session_.SendVideoChunk(k, data, idr, vts, chunk0 + (burst ? 0 : k * slot));
