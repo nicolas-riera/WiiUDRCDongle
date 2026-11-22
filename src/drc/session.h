@@ -191,7 +191,14 @@ public:
     std::lock_guard l(videoMutex_);
     vstrmSeq_ = 0;
     vstrmInit_ = false;
-    videoTid_ = videoTid_ == 5 ? 4 : 5;
+    // Each reset moves video to a TID it never used: in the stuck state the
+    // pad's radio acks every video packet yet nothing is decoded, which looks
+    // like its block-ack reorder buffer waiting forever for a lost MPDU on
+    // that TID (only reassociation recovered). Toggling 5 <-> 4 went back to
+    // an already stuck TID. TID 1 (commands) and 6 (audio) are left alone.
+    static constexpr int kTids[] = {5, 4, 7, 0, 3, 2};
+    videoTidIdx_ = (videoTidIdx_ + 1) % 6;
+    videoTid_ = kTids[videoTidIdx_];
   }
   int VideoTid() const { return videoTid_; }
   // Last resort when the pad refuses every frame: make it reconnect.
@@ -205,6 +212,7 @@ public:
 private:
   bool vstrmInit_ = false, frameInit_ = false;
   std::atomic<int> videoTid_{5};
+  int videoTidIdx_ = 0;
   // flight recorder (DumpRecent)
   struct RecPkt {
     int64_t qpc;
