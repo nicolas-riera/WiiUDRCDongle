@@ -63,6 +63,7 @@ class Shell {
   bool SaveSnapshot(const std::wstring& pngPath);  // last rendered frame (debug)
   void DebugSetMode(Mode m) { SetMode(m); Render(); }
   void DebugFocus(int id) { focus_ = id; Render(); }
+  void SetDebugLabel(const std::wstring& s) { debugLabel_ = s; Render(); }
   Mode mode() const { return mode_; }
 
  private:
@@ -72,6 +73,7 @@ class Shell {
   };
   void Render();
   void Draw(ui::Canvas& c);
+  std::wstring debugLabel_;
   void DrawStatusBar(ui::Canvas& c);
   void DrawMenu(ui::Canvas& c);
   void DrawSettings(ui::Canvas& c);

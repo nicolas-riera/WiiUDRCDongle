@@ -76,6 +76,8 @@ class Session {
   uint64_t TsfAtQpc(int64_t qpc) const;  // radio TSF estimate (µs)
   const DeviceInfo& device() const { return device_; }
   std::atomic<uint64_t> idrRequests{0}, audioPackets{0};  // diagnostics
+  // Diagnostics: shift added to audio timestamps (µs); INT32_MIN = send 0.
+  std::atomic<int32_t> audioTsShift{0};
   const InputState& lastInput() const { return lastInput_; }
 
  private:
@@ -130,7 +132,11 @@ class Session {
   std::atomic<bool> audioActive_{false}, vibrate_{false}, audioStop_{false};
   std::thread audioThread_;
   HANDLE audioWake_ = nullptr;  // auto-reset: audio or vibration enabled / stop
-  uint16_t astrmSeq_ = 0;
+  // One sequence counter for every astrm packet we send, audio and video
+  // format alike (the pad tracks it across both).
+  std::atomic<uint32_t> astrmSeq_{0};
+  uint32_t audioTs_ = 0;  // audio thread only
+  bool audioTsAnchored_ = false;
   int64_t lastTsfLog_ = 0;
 
   // video out / camera in

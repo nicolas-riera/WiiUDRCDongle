@@ -1076,6 +1076,19 @@ static int x264_validate_parameters( x264_t *h, int b_open )
     if( b_open && h->mb.i_psy_trellis && !h->param.b_avcintra_compat )
         h->param.analyse.i_chroma_qp_offset -= h->param.analyse.f_psy_trellis < 0.25 ? 1 : 2;
     h->param.analyse.i_chroma_qp_offset = x264_clip3(h->param.analyse.i_chroma_qp_offset, -12, 12);
+    /* DRH mode: the GamePad decodes with its own fixed PPS and slice header
+     * (chroma_qp_index_offset 0, deblocking on with zero offsets, cabac_init_idc
+     * 0). Any other value here makes the encoder's reference pictures differ
+     * from the pad's, and the picture drifts. Psy-RD/psy-trellis (presets from
+     * "fast" on) would otherwise lower the chroma offset by up to 4. */
+    if( h->param.b_drh_mode )
+    {
+        h->param.analyse.i_chroma_qp_offset = 0;
+        h->param.b_deblocking_filter = 1;
+        h->param.i_deblocking_filter_alphac0 = 0;
+        h->param.i_deblocking_filter_beta = 0;
+        h->param.i_cabac_init_idc = 0;
+    }
     /* MB-tree requires AQ to be on, even if the strength is zero. */
     if( !h->param.rc.i_aq_mode && h->param.rc.b_mb_tree )
     {
@@ -2764,7 +2777,10 @@ cont:
         /* save cache */
         x264_macroblock_cache_save( h );
 
-        if( x264_ratecontrol_mb( h, mb_size ) < 0 )
+        /* WiiUDRCDongle: in DRH mode chunks are handed out while the slice is
+         * being written, so a VBV row re-encode (which rewinds the bitstream)
+         * would corrupt them; keep the row, the QP of the next rows adapts. */
+        if( x264_ratecontrol_mb( h, mb_size ) < 0 && !h->param.b_drh_mode )
         {
             x264_bitstream_restore( h, &bs_bak[BS_BAK_ROW_VBV], &i_skip, 1 );
             h->mb.b_reencode_mb = 1;

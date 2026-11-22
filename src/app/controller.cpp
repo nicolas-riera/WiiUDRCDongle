@@ -296,9 +296,83 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       } else if (w == kTimerAnim) {
         // Diagnostics (--anim): keep the picture moving without touching the pad.
         static int f = 0;
-        if (shell_ && status_.pad == PadState::Connected) {
+        if (shell_ && dongle_ && status_.pad == PadState::Connected) {
           shell_->DebugFocus(f++ % 5);
           PlaySfx(pad::Sfx::Cursor);
+          // Page changes every 2 s: the big frames that the pad drops.
+          if (f % 8 == 0) shell_->DebugSetMode((f / 8) % 2 ? pad::Mode::Settings : pad::Mode::Menu);
+          // Video timestamp sweep, 20 s per step (DRC_VTS_CYCLE=1).
+          static const bool vtsCycle = [] {
+            char v[8] = {};
+            return GetEnvironmentVariableA("DRC_VTS_CYCLE", v, sizeof(v)) && v[0] == '1';
+          }();
+          if (vtsCycle && (f - 1) % 80 == 0) {
+            static const int shifts[] = {-16683, 0, 16683, 33366, 50000};
+            int step = ((f - 1) / 80) % 5;
+            dongle_->video().tsShiftUs = shifts[step];
+            shell_->SetDebugLabel(std::format(L"{} · vidéo {:+} ms", step, shifts[step] / 1000));
+            Log(std::format("diagnostic : étape {} décalage vidéo {} µs", step, shifts[step]));
+          }
+          // Motion vector sweep, 20 s per step (DRC_MV_CYCLE=1): which vectors
+          // the GamePad's decoder gets wrong (it leaves old content behind).
+          static const bool mvCycle = [] {
+            char v[8] = {};
+            return GetEnvironmentVariableA("DRC_MV_CYCLE", v, sizeof(v)) && v[0] == '1';
+          }();
+          if (mvCycle && (f - 1) % 80 == 0) {
+            constexpr int F = 9999;
+            static const int lims[][4] = {{0, 0, 0, 0}, {0, F, 0, 0}, {-F, 0, 0, 0},
+                                          {0, 0, 0, F}, {0, 0, -F, 0}, {0, F, 0, F}};
+            static const wchar_t* names[] = {L"aucun mouvement", L"vers la droite", L"vers la gauche",
+                                             L"vers le bas", L"vers le haut", L"droite + bas"};
+            int step = ((f - 1) / 80) % 6;
+            video::SetMvBounds(lims[step][0], lims[step][1], lims[step][2], lims[step][3]);
+            shell_->SetDebugLabel(std::format(L"{} · {}", step, names[step]));
+            Log(std::format("diagnostic : étape {} vecteurs {}", step, step));
+          }
+          // Every 15 s, switch encoder settings and audio timestamp shift and
+          // show which ones on the pad (hunting decoder artefacts and the
+          // missing sound).
+          // Second sweep: audio lead first (base video), then video settings
+          // with a fixed audio lead. Each step lasts `secs` seconds.
+          struct V {
+            const wchar_t* name;
+            video::EncoderTuning t;
+            bool pir;
+          };
+          static const V vids[] = {
+              {L"base", {}, true},
+              {L"sans PIR", {}, false},
+              {L"sans I4x4", {0, 0, -1, -1}, true},
+              {L"fullpel", {-1, -1, 0, -1}, true},
+          };
+          struct Step {
+            int vid;
+            int32_t lead;
+            int secs;
+          };
+          // Third sweep: audio AND video timestamps moved by the same lead
+          // (video keeps its one-frame offset behind audio).
+          static const Step steps[] = {
+              {0, 0, 15},     {0, 20000, 15},  {0, 40000, 15},  {0, 60000, 15},  {0, 80000, 15},
+              {0, 100000, 15}, {0, 150000, 15}, {0, 200000, 15}, {0, 300000, 15}, {0, 500000, 15},
+          };
+          static int stepIdx = -1, stepTicks = 0;
+          static const bool cycle = [] {
+            char v[8] = {};
+            return GetEnvironmentVariableA("DRC_CYCLE", v, sizeof(v)) && v[0] == '1';
+          }();
+          if (cycle && (stepIdx < 0 || ++stepTicks >= steps[stepIdx % 10].secs * 4)) {
+            stepIdx = (stepIdx + 1) % 10;
+            stepTicks = 0;
+            const Step& st = steps[stepIdx];
+            const V& v = vids[st.vid];
+            dongle_->video().SetTuning(v.t, v.pir);
+            dongle_->session().audioTsShift = st.lead;
+            dongle_->video().tsShiftUs = st.lead - 16683;
+            shell_->SetDebugLabel(std::format(L"{} · A+V +{} ms", stepIdx, st.lead / 1000));
+            Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
+          }
         }
       } else if (w == kTimerHotplug) {
         KillTimer(hwnd_, kTimerHotplug);
@@ -438,6 +512,7 @@ void Controller::OnPadConnected() {
   RefreshPadStatus();
   shell_->Start(fresh, lastMode_);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
+  dongle_->wifi().statusSampleEvery = 16;  // diagnostics: TX latency in the log
   if (animTest) {
     SetTimer(hwnd_, kTimerAnim, 250, nullptr);
     char v[8] = {};
@@ -486,12 +561,20 @@ void Controller::RefreshPadStatus(bool periodic) {
       if (d) tx += std::format(" {:08x}:{}", k, d);
     }
     lastTxHist_ = hist;
+    Log(std::format("flux : débit {} kbit/s, image max {} o, tranche max {} o", v.bytesSent.exchange(0) * 8 / 5000,
+                    v.maxFrameBytes.exchange(0), v.maxChunkBytes.exchange(0)));
     Log(std::format("flux : {} envoyées, {} encodées, {} IDR ({} ignorées), {} demandes IDR, encodage max {} µs, "
                     "audio {} paquets, statuts TX{}",
                     now.sent - lastStream_.sent, now.encoded - lastStream_.encoded, now.idrs - lastStream_.idrs,
                     now.dropped - lastStream_.dropped, now.req - lastStream_.req, v.maxEncodeUs.exchange(0),
                     now.audio - lastStream_.audio, tx));
     lastStream_ = now;
+    auto lat = dongle_->wifi().TakeTxLatency();
+    std::string rate;
+    int prob = -1;
+    if (!dongle_->wifi().RateInfo(0, &rate, &prob)) rate = "?";
+    Log(std::format("radio : débit {} (réussite {} %), délai d'émission moyen {} µs max {} µs sur {} paquets, {} sans ack",
+                    rate, prob, lat.count ? lat.sumUs / lat.count : 0, lat.maxUs, lat.count, lat.notAcked));
   }
   pad::Status ps;
   ps.userName = UserName();

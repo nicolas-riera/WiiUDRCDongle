@@ -345,6 +345,11 @@ void Shell::Draw(Canvas& c) {
     default: DrawPlaceholder(c); break;
   }
   DrawStatusBar(c);
+  if (!debugLabel_.empty()) {
+    D2D1_RECT_F r{150, 60, kW - 150, 110};
+    c.Fill(r, pal::Rgb(0x000000, 0.85f), 8);
+    c.Text(debugLabel_, r, 30, pal::Rgb(0xffff40), Align::Center);
+  }
   if (!toast_.empty()) {
     float w = c.TextWidth(toast_, 17) + 48;
     D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};

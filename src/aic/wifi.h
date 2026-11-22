@@ -125,6 +125,23 @@ class Wifi {
 
   // Diagnostics: ask a TX status for every data frame and count the statuses.
   std::atomic<bool> statusAllData{false};
+  // Diagnostics: ask a TX status for one data frame out of N (0 = off) and
+  // measure the time from the USB write to the firmware's confirmation (air
+  // transmission done or given up).
+  std::atomic<int> statusSampleEvery{0};
+  struct TxLatency {
+    uint64_t count = 0, sumUs = 0, maxUs = 0, notAcked = 0;
+  };
+  TxLatency TakeTxLatency() {
+    std::lock_guard l(statMutex_);
+    TxLatency r = txLat_;
+    txLat_ = {};
+    return r;
+  }
+  // Rate control statistics of a station: current rate (text) and success
+  // probability of that rate (0-100). False if the firmware did not answer.
+  bool RateInfo(uint8_t staIdx, std::string* rate, int* successPct);
+
   std::map<uint32_t, uint64_t> TxStatusHistogram() {
     std::lock_guard l(statMutex_);
     return txStatusHist_;
@@ -144,6 +161,9 @@ class Wifi {
 
   std::mutex statMutex_;
   std::map<uint32_t, uint64_t> txStatusHist_;
+  TxLatency txLat_;
+  std::array<int64_t, 256> txSentUs_{};
+  std::atomic<uint32_t> dataFrames_{0};
   std::unique_ptr<usb::WinUsbDevice> usb_;
   Logger log_;
   uint8_t epData_ = 0, epMsg_ = 0, epIn_ = 0;

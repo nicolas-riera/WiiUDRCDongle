@@ -481,7 +481,7 @@ static std::string Buttons(uint32_t b) {
 }
 
 // SMPTE-like colour bars (I420, limited range), to check that the pad decodes.
-static std::vector<uint8_t> ColorBars() {
+static std::vector<uint8_t> ColorBars(int shift = 0) {
   // Y, U, V of white, yellow, cyan, green, magenta, red, blue, black.
   static const uint8_t bars[8][3] = {{235, 128, 128}, {210, 16, 146}, {170, 166, 16}, {145, 54, 34},
                                      {106, 202, 222}, {81, 90, 240},  {41, 240, 110}, {16, 128, 128}};
@@ -491,8 +491,9 @@ static std::vector<uint8_t> ColorBars() {
   uint8_t* v = u + (W / 2) * (H / 2);
   for (int y = 0; y < H; ++y)
     for (int x = 0; x < W; ++x) {
-      int b = x * 8 / W;
-      f[(size_t)y * W + x] = y > H * 3 / 4 ? (uint8_t)(16 + x * 219 / W) : bars[b][0];
+      int sx = ((x + shift) % W + W) % W;  // horizontal scroll
+      int b = sx * 8 / W;
+      f[(size_t)y * W + x] = y > H * 3 / 4 ? (uint8_t)(16 + sx * 219 / W) : bars[b][0];
       if (!(x & 1) && !(y & 1)) {
         size_t c = (size_t)(y / 2) * (W / 2) + x / 2;
         u[c] = y > H * 3 / 4 ? 128 : bars[b][1];
@@ -514,7 +515,7 @@ static void DrawStroke(const std::vector<std::pair<float, float>>& pts) {
   for (auto& l : g) Out("  |" + l + "|");
 }
 
-static int CmdRun(int seconds, int idrMode, int tsShift) {
+static int CmdRun(int seconds, int idrMode, int tsShift, int scroll, const std::wstring& yuv) {
   core::Dongle d([](const std::string& s) { Out(s); });
   if (!d.hasPairing()) {
     Out("Aucun GamePad appairé : lance d'abord « drcctl pair ».");
@@ -522,7 +523,20 @@ static int CmdRun(int seconds, int idrMode, int tsShift) {
   }
   if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
   d.wifi().statusAllData = true;
-  d.video().PushFrame(ColorBars());
+  if (!yuv.empty()) {
+    // A raw I420 854x480 picture instead of the colour bars.
+    std::vector<uint8_t> f(video::kI420Size);
+    FILE* fp = _wfopen(yuv.c_str(), L"rb");
+    if (!fp || fread(f.data(), 1, f.size(), fp) != f.size()) {
+      Out("image YUV illisible");
+      if (fp) fclose(fp);
+      return 1;
+    }
+    fclose(fp);
+    d.video().PushFrame(std::move(f));
+  } else {
+    d.video().PushFrame(ColorBars());
+  }
   d.video().idrMode = idrMode;
   d.video().tsShiftUs = tsShift;
   std::atomic<int> reports{0};
@@ -553,6 +567,23 @@ static int CmdRun(int seconds, int idrMode, int tsShift) {
     prevTouch = s.touched;
   };
   if (!d.StartNormal()) return 1;
+  // Scrolling bars: every frame differs (worst case for the encoder).
+  std::atomic<bool> scrollStop{false};
+  std::thread scroller;
+  if (scroll) {
+    scroller = std::thread([&] {
+      HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+      LARGE_INTEGER due;
+      due.QuadPart = -166833;
+      SetWaitableTimer(t, &due, 0, nullptr, nullptr, FALSE);
+      for (int i = 0; !scrollStop; ++i) {
+        WaitForSingleObject(t, 100);
+        SetWaitableTimer(t, &due, 0, nullptr, nullptr, FALSE);
+        d.video().PushFrame(ColorBars(i * scroll));
+      }
+      CloseHandle(t);
+    });
+  }
   Out("En attente du GamePad (allume-le)...");
   uint64_t lastSent = 0, lastIdrReq = 0, lastIdr = 0, lastEnc = 0;
   std::map<uint32_t, uint64_t> lastHist;
@@ -577,6 +608,8 @@ static int CmdRun(int seconds, int idrMode, int tsShift) {
     lastIdr = idr;
     lastHist = hist;
   }
+  scrollStop = true;
+  if (scroller.joinable()) scroller.join();
   d.Close();
   return 0;
 }
@@ -677,7 +710,8 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"sniff")
     rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
   else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264", argc > 3 ? usb::Narrow(argv[3]) : "slow");
-  else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120, argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -16683);
+  else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120, argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -16683,
+                 argc > 5 ? _wtoi(argv[5]) : 0, argc > 6 ? argv[6] : L"");
   else if (cmd == L"ap") rc = CmdAp(argc > 2 ? _wtoi(argv[2]) : 30, argc > 3 ? usb::Narrow(argv[3]) : "DRCDongle-Test");
   else {
     Out("usage : drcctl status|install|uninstall|switch|info|boot|ap|pair [symboles]|run [secondes]");

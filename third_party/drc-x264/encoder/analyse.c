@@ -32,6 +32,9 @@
 #include "me.h"
 #include "ratecontrol.h"
 #include "analyse.h"
+
+/* DRC diagnostics: MV bounds in pixels {min x, max x, min y, max y}, set by the app. */
+int x264_drc_mv_lim[4] = { -9999, 9999, -9999, 9999 };
 #include "rdo.c"
 
 typedef struct
@@ -531,6 +534,15 @@ static void x264_mb_analyse_init( x264_t *h, x264_mb_analysis_t *a, int qp )
             h->mb.mv_limit_fpel[1][1] = h->mb.mv_maxy_fpel_row[i];
         }
 #undef CLIP_FMV
+        /* DRC diagnostics: MV bounds (pixels). */
+        for( int c = 0; c < 2; c++ )
+        {
+            int lo = x264_drc_mv_lim[2*c], hi = x264_drc_mv_lim[2*c+1];
+            h->mb.mv_min_spel[c] = X264_MAX( h->mb.mv_min_spel[c], 4*lo );
+            h->mb.mv_max_spel[c] = X264_MIN( h->mb.mv_max_spel[c], 4*hi );
+            h->mb.mv_limit_fpel[0][c] = X264_MAX( h->mb.mv_limit_fpel[0][c], lo );
+            h->mb.mv_limit_fpel[1][c] = X264_MIN( h->mb.mv_limit_fpel[1][c], hi );
+        }
 
         a->l0.me16x16.cost =
         a->l0.i_rd16x16    =
@@ -3110,6 +3122,9 @@ intra_analysis:
             }
 
             int skip_invalid = h->i_thread_frames > 1 && h->mb.cache.pskip_mv[1] > h->mb.mv_max_spel[1];
+            for( int c = 0; c < 2; c++ )  /* DRC diagnostics: honour DRC_MVX/DRC_MVY */
+                if( h->mb.cache.pskip_mv[c] < h->mb.mv_min_spel[c] || h->mb.cache.pskip_mv[c] > h->mb.mv_max_spel[c] )
+                    skip_invalid = 1;
             /* If the current macroblock is off the frame, just skip it. */
             if( HAVE_INTERLACED && !MB_INTERLACED && h->mb.i_mb_y * 16 >= h->param.i_height && !skip_invalid )
                 b_skip = 1;

@@ -16,10 +16,21 @@ constexpr size_t kI420Size = kWidth * kHeight * 3 / 2;
 
 using Chunks = std::array<std::span<const uint8_t>, 5>;
 
+// Optional overrides of x264 analysis settings (-1 = keep), used to hunt the
+// macroblock types the GamePad's decoder gets wrong.
+struct EncoderTuning {
+  int inter = -1;     // x264 analyse.inter flags (P-frame partitions / intra in P)
+  int intra = -1;     // x264 analyse.intra flags (I frames)
+  int subme = -1;     // subpixel refinement (0 = full-pel motion vectors)
+  int mvRange = -1;   // max vertical MV range (pixels)
+  bool deadzone = false;
+};
+
 class H264Encoder {
  public:
-  // "faster": <= ~10 ms per frame without asm (slow peaks above a frame period).
-  explicit H264Encoder(const char* preset = "faster");
+  // "superfast": ~6 ms per frame without asm; with the frame-size cap the
+  // quality difference with slower presets is small.
+  explicit H264Encoder(const char* preset = "veryfast", const EncoderTuning& t = {});
   ~H264Encoder();
   H264Encoder(const H264Encoder&) = delete;
   H264Encoder& operator=(const H264Encoder&) = delete;
@@ -37,5 +48,8 @@ class H264Encoder {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// Diagnostics: bounds the encoder's motion vectors (pixels; +-9999 = free).
+void SetMvBounds(int minX, int maxX, int minY, int maxY);
 
 }  // namespace video

@@ -1549,6 +1549,9 @@ static float predict_row_size_sum( x264_t *h, int y, float qp )
  *  eliminate all use of qp in row ratecontrol: make it entirely qscale-based.
  *  make this function stop being needlessly O(N^2)
  *  update more often than once per row? */
+/* DRC diagnostics: 1 = let VBV change the QP per row in DRH mode. */
+int x264_drc_row_qp = 0;
+
 int x264_ratecontrol_mb( x264_t *h, int bits )
 {
     x264_ratecontrol_t *rc = h->rc;
@@ -1569,6 +1572,12 @@ int x264_ratecontrol_mb( x264_t *h, int bits )
     float qscale = qp2qscale( rc->qpm );
     h->fdec->f_row_qp[y] = rc->qpm;
     h->fdec->f_row_qscale[y] = qscale;
+
+    /* Wii U GamePad: QP changes inside a picture (mb_qp_delta other than on
+     * the first coded macroblock) leave artefacts on its decoder. Keep one QP
+     * per frame; VBV then only acts at frame level. */
+    if( h->param.b_drh_mode && !x264_drc_row_qp )
+        return 0;
 
     update_predictor( rc->row_pred[0], qscale, h->fdec->i_row_satd[y], h->fdec->i_row_bits[y] );
     if( h->sh.i_type == SLICE_TYPE_P && rc->qpm < h->fref[0][0]->f_row_qp[y] )

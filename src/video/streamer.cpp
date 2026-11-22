@@ -1,5 +1,6 @@
 #include "video/streamer.h"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace video {
@@ -24,6 +25,8 @@ int64_t QpcFreq() {
 }  // namespace
 
 Streamer::Streamer(drc::Session& session) : session_(session) {
+  char v[16] = {};
+  if (GetEnvironmentVariableA("DRC_VTS", v, sizeof(v))) tsShiftUs = atoi(v);  // diagnostics
   timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (!timer_) timer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);
 }
@@ -63,131 +66,101 @@ void Streamer::PushFrame(std::vector<uint8_t> i420) {
 void Streamer::ShowBlack() { PushFrame(BlackFrame()); }
 
 void Streamer::Run() {
+  // A faithful port of libdrc's VideoStreamer::InitEventsAndRun (the one
+  // pc2drc streams with on real hardware): every 59.94 Hz tick first sends
+  // the frame encoded during the previous tick (astrm video format packet,
+  // then vstrm), then reads the TSF, encodes the latest picture stamped with
+  // that TSF and keeps it for the next tick. An IDR is sent on the first
+  // frame and whenever the GamePad asks for one; nothing else.
   SetThreadDescription(GetCurrentThread(), L"video-streamer");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
   H264Encoder enc;
   if (!enc.ok()) return;
 
-  std::vector<uint8_t> current;  // frame being shown (input of the encoder)
-  uint64_t encodedGen = 0;
-  // Last P frame, kept to detect a converged static picture.
-  std::vector<uint8_t> lastP;
-  std::array<size_t, 5> lastPSizes{};
-  bool staticPic = false;
-  // An all-skip P frame is a handful of bytes; only those may be re-sent as
-  // is (re-applying a frame with residual data would drift).
-  constexpr size_t kMaxStaticBytes = 32;
-  // Frames since the last IDR. The GamePad builds the slice headers itself
-  // with a fixed idr_pic_id, so two IDR frames in a row look like the same
-  // picture to its decoder: the second one is rejected, the pad asks for
-  // another IDR, and so on. Requests arriving shortly after an IDR are most
-  // likely about frames sent before it, so they are dropped.
-  constexpr int kIdrHoldoff = 10;
-  int sinceIdr = kIdrHoldoff;
+  std::vector<uint8_t> current;
+  std::array<std::vector<uint8_t>, 5> pendingBufs;
+  bool havePending = false, pendingIdr = false, inited = false;
+  uint32_t pendingTs = 0;
 
+  // Diagnostics: DRC_SEND_NOW=1 sends each frame right after encoding. The
+  // pad rejects every frame that way (tested): it wants libdrc's pacing.
+  static const bool sendNow = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("DRC_SEND_NOW", v, sizeof(v)) && v[0] == '1';
+  }();
+  int sinceIdr = 1 << 20;
+  static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
+    char v[8] = {};
+    return GetEnvironmentVariableA("DRC_IDR_GAP", v, sizeof(v)) ? atoi(v) : 15;
+  }();
   const int64_t freq = QpcFreq();
   const int64_t period = freq * 1001 / 60000;  // 59.94 Hz
   int64_t next = QpcNow();
 
-  // Presentation timestamps: an exact 16683.3 µs cadence anchored on the
-  // radio TSF, slewed slowly to follow it (the pad scans its screen out in
-  // step with these, a jittery timestamp makes the picture roll).
-  bool tsAnchored = false;
-  uint32_t tsBase = 0;
-  uint64_t tsCount = 0;
-  auto NextTs = [&]() -> uint32_t {
-    uint32_t actual = (uint32_t)session_.TsfAtQpc(QpcNow()) + (uint32_t)tsShiftUs.load();
-    uint32_t ts = tsBase + (uint32_t)(tsCount * 1001000 / 60000);
-    int32_t err = (int32_t)(actual - ts);
-    if (!tsAnchored || err > 5000 || err < -5000) {
-      tsAnchored = true;
-      tsBase = actual;
-      tsCount = 0;
-      ts = actual;
-    } else if (err > 200 || err < -200) {
-      tsBase += err > 0 ? 20 : (uint32_t)-20;
-      ts += err > 0 ? 20 : (uint32_t)-20;
-    }
-    ++tsCount;
-    return ts;
-  };
-
   while (!stop_) {
+    if (havePending) {
+      Chunks c;
+      for (int i = 0; i < 5; ++i) c[i] = {pendingBufs[i].data(), pendingBufs[i].size()};
+      session_.SendVideoFrame(c, pendingIdr, pendingTs);
+      ++sent;
+      havePending = false;
+    }
+
+    uint32_t ts = (uint32_t)session_.TsfAtQpc(QpcNow()) + (uint32_t)(tsShiftUs.load() + 16683);
     {
       std::lock_guard l(frameMutex_);
-      if (pushed_ != encodedGen) {
+      if (!pending_.empty()) {
         current = std::move(pending_);
         pending_.clear();
-        encodedGen = pushed_;
-        staticPic = false;
-        // The GamePad's decoder drifts on P frames without always asking for
-        // an IDR: keep intra refresh waves going while the picture changes,
-        // the last one queued cleans up the final still picture.
-        static const bool noPir = [] {
-          char v[8] = {};
-          return GetEnvironmentVariableA("DRC_NO_PIR", v, sizeof(v)) && v[0] == '1';
-        }();
-        if (!noPir) enc.IntraRefresh();
       }
     }
-    bool idr = idr_.exchange(false) || idrMode == 2;
-    if (idr && idrMode == 0 && sinceIdr < kIdrHoldoff) {
-      idr = false;
-      ++idrsDropped;
-    }
-    if (idr) staticPic = false;
-
-    if (staticPic) {
-      Chunks c;
-      size_t o = 0;
-      for (int i = 0; i < 5; ++i) {
-        c[i] = {lastP.data() + o, lastPSizes[i]};
-        o += lastPSizes[i];
-      }
-      session_.SendVideoFrame(c, false, NextTs());
-      ++sent;
+    if (!current.empty()) {
+      // Answer IDR requests at most every kIdrGap frames: the pad asks on
+      // every frame until one is decoded, and an IDR on every frame (20 KB
+      // each) clogs the radio so each one arrives late and is rejected too.
+      bool idr = !inited;
+      if (idr_ && sinceIdr >= idrGap) idr = true;
+      if (idr) idr_ = false;
+      else if (idr_ && sinceIdr < idrGap) ++idrsDropped;
       ++sinceIdr;
-    } else if (!current.empty()) {
       Chunks c;
       int64_t t0 = QpcNow();
       if (enc.Encode(current.data(), idr, c)) {
         lastEncodeUs = (QpcNow() - t0) * 1000000 / freq;
         if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
-        if (lastEncodeUs > 14000 && onSlowEncode) onSlowEncode((int)lastEncodeUs);
-        session_.SendVideoFrame(c, idr, NextTs());
-        ++sent;
-        ++encoded;
-        if (idr) ++idrs;
-        sinceIdr = idr ? 0 : sinceIdr + 1;
-        if (!idr) {
-          // Same input, same output twice in a row: the reconstruction has
-          // converged and every further frame would be identical.
-          std::vector<uint8_t> flat;
-          std::array<size_t, 5> sizes{};
-          for (int i = 0; i < 5; ++i) {
-            flat.insert(flat.end(), c[i].begin(), c[i].end());
-            sizes[i] = c[i].size();
-          }
-          staticPic = flat.size() <= kMaxStaticBytes && flat == lastP && sizes == lastPSizes;
-          lastP = std::move(flat);
-          lastPSizes = sizes;
-        } else {
-          lastP.clear();
+        uint64_t fb = 0;
+        for (int i = 0; i < 5; ++i) {
+          pendingBufs[i].assign(c[i].begin(), c[i].end());
+          fb += c[i].size();
+          if (c[i].size() > maxChunkBytes) maxChunkBytes = c[i].size();
         }
+        bytesSent += fb;
+        if (fb > maxFrameBytes) maxFrameBytes = fb;
+        pendingIdr = idr;
+        pendingTs = ts;
+        havePending = true;
+        if (sendNow) {
+          Chunks out;
+          for (int i = 0; i < 5; ++i) out[i] = {pendingBufs[i].data(), pendingBufs[i].size()};
+          session_.SendVideoFrame(out, pendingIdr, pendingTs);
+          ++sent;
+          havePending = false;
+        }
+        inited = true;
+        ++encoded;
+        if (idr) ++idrs, sinceIdr = 0;
       } else {
-        idr_ = true;  // encoder hiccup: restart from a key frame
+        idr_ = true;
       }
     }
 
     next += period;
     int64_t now = QpcNow();
-    if (next < now) next = now;  // fell behind: don't burst
+    if (next - now < freq / 1000) next = now + freq / 1000;  // libdrc: at least 1 ms
     LARGE_INTEGER due;
     due.QuadPart = -(LONGLONG)((next - now) * 10000000 / freq);
-    if (due.QuadPart < 0 && SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE))
-      WaitForSingleObject(timer_, INFINITE);
+    if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer_, INFINITE);
   }
-  // Keep the picture for the next connection unless a newer one was pushed.
   std::lock_guard l(frameMutex_);
   if (pending_.empty() && !current.empty()) {
     pending_ = std::move(current);

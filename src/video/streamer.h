@@ -38,9 +38,20 @@ class Streamer {
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
   std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};
   std::atomic<int64_t> lastEncodeUs{0}, maxEncodeUs{0};
+  std::atomic<uint64_t> bytesSent{0}, maxFrameBytes{0}, maxChunkBytes{0};  // diagnostics
   std::function<void(int us)> onSlowEncode;  // streamer thread, diagnostics
+  // Diagnostics: changing it recreates the encoder (next frame is an IDR).
+  void SetTuning(const EncoderTuning& t, bool pir) {
+    std::lock_guard l(frameMutex_);
+    tuning_ = t;
+    pir_ = pir;
+    ++tuningGen_;
+  }
 
  private:
+  EncoderTuning tuning_;
+  bool pir_ = true;
+  uint64_t tuningGen_ = 0;
   void Run();
 
   drc::Session& session_;

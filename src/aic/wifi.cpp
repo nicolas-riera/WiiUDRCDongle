@@ -405,7 +405,17 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
   d.ac = HwQueue(tid);
   d.vif_idx = vifIdx;
   d.staid = staIdx;
-  if (wantStatus || statusAllData || ethertype == 0x888E) d.status_desc_addr = (1u << 31) | (txStatusIdx_++ & 0xff);
+  int every = statusSampleEvery;
+  bool sample = every > 0 && (dataFrames_++ % (uint32_t)every) == 0;
+  if (wantStatus || statusAllData || sample || ethertype == 0x888E) {
+    uint32_t idx = txStatusIdx_++ & 0xff;
+    d.status_desc_addr = (1u << 31) | idx;
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    std::lock_guard l(statMutex_);
+    txSentUs_[idx] = t.QuadPart * 1000000 / f.QuadPart;
+  }
   return WriteData(BuildTx(d, payload, len));
 }
 
@@ -477,8 +487,22 @@ void Wifi::ParseTransfer(const uint8_t* p, size_t n) {
         case USB_TYPE_CFG_DATA_CFM:
           if (len >= 8) {
             {
+              LARGE_INTEGER t, f;
+              QueryPerformanceCounter(&t);
+              QueryPerformanceFrequency(&f);
+              int64_t now = t.QuadPart * 1000000 / f.QuadPart;
               std::lock_guard l(statMutex_);
-              ++txStatusHist_[Get32(q + 4)];
+              uint32_t st = Get32(q + 4);
+              ++txStatusHist_[st];
+              int64_t& sent = txSentUs_[Get32(q + 8) & 0xff];
+              if (sent) {
+                uint64_t us = (uint64_t)std::max<int64_t>(0, now - sent);
+                ++txLat_.count;
+                txLat_.sumUs += us;
+                txLat_.maxUs = std::max(txLat_.maxUs, us);
+                if (!(st & 0x8)) ++txLat_.notAcked;
+                sent = 0;
+              }
             }
             if (onTxStatus) onTxStatus(Get32(q + 8), Get32(q + 4));
           }
@@ -527,6 +551,34 @@ void Wifi::HandleData(const uint8_t* p, size_t n) {
   f.vif = (uint8_t)(flags >> 8);
   f.sta = (uint8_t)(flags >> 16);
   if (onFrame) onFrame(f);
+}
+
+}  // namespace aic
+
+namespace aic {
+
+bool Wifi::RateInfo(uint8_t staIdx, std::string* rate, int* successPct) {
+  // ME_RC_STATS_REQ / CFM (firmware rate control). Layout of the confirmation
+  // (natural alignment): sta_idx u8, no_samples u16 @2, ampdu_len u16 @4,
+  // ampdu_packets u16 @6, avg_ampdu_len u32 @8, sw_retry_step u8 @12,
+  // sample_wait u8 @13, retry_step_idx u16[4] @14, rate_stats[11] @22 (12
+  // bytes each: attempts, success, probability, rate_config, ...).
+  uint8_t req[4] = {staIdx};
+  std::vector<uint8_t> buf;
+  if (!Request(0x140E, TASK_ME, req, 1, 0x140F, &buf) || buf.size() < 22 + 12 * 11) return false;
+  int step = Get16(buf.data() + 14);
+  if (step < 0 || step > 10) return false;
+  const uint8_t* rs = buf.data() + 22 + 12 * step;
+  uint16_t prob = Get16(rs + 4), cfg = Get16(rs + 6);
+  int mcs = cfg & 0x7f, bw = (cfg >> 7) & 3, sgi = (cfg >> 9) & 1, fmt = (cfg >> 11) & 7;
+  static const char* kFmt[] = {"legacy", "legacy-dup", "HT", "HT-GF", "VHT", "HE", "HE-MU", "HE-ER"};
+  static const int kLegacy[] = {1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54};
+  if (fmt <= 1)
+    *rate = std::format("{} {} Mbit/s", kFmt[fmt], mcs < 12 ? kLegacy[mcs] : -1);
+  else
+    *rate = std::format("{} MCS{} {}MHz{}", kFmt[fmt], mcs, 20 << bw, sgi ? " SGI" : "");
+  *successPct = prob * 100 / 0xffff;
+  return true;
 }
 
 }  // namespace aic

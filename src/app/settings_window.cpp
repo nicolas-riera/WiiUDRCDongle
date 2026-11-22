@@ -334,11 +334,8 @@ void SettingsWindow::Layout(Canvas& c) {
   buttons_.push_back({{kW - 250, y - 2, kW - 30, y + 32}, kToggle,
                       st.enabled ? L"Désactiver la connexion" : L"Activer la connexion", true, !st.enabled});
   y += 40;
-  std::wstring foot = assets_.found() ? (assets_.fontStd.empty() ? L"Cemu trouvé, police Wii U absente"
-                                                                 : L"Police et sons Wii U chargés depuis Cemu")
-                                      : L"Cemu introuvable : police Windows, pas de sons Wii U";
-  if (!s.message.empty()) foot = s.message + L"   ·   " + foot;
-  c.Text(foot, {30, y, kW - 30, y + 24}, 13, pal::kTextDim);
+  // Only operation feedback (install progress, errors) goes there.
+  if (!s.message.empty()) c.Text(s.message, {30, y, kW - 30, y + 24}, 13, pal::kTextDim);
 
   for (auto& b : buttons_) DrawButton(c, b);
 }

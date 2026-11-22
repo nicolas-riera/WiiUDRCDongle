@@ -339,77 +339,98 @@ void Session::PushAudio(const int16_t* stereo, size_t frames) {
 
 void Session::EnsureAudioThread() {
   if (audioThread_.joinable() || !active_) return;
+  // Audio to the pad is off until the GamePad stops rejecting the video
+  // whenever astrm audio packets flow (under investigation). DRC_AUDIO=1
+  // turns it on for tests.
+  static const bool enabled = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("DRC_AUDIO", v, sizeof(v)) && v[0] == '1';
+  }();
+  if (!enabled) return;
   audioThread_ = std::thread(&Session::AudioThread, this);
 }
 
 void Session::AudioThread() {
   SetThreadDescription(GetCurrentThread(), L"drc-audio");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+  // Packets are paced on the sample count, not on a periodic timer: a 6 ms
+  // Windows timer really fires ~2 % slower, which starved the pad (crackles)
+  // while the timestamps, taken from the clock, ran ahead of the samples and
+  // threw its A/V clock off (video rejected). The timer only wakes us up.
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   LARGE_INTEGER due;
-  due.QuadPart = -10000LL * kAudioPeriodMs;
-  SetWaitableTimer(timer, &due, kAudioPeriodMs, nullptr, nullptr, FALSE);
+  due.QuadPart = -10000LL;  // 1 ms
+  SetWaitableTimer(timer, &due, 1, nullptr, nullptr, FALSE);
+  LARGE_INTEGER freq, t0;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t0);
+  constexpr uint32_t kPacketUs = (uint32_t)(kAudioFrames * 1000000 / 48000);  // 6000
+  uint64_t sent = 0;
   std::vector<int16_t> pcm(kAudioFrames * 2);
+  audioTsAnchored_ = false;
+  static const bool tone = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("DRC_TONE", v, sizeof(v)) && v[0] == '1';
+  }();
+  {
+    char v[16] = {};
+    if (GetEnvironmentVariableA("DRC_ATS", v, sizeof(v))) audioTsShift = atoi(v);
+  }
+  double ph = 0;
   while (!audioStop_ && active_) {
-    // The stream runs continuously while the GamePad is connected, silent or
-    // not, like the console and libdrc do: starting and stopping it around
-    // each sound makes the pad stall its video and drop the audio.
-    bool vib = vibrate_, aud = audioActive_;
-    static const bool burst = [] {
-      char v[8] = {};
-      return GetEnvironmentVariableA("DRC_AUDIO_BURST", v, sizeof(v)) && v[0] == '1';
-    }();
-    if (burst && !vib && !aud) {  // diagnostics: old behaviour, send only while a sound plays
-      CancelWaitableTimer(timer);
-      WaitForSingleObject(audioWake_, INFINITE);
-      SetWaitableTimer(timer, &due, kAudioPeriodMs, nullptr, nullptr, FALSE);
-      continue;
-    }
     WaitForSingleObject(timer, 100);
-    {
-      std::lock_guard l(audioMutex_);
-      if (aud && audio_.size() >= pcm.size()) {
-        std::copy(audio_.begin(), audio_.begin() + pcm.size(), pcm.begin());
-        audio_.erase(audio_.begin(), audio_.begin() + pcm.size());
-      } else {
-        std::fill(pcm.begin(), pcm.end(), 0);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    uint64_t elapsedUs = (uint64_t)((now.QuadPart - t0.QuadPart) * 1000000 / freq.QuadPart);
+    uint64_t dueCount = elapsedUs / kPacketUs + 1;
+    if (dueCount > sent + 8) sent = dueCount - 1;  // stalled (>48 ms): don't burst
+    while (sent < dueCount) {
+      ++sent;
+      bool vib = vibrate_, aud = audioActive_;
+      {
+        std::lock_guard l(audioMutex_);
+        if (aud && audio_.size() >= pcm.size()) {
+          std::copy(audio_.begin(), audio_.begin() + pcm.size(), pcm.begin());
+          audio_.erase(audio_.begin(), audio_.begin() + pcm.size());
+        } else {
+          std::fill(pcm.begin(), pcm.end(), 0);
+        }
       }
-    }
-    // Diagnostics: DRC_TONE=1 sends a continuous 440 Hz tone; DRC_ATS shifts
-    // the audio timestamps (µs).
-    static const bool tone = [] {
-      char v[8] = {};
-      return GetEnvironmentVariableA("DRC_TONE", v, sizeof(v)) && v[0] == '1';
-    }();
-    static const int32_t atsShift = [] {
-      char v[16] = {};
-      return GetEnvironmentVariableA("DRC_ATS", v, sizeof(v)) ? atoi(v) : 0;
-    }();
-    if (tone) {
-      static double ph = 0;
-      for (size_t i = 0; i < kAudioFrames; ++i) {
-        int16_t v = (int16_t)(8000 * sin(ph));
-        ph += 2 * 3.14159265358979 * 440 / 48000;
-        pcm[2 * i] = pcm[2 * i + 1] = v;
+      if (tone) {  // diagnostics: DRC_TONE=1, continuous 440 Hz
+        for (size_t i = 0; i < kAudioFrames; ++i) {
+          int16_t v = (int16_t)(8000 * sin(ph));
+          ph += 2 * 3.14159265358979 * 440 / 48000;
+          pcm[2 * i] = pcm[2 * i + 1] = v;
+        }
+        ph = fmod(ph, 2 * 3.14159265358979);
       }
-      if (ph > 1e6) ph = fmod(ph, 2 * 3.14159265358979);
+      uint8_t pkt[8 + kAudioFrames * 4];
+      uint16_t seq = (uint16_t)(astrmSeq_++ & 0x3ff);
+      // format 1 (PCM 48 kHz) <<5 | mono 0 | vibrate <<3 | type 0 (audio) | seq hi
+      pkt[0] = (uint8_t)((1 << 5) | (vib ? 0x08 : 0) | ((seq >> 8) & 3));
+      pkt[1] = (uint8_t)seq;
+      uint16_t size = (uint16_t)(kAudioFrames * 4);
+      pkt[2] = (uint8_t)(size >> 8);
+      pkt[3] = (uint8_t)size;
+      // Exact cadence (+6000 µs per packet) anchored on the radio TSF and
+      // slewed slowly, like the video timestamps.
+      int32_t atsShift = audioTsShift;
+      uint32_t actual = (uint32_t)ap_.TsfNow() + (uint32_t)atsShift;
+      int32_t err = (int32_t)(actual - audioTs_);
+      if (!audioTsAnchored_ || err > 5000 || err < -5000) {
+        audioTsAnchored_ = true;
+        audioTs_ = actual;
+      } else if (err > 200 || err < -200) {
+        audioTs_ += err > 0 ? 20 : (uint32_t)-20;
+      }
+      uint32_t ts = atsShift == INT32_MIN ? 0 : audioTs_;
+      audioTs_ += kPacketUs;
+      memcpy(pkt + 4, &ts, 4);
+      memcpy(pkt + 8, pcm.data(), size);
+      // TID 5 like everything else: the console sends all its streams on it.
+      ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt, sizeof(pkt), 5);
+      ++audioPackets;
     }
-    uint8_t pkt[8 + kAudioFrames * 4];
-    uint16_t seq = astrmSeq_;
-    astrmSeq_ = (astrmSeq_ + 1) & 0x3ff;
-    // format 1 (PCM 48 kHz) <<5 | mono 0 | vibrate <<3 | type 0 (audio) | seq hi
-    pkt[0] = (uint8_t)((1 << 5) | (vib ? 0x08 : 0) | ((seq >> 8) & 3));
-    pkt[1] = (uint8_t)seq;
-    uint16_t size = (uint16_t)(kAudioFrames * 4);
-    pkt[2] = (uint8_t)(size >> 8);
-    pkt[3] = (uint8_t)size;
-    uint32_t ts = (uint32_t)ap_.TsfNow() + (uint32_t)atsShift;
-    memcpy(pkt + 4, &ts, 4);
-    memcpy(pkt + 8, pcm.data(), size);
-    // TID 5 like everything else: the console sends all its streams on it
-    // (sniffed), and the AIC firmware's VO queue stalls under this load.
-    ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt, sizeof(pkt), 5);
-    ++audioPackets;
   }
   CloseHandle(timer);
 }
@@ -451,6 +472,21 @@ void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chun
   std::lock_guard l(videoMutex_);
   // astrm video format packet first (libdrc).
   uint8_t fmt[8 + 24] = {0x04, 0, 0, 24, 0x00, 0x00, 0x10, 0x00};  // type=video format, ts header 0x00100000
+  {
+    // Shares the audio packets' sequence: libdrc leaves it at 0, which is fine
+    // without audio, but with audio running the pad sees the sequence jump
+    // back on every frame and rejects the video (and garbles the audio).
+    // libdrc leaves it at 0 (default); DRC_VF_SEQSHARE=1 shares the audio's.
+    static const bool share = [] {
+      char v[8] = {};
+      return GetEnvironmentVariableA("DRC_VF_SEQSHARE", v, sizeof(v)) && v[0] == '1';
+    }();
+    if (share) {
+      uint16_t seq = (uint16_t)(astrmSeq_++ & 0x3ff);
+      fmt[0] |= (uint8_t)((seq >> 8) & 3);
+      fmt[1] = (uint8_t)seq;
+    }
+  }
   const uint8_t body[24] = {0, 0, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0, 0};
   memcpy(fmt + 8, body, 24);
   memcpy(fmt + 8, &ts, 4);

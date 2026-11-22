@@ -6,6 +6,7 @@
 #include "pad/shell.h"
 #include "win/switch_pro.h"
 #include "ui/wiisound.h"
+#include <algorithm>
 #include <mutex>
 #include "video/h264_encoder.h"
 #include "ui/assets.h"
@@ -156,9 +157,11 @@ int StreamSim(const std::wstring& dir, bool resend, bool pir) {
   bool staticPic = false;
   int focus = 0, statics = 0, encodes = 0;
   int64_t maxUs = 0, totalUs = 0;
-  size_t idrBytes = 0, maxBytes = 0;
+  size_t idrBytes = 0, maxBytes = 0, maxChunk = 0;
+  FILE* f0 = _wfopen((dir + L"/chunks.txt").c_str(), L"wb");
   for (int tick = 0; tick < 600; ++tick) {
     if (tick % 15 == 0 && tick < 450) shell.DebugFocus(focus++ % 5);  // then still
+    if (tick % 60 == 30 && tick < 450) shell.DebugSetMode((tick / 60) % 2 ? pad::Mode::Menu : pad::Mode::Settings);
     bool idr = tick == 0;
     if (changed) {
       current = latest;
@@ -166,7 +169,17 @@ int StreamSim(const std::wstring& dir, bool resend, bool pir) {
       staticPic = false;
       if (pir) enc.IntraRefresh();
     }
-    fwrite(current.data(), current.size(), 1, src);
+    // Diagnostics: DRC_SIM_DROP=t1,t2,... encodes those ticks but leaves them
+    // out of the stream (a frame the pad would skip), to check recovery.
+    static const std::vector<int> drops = [] {
+      std::vector<int> d;
+      char v[256] = {};
+      if (GetEnvironmentVariableA("DRC_SIM_DROP", v, sizeof(v)))
+        for (char* t = strtok(v, ","); t; t = strtok(nullptr, ",")) d.push_back(atoi(t));
+      return d;
+    }();
+    const bool dropThis = std::find(drops.begin(), drops.end(), tick) != drops.end();
+    if (!dropThis) fwrite(current.data(), current.size(), 1, src);
     video::Chunks c;
     if (staticPic && resend) {
       size_t o = 0;
@@ -188,8 +201,14 @@ int StreamSim(const std::wstring& dir, bool resend, bool pir) {
     for (auto& ch : c) bytes += ch.size();
     if (idr) idrBytes = bytes;
     maxBytes = std::max(maxBytes, bytes);
+    for (auto& ch : c) maxChunk = std::max(maxChunk, ch.size());
+    if ((bytes > 8000 || idr) && f0) {
+      fprintf(f0, "tick %d %s chunks", tick, idr ? "IDR" : "P");
+      for (auto& ch : c) fprintf(f0, " %zu", ch.size());
+      fprintf(f0, "\n");
+    }
     ++encodes;
-    Write(c, idr);
+    if (!dropThis) Write(c, idr);
     std::vector<uint8_t> flat;
     for (auto& ch : c) flat.insert(flat.end(), ch.begin(), ch.end());
     staticPic = !idr && flat.size() <= 32 && flat == lastP;
@@ -197,8 +216,10 @@ int StreamSim(const std::wstring& dir, bool resend, bool pir) {
   }
   fclose(out);
   fclose(src);
+  if (f0) fclose(f0);
   FILE* f = _wfopen((dir + L"/sim.txt").c_str(), L"wb");
   if (f) {
+    fprintf(f, "maxchunk %zu ", maxChunk);
     fprintf(f, "encodes %d statics %d  P avg %lld us max %lld us  IDR %zu bytes  max frame %zu bytes\n", encodes,
             statics, (long long)(totalUs / std::max(1, encodes - 1)), (long long)maxUs, idrBytes, maxBytes);
     fclose(f);
