@@ -147,9 +147,16 @@ void Streamer::Run() {
     // were just as big, so it never caught up. Two rules keep every frame on
     // time: a tick is skipped while the previous frame is still going out,
     // and the budgets shrink as soon as a frame does not fit in its period.
-    if (!current.empty() && inited && session_.VideoTailQpc() > tick + chunk0Delay) {
-      ++framesSkipped;
-      goto wait;
+    if (!current.empty() && inited) {
+      // Previous frame still going out at this frame's first-chunk time
+      // (scheduled), or its packets leaving more than 2 ms behind schedule
+      // (radio/USB slower than planned): skip this tick, smaller budgets.
+      const int64_t lagUs = session_.PacerLagUs();
+      if (lagUs > 2000) timeScale = std::max(0.25, timeScale * 0.8);
+      if (lagUs > 2000 || session_.VideoTailQpc() > tick + chunk0Delay) {
+        ++framesSkipped;
+        goto wait;
+      }
     }
     if (!current.empty()) {
       bool idr = !inited;

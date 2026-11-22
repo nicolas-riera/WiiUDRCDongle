@@ -572,6 +572,16 @@ void Session::Pace(PacedPacket p) {
   SetEvent(pacerWake_);
 }
 
+int64_t Session::PacerLagUs() {
+  int64_t due;
+  {
+    std::lock_guard l(pacerMutex_);
+    if (paced_.empty()) return 0;
+    due = paced_.front().due;
+  }
+  return std::max<int64_t>(0, (QpcNow() - due) * 1000000 / QpcFreq());
+}
+
 void Session::Record(uint16_t sp, uint16_t dp, const uint8_t* p, size_t n) {
   int64_t now = QpcNow(), keep = QpcFreq() * 6;
   std::lock_guard l(recMutex_);

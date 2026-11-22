@@ -194,6 +194,9 @@ public:
     videoTid_ = videoTid_ == 5 ? 4 : 5;
   }
   int VideoTid() const { return videoTid_; }
+  // How late the video pacer is (us): now minus the due time of the oldest
+  // packet still queued (0 if none is overdue).
+  int64_t PacerLagUs();
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
   // Writes the last ~6 s of stream traffic (video, video format, audio sent;
