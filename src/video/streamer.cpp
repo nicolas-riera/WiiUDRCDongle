@@ -180,6 +180,7 @@ void Streamer::Run() {
           lastReset = frameNo;
           // (Shifting our stamps by -50..+8 ms on each reset did not help,
           // 2026-11-22 22:55: the stamps are not the cause.)
+          if (frameNo - failStart < 200) session_.DumpRecent("freeze");
           encp = std::make_unique<H264Encoder>();
           session_.ResetVideoStream();
           ++streamResets;

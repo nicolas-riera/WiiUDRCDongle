@@ -196,9 +196,23 @@ public:
   int VideoTid() const { return videoTid_; }
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
+  // Writes the last ~6 s of stream traffic (video, video format, audio sent;
+  // IDR requests received) as a raw-IP pcap in %APPDATA%/WiiUDRCDongle for
+  // tools/drc_analyze.py. Returns the path ("" if nothing was written).
+  std::string DumpRecent(const char* tag);
 private:
   bool vstrmInit_ = false, frameInit_ = false;
   std::atomic<int> videoTid_{5};
+  // flight recorder (DumpRecent)
+  struct RecPkt {
+    int64_t qpc;
+    uint16_t sp, dp;
+    Bytes data;
+  };
+  std::mutex recMutex_;
+  std::deque<RecPkt> rec_;
+  int dumps_ = 0;
+  void Record(uint16_t sp, uint16_t dp, const uint8_t* p, size_t n);
   // video pacer: packets sorted by due time
   std::mutex pacerMutex_;
   std::deque<PacedPacket> paced_;
