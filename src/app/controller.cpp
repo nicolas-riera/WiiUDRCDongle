@@ -853,7 +853,8 @@ void Controller::OnInput(const drc::InputState& s) {
       } else if (comboLatched_ && !(held & combo)) {
         comboLatched_ = false;
       }
-      if (padMode_ != (int)pad::Mode::Controller) {
+      const bool popup = shell_ && shell_->popupShown;
+      if (padMode_ != (int)pad::Mode::Controller || popup) {
         // Left stick acts as a d-pad (with hysteresis), and held directions
         // repeat like on the Wii U menu.
         uint32_t stick = 0;
@@ -908,7 +909,17 @@ void Controller::OnInput(const drc::InputState& s) {
       } else {
         prevTouch_ = s.touched;
       }
-      if ((padMode_ == (int)pad::Mode::Controller || duplicating_) && vpad_) vpad_->Update(s, comboLatched_ ? combo : 0);
+      if ((padMode_ == (int)pad::Mode::Controller || duplicating_) && vpad_) {
+        if (popup) {
+          // A popup has the buttons: the virtual controller sees everything released.
+          drc::InputState n = s;
+          n.buttons = 0;
+          n.lx = n.ly = n.rx = n.ry = 0;
+          vpad_->Update(n, 0);
+        } else {
+          vpad_->Update(s, comboLatched_ ? combo : 0);
+        }
+      }
       prevHeld_ = held;
     }
     if (post && !inPosted_) {

@@ -57,6 +57,9 @@ class Shell {
   // True while the duplicated PC screen is what the pad shows (no popup over
   // it): captured frames may go to the pad only then (read by other threads).
   std::atomic<bool> screenShown{false};
+  // True while a popup (power menu, confirmation...) is up: the pad's
+  // buttons and sticks then go to it, not to the virtual controller.
+  std::atomic<bool> popupShown{false};
   struct Host {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)

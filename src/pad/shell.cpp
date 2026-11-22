@@ -161,6 +161,7 @@ void Shell::GoHome() {
 void Shell::SetMode(Mode m) {
   mode_ = m;
   pressed_ = -1;
+  toast_.clear();  // ("coming soon"...) belongs to the screen it was shown on
   // The controller mode keeps the backlight at its minimum (screen "off").
   ApplyBacklight();
   if (m == Mode::Menu) focus_ = std::min(focus_, 4);
@@ -638,10 +639,10 @@ void Shell::SetCaptureHeld(uint32_t held) {
 
 void Shell::Tick() {
   int64_t now = NowMs();
-  bool dirty = animating_;
+  bool dirty = animating_, toastGone = false;
   if (!toast_.empty() && now >= toastUntil_) {
     toast_.clear();
-    dirty = true;
+    dirty = toastGone = true;
   }
   if (showPctUntil_ && now >= showPctUntil_) {
     showPctUntil_ = 0;
@@ -651,7 +652,8 @@ void Shell::Tick() {
   SYSTEMTIME t;
   GetLocalTime(&t);
   if (t.wMinute != lastMinute_) dirty = true;
-  if (dirty && (mode_ != Mode::Controller || capture_)) Render();
+  // The controller mode only redraws for what it shows: popups, toasts.
+  if (dirty && (mode_ != Mode::Controller || capture_ || Popup() || toastGone)) Render();
   else ScheduleWake();
 }
 
@@ -681,6 +683,7 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 
 void Shell::Render() {
   screenShown = ShowingScreen();
+  popupShown = Popup();
   if (!rt_) return;
   if (ShowingScreen()) {
     // The duplicated screen is on the pad: draw nothing over it. After a
@@ -1085,7 +1088,10 @@ void Shell::DrawBatteryGraph(Canvas& c) {
 }
 
 void Shell::DrawPowerMenu(Canvas& c) {
-  if (!confirm_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.5f));
+  if (!confirm_) {
+    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.5f));
+    DrawStatusBar(c);  // not dimmed
+  }
   D2D1_RECT_F card = PowerCard();
   c.Card(card, 18);
   c.Text(L"GamePad", {card.left + 20, card.top + 10, card.right - 20, card.top + 36}, 13, pal::kTextDim, Align::Left, true);
@@ -1106,6 +1112,7 @@ void Shell::DrawPowerMenu(Canvas& c) {
 
 void Shell::DrawConfirm(Canvas& c) {
   c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f));
+  DrawStatusBar(c);  // not dimmed
   D2D1_RECT_F card{167, 130, kW - 167, 340};
   c.Card(card, 20);
   c.Text(confirm_->title, {card.left + 20, 146, card.right - 20, 184}, 21, pal::kText, Align::Center, true);
