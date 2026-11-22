@@ -14,7 +14,7 @@
 namespace pad {
 
 enum class Mode { Menu, Controller, Duplicate, Extend, Space, Settings };
-enum class Sfx { Cursor, Touch, Decide, Cancel, Error, Toggle };
+enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup };
 
 struct Status {
   std::wstring userName;

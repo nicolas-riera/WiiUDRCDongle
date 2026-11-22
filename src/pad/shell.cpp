@@ -207,6 +207,7 @@ void Shell::OnTouch(bool down, float x, float y) {
         return;
       }
       pressed_ = -1;
+      host_.sound(Sfx::TouchCancel);
       Render();
     }
   } else if (touchDown_) {  // finger up: activate what is still under it
@@ -226,7 +227,7 @@ void Shell::Activate(int id) {
       Toast(L"Ce mode arrive bientôt");
       return;
     }
-    host_.sound(Sfx::Decide);
+    host_.sound(Sfx::DecideApp);
     SetMode(m);
   } else if (id == kSettings) {
     host_.sound(Sfx::Decide);
@@ -235,14 +236,14 @@ void Shell::Activate(int id) {
     int level = id - kBright1 + 1;
     if (level != brightness_) {
       brightness_ = level;
-      host_.sound(Sfx::Toggle);
+      host_.sound(Sfx::Slider);
       host_.setBacklight(level);
       host_.saveBrightness(level);
     }
   } else if (id == kSounds) {
     sounds_ = !sounds_;
     host_.saveSounds(sounds_);
-    host_.sound(Sfx::Toggle);
+    if (sounds_) host_.sound(Sfx::ToggleOn);
   } else if (id == kBack) {
     Back();
     return;
@@ -267,6 +268,7 @@ void Shell::Toast(const std::wstring& s) {
 }
 
 void Shell::ShowCapture(bool on) {
+  if (on && !capture_) host_.sound(Sfx::Popup);
   capture_ = on;
   captureHeld_ = 0;
   if (on) host_.setBacklight(brightness_);

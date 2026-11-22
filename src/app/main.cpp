@@ -5,6 +5,8 @@
 #include "app/tray.h"
 #include "pad/shell.h"
 #include "win/switch_pro.h"
+#include "ui/wiisound.h"
+#include <mutex>
 #include "video/h264_encoder.h"
 #include "ui/assets.h"
 #include "ui/gfx.h"
@@ -189,6 +191,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   if (args.find(L"--install-driver") != std::wstring::npos) return RunSetup(true);
   if (args.find(L"--uninstall-driver") != std::wstring::npos) return RunSetup(false);
   bool trayOnly = args.find(L"--tray") != std::wstring::npos;
+  if (auto p = args.find(L"--sound-test "); p != std::wstring::npos) {
+    // Debug: renders a few Wii U menu sounds to WAV files in the given folder.
+    std::wstring dir = args.substr(p + 13);
+    snd::Archive a;
+    if (!a.Load(ui::FindWiiAssets().menuSounds)) return 2;
+    for (const char* name : {"SE_CMN_SELECT_TOUCH", "SE_CMN_DECIDE", "SE_CMN_CANCEL", "SE_CMN_UNSELECT",
+                             "SE_CMN_SELECT_CURSOR", "SE_MEN_DECIDE_APP", "SE_CMN_ERROR", "SE_MEN_RADIO_BTN"}) {
+      std::vector<int16_t> pcm;
+      std::mutex m;
+      {
+        snd::Player pl(a, [&](const int16_t* s, size_t n) { std::lock_guard l(m); pcm.insert(pcm.end(), s, s + 2 * n); },
+                       nullptr);
+        pl.Play(name);
+        Sleep(1500);
+      }
+      std::wstring path = dir + L"/" + std::wstring(name, name + strlen(name)) + L".wav";
+      FILE* f = _wfopen(path.c_str(), L"wb");
+      if (!f) continue;
+      uint32_t bytes = (uint32_t)(pcm.size() * 2), rate = 48000, br = rate * 4, sz = 36 + bytes, fmt = 16;
+      uint16_t pcmfmt = 1, ch = 2, align = 4, bits = 16;
+      fwrite("RIFF", 1, 4, f); fwrite(&sz, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt, 4, 1, f);
+      fwrite(&pcmfmt, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f); fwrite(&br, 4, 1, f);
+      fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&bytes, 4, 1, f);
+      fwrite(pcm.data(), 2, pcm.size(), f);
+      fclose(f);
+    }
+    return 0;
+  }
   if (args.find(L"--test-vpad") != std::wstring::npos) {
     // Debug: plug the emulated Pro Controller for 30 s, log to vpad-test.log.
     std::error_code ec;
@@ -247,7 +277,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   g_app.settings = std::make_unique<app::SettingsWindow>(*g_app.ctl, assets);
   g_app.ctl->onStatusChanged = [] { g_app.Update(); };
   g_app.ctl->onComboCaptured = [](uint32_t) { g_app.settings->Refresh(); };
-  g_app.ctl->Start();
+  g_app.ctl->Start(assets);
   g_app.Update();
   if (!trayOnly) g_app.settings->Show();
 

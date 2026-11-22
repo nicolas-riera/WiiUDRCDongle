@@ -4,6 +4,8 @@
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"
+#include "ui/assets.h"
+#include "ui/wiisound.h"
 #include "win/switch_pro.h"
 #include "win/usbip_client.h"
 
@@ -45,7 +47,7 @@ class Controller {
   Controller();
   ~Controller();
 
-  void Start();     // after the UI is up
+  void Start(const ui::WiiAssets& assets);  // after the UI is up
   void Shutdown();
 
   const AppStatus& status() const { return status_; }
@@ -102,6 +104,8 @@ class Controller {
 
   std::unique_ptr<pad::Shell> shell_;
   std::unique_ptr<win::SwitchPro> vpad_;
+  snd::Archive sounds_;
+  std::unique_ptr<snd::Player> player_;
   std::thread vpadThread_;
   std::atomic<bool> vpadWanted_{false};
   void SetVirtualPad(bool on);

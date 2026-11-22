@@ -44,6 +44,7 @@ target_link_libraries(dongle PUBLIC x264 setupapi cfgmgr32 newdev winusb shell32
 add_library(ui STATIC
   src/ui/gfx.cpp
   src/ui/assets.cpp
+  src/ui/wiisound.cpp
   src/pad/shell.cpp
   src/win/usbip_server.cpp
   src/win/usbip_client.cpp

@@ -142,7 +142,7 @@ std::filesystem::path Controller::FirmwareDir() const {
   return std::filesystem::path(p).parent_path() / L"firmware" / L"aic8800d80";
 }
 
-void Controller::Start() {
+void Controller::Start(const ui::WiiAssets& assets) {
   pad::Shell::Host h;
   h.pushFrame = [this](std::vector<uint8_t>&& f) {
     if (dongle_) dongle_->video().PushFrame(std::move(f));
@@ -171,6 +171,17 @@ void Controller::Start() {
     if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
   };
   RefreshUsbIp();
+  if (!assets.menuSounds.empty() && sounds_.Load(assets.menuSounds)) {
+    player_ = std::make_unique<snd::Player>(
+        sounds_,
+        [this](const int16_t* pcm, size_t frames) {
+          if (dongle_ && dongle_->session().active()) dongle_->session().PushAudio(pcm, frames);
+        },
+        [this](bool on) {
+          if (dongle_ && dongle_->session().active()) dongle_->session().SetAudioActive(on);
+        });
+    Log("sons Wii U chargés");
+  }
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
@@ -666,9 +677,23 @@ void Controller::InstallUsbIp() {
   }).detach();
 }
 
-void Controller::PlaySfx(pad::Sfx) {
-  if (!settings_.sounds) return;
-  // Sounds come with the Wii U sound archive loader (played on the GamePad).
+void Controller::PlaySfx(pad::Sfx s) {
+  if (!settings_.sounds || !player_ || !dongle_ || !dongle_->session().active()) return;
+  const char* name = nullptr;
+  switch (s) {
+    case pad::Sfx::Cursor: name = "SE_CMN_SELECT_CURSOR"; break;
+    case pad::Sfx::Touch: name = "SE_CMN_SELECT_TOUCH"; break;
+    case pad::Sfx::TouchCancel: name = "SE_CMN_UNSELECT"; break;
+    case pad::Sfx::Decide: name = "SE_CMN_DECIDE"; break;
+    case pad::Sfx::DecideApp: name = "SE_MEN_DECIDE_APP"; break;
+    case pad::Sfx::Cancel: name = "SE_CMN_CANCEL"; break;
+    case pad::Sfx::Error: name = "SE_CMN_ERROR"; break;
+    case pad::Sfx::ToggleOn: name = "SE_CMN_CHECK_BTN"; break;
+    case pad::Sfx::ToggleOff: name = "SE_CMN_CHECKOFF_BTN"; break;
+    case pad::Sfx::Slider: name = "SE_MEN_RADIO_BTN"; break;
+    case pad::Sfx::Popup: name = "SE_MEN_APPEAR_WINDOW"; break;
+  }
+  if (name) player_->Play(name);
 }
 
 void Controller::SetStatusMsg(const std::wstring& m) {
