@@ -80,6 +80,132 @@ int RunSetup(bool install) {
   return ok ? 0 : 1;
 }
 // Debug: renders the GamePad screens and the settings window to PNG files.
+// Debug: simulates the video streamer offline on real UI frames (focus moving
+// every 15 frames, like --anim) and writes what the GamePad would receive as a
+// standard Annex B stream (pad-style SPS/PPS/slice headers, frame_num reset on
+// IDR and incremented on every frame, re-sent ones included), plus the source
+// pictures, so a reference decoder can show encoder/decoder drift.
+int StreamSim(const std::wstring& dir, bool resend, bool pir) {
+  std::vector<uint8_t> latest;
+  bool changed = false;
+  pad::Shell::Host h;
+  h.pushFrame = [&](std::vector<uint8_t>&& f) {
+    latest = std::move(f);
+    changed = true;
+  };
+  h.setBacklight = [](int) {};
+  h.saveBrightness = [](int) {};
+  h.saveSounds = [](bool) {};
+  h.sound = [](pad::Sfx) {};
+  h.wakeIn = [](int) {};
+  h.modeChanged = [](pad::Mode) {};
+  pad::Shell shell(std::move(h));
+  pad::Status ps;
+  ps.userName = L"Utilisateur";
+  ps.pcName = L"MON-PC";
+  ps.signalBars = 3;
+  ps.batteryPct = 80;
+  ps.rssi = -52;
+  shell.SetStatus(ps);
+  shell.Start(true, pad::Mode::Menu);
+
+  FILE* out = _wfopen((dir + L"/stream.h264").c_str(), L"wb");
+  FILE* src = _wfopen((dir + L"/source.yuv").c_str(), L"wb");
+  if (!out || !src) return 1;
+  const uint8_t start[] = {0, 0, 0, 1};
+  const uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac, 0x2b, 0x40, 0x6c, 0x1e, 0xf3, 0x68};
+  const uint8_t pps[] = {0x68, 0xee, 0x06, 0x0c, 0xe8};
+  uint32_t frameNum = 0;
+  auto Write = [&](const video::Chunks& c, bool idr) {
+    if (idr) {
+      fwrite(start, 4, 1, out);
+      fwrite(sps, sizeof(sps), 1, out);
+      fwrite(start, 4, 1, out);
+      fwrite(pps, sizeof(pps), 1, out);
+    }
+    uint8_t hdr[4];
+    if (idr) {
+      frameNum = 0;
+      const uint8_t hh[] = {0x25, 0xb8, 0x04, 0xff};
+      memcpy(hdr, hh, 4);
+    } else {
+      frameNum = (frameNum + 1) & 0xFF;
+      const uint8_t hh[] = {0x21, (uint8_t)(0xe0 | (frameNum >> 3)), (uint8_t)(0x03 | (frameNum << 5)), 0xff};
+      memcpy(hdr, hh, 4);
+    }
+    fwrite(start, 4, 1, out);
+    fwrite(hdr, 4, 1, out);
+    // Concatenated chunks with emulation prevention (as the pad does).
+    std::vector<uint8_t> data;
+    for (auto& ch : c) data.insert(data.end(), ch.begin(), ch.end());
+    std::vector<uint8_t> esc;
+    int zeros = 0;
+    for (uint8_t b : data) {
+      if (zeros >= 2 && b <= 3) {
+        esc.push_back(3);
+        zeros = 0;
+      }
+      esc.push_back(b);
+      zeros = b == 0 ? zeros + 1 : 0;
+    }
+    fwrite(esc.data(), esc.size(), 1, out);
+  };
+
+  video::H264Encoder enc;
+  std::vector<uint8_t> current, lastP;
+  bool staticPic = false;
+  int focus = 0, statics = 0, encodes = 0;
+  int64_t maxUs = 0, totalUs = 0;
+  size_t idrBytes = 0, maxBytes = 0;
+  for (int tick = 0; tick < 600; ++tick) {
+    if (tick % 15 == 0 && tick < 450) shell.DebugFocus(focus++ % 5);  // then still
+    bool idr = tick == 0;
+    if (changed) {
+      current = latest;
+      changed = false;
+      staticPic = false;
+      if (pir) enc.IntraRefresh();
+    }
+    fwrite(current.data(), current.size(), 1, src);
+    video::Chunks c;
+    if (staticPic && resend) {
+      size_t o = 0;
+      std::array<std::vector<uint8_t>, 1> keep{lastP};
+      c[0] = {lastP.data(), lastP.size()};
+      for (int i = 1; i < 5; ++i) c[i] = {};
+      Write(c, false);
+      ++statics;
+      continue;
+    }
+    LARGE_INTEGER fq, t0, t1;
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&t0);
+    if (!enc.Encode(current.data(), idr, c)) return 2;
+    QueryPerformanceCounter(&t1);
+    int64_t us = (t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart;
+    if (!idr) maxUs = std::max(maxUs, us), totalUs += us;
+    size_t bytes = 0;
+    for (auto& ch : c) bytes += ch.size();
+    if (idr) idrBytes = bytes;
+    maxBytes = std::max(maxBytes, bytes);
+    ++encodes;
+    Write(c, idr);
+    std::vector<uint8_t> flat;
+    for (auto& ch : c) flat.insert(flat.end(), ch.begin(), ch.end());
+    staticPic = !idr && flat.size() <= 32 && flat == lastP;
+    lastP = std::move(flat);
+  }
+  fclose(out);
+  fclose(src);
+  FILE* f = _wfopen((dir + L"/sim.txt").c_str(), L"wb");
+  if (f) {
+    fprintf(f, "encodes %d statics %d  P avg %lld us max %lld us  IDR %zu bytes  max frame %zu bytes\n", encodes,
+            statics, (long long)(totalUs / std::max(1, encodes - 1)), (long long)maxUs, idrBytes, maxBytes);
+    fclose(f);
+  }
+  return 0;
+}
+
 int Screenshots(const std::wstring& dir) {
   pad::Shell::Host h;
   h.pushFrame = [](std::vector<uint8_t>&&) {};
@@ -241,6 +367,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     if (f) fclose(f);
     return ok ? 0 : 1;
   }
+  if (auto p = args.find(L"--stream-sim "); p != std::wstring::npos) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ui::LoadUiFont(ui::FindWiiAssets().fontStd);
+    bool noResend = args.find(L"--no-resend") != std::wstring::npos;
+    bool noPir = args.find(L"--no-pir") != std::wstring::npos;
+    std::wstring dir = args.substr(p + 13);
+    dir = dir.substr(0, dir.find(L' '));
+    return StreamSim(dir, !noResend, !noPir);
+  }
   if (auto p = args.find(L"--screenshots "); p != std::wstring::npos) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -248,7 +383,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     return Screenshots(args.substr(p + 14));
   }
 
-  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\WiiUDRCDongle.App");
+  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WiiUDRCDongle.App");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     if (HWND other = FindWindowW(kAppClass, nullptr); other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
     return 0;
@@ -258,6 +393,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   g_app.ctl = std::make_unique<app::Controller>();
+  g_app.ctl->animTest = args.find(L"--anim") != std::wstring::npos;
   auto& st = g_app.ctl->settings();
   if (GetFileAttributesW((app::Settings::Dir() / L"settings.ini").c_str()) == INVALID_FILE_ATTRIBUTES) st.Save();
   if (st.autostart != app::AutostartEnabled()) app::SetAutostart(st.autostart);

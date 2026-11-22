@@ -3450,7 +3450,11 @@ int     x264_encoder_encode( x264_t *h,
         else if( h->fenc->i_type == X264_TYPE_P )
         {
             int pocdiff = (h->fdec->i_poc - h->fref[0][0]->i_poc)/2;
-            float increment = X264_MAX( ((float)h->mb.i_mb_width-1) / h->param.i_keyint_max, 1 );
+            /* WiiUDRCDongle: with an infinite keyint, refreshes only happen on
+             * request (x264_encoder_intra_refresh) and sweep the frame in 30
+             * frames instead of one column per frame. */
+            int pir_len = h->param.i_keyint_max == X264_KEYINT_MAX_INFINITE ? 30 : h->param.i_keyint_max;
+            float increment = X264_MAX( ((float)h->mb.i_mb_width-1) / pir_len, 1 );
             h->fdec->f_pir_position = h->fref[0][0]->f_pir_position;
             h->fdec->i_frames_since_pir = h->fref[0][0]->i_frames_since_pir + pocdiff;
             if( h->fdec->i_frames_since_pir >= h->param.i_keyint_max ||

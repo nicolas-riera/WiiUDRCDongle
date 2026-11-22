@@ -37,7 +37,7 @@ class Streamer {
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
   std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};
-  std::atomic<int64_t> lastEncodeUs{0};
+  std::atomic<int64_t> lastEncodeUs{0}, maxEncodeUs{0};
   std::function<void(int us)> onSlowEncode;  // streamer thread, diagnostics
 
  private:

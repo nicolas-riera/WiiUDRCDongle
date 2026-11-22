@@ -74,12 +74,6 @@ void Streamer::Run() {
   std::vector<uint8_t> lastP;
   std::array<size_t, 5> lastPSizes{};
   bool staticPic = false;
-  // Frames since the picture last changed, and whether a "settle" IDR was
-  // sent since: once the picture is still, one IDR wipes out any decoding
-  // error the GamePad may have accumulated (it does not always report them).
-  int stillFrames = 0;
-  bool settled = true;
-  constexpr int kSettleAfter = 20;
   // An all-skip P frame is a handful of bytes; only those may be re-sent as
   // is (re-applying a frame with residual data would drift).
   constexpr size_t kMaxStaticBytes = 32;
@@ -126,15 +120,17 @@ void Streamer::Run() {
         pending_.clear();
         encodedGen = pushed_;
         staticPic = false;
-        stillFrames = 0;
-        settled = false;
+        // The GamePad's decoder drifts on P frames without always asking for
+        // an IDR: keep intra refresh waves going while the picture changes,
+        // the last one queued cleans up the final still picture.
+        static const bool noPir = [] {
+          char v[8] = {};
+          return GetEnvironmentVariableA("DRC_NO_PIR", v, sizeof(v)) && v[0] == '1';
+        }();
+        if (!noPir) enc.IntraRefresh();
       }
     }
     bool idr = idr_.exchange(false) || idrMode == 2;
-    if (!settled && ++stillFrames >= kSettleAfter) {
-      settled = true;
-      idr = true;
-    }
     if (idr && idrMode == 0 && sinceIdr < kIdrHoldoff) {
       idr = false;
       ++idrsDropped;
@@ -156,6 +152,7 @@ void Streamer::Run() {
       int64_t t0 = QpcNow();
       if (enc.Encode(current.data(), idr, c)) {
         lastEncodeUs = (QpcNow() - t0) * 1000000 / freq;
+        if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
         if (lastEncodeUs > 14000 && onSlowEncode) onSlowEncode((int)lastEncodeUs);
         session_.SendVideoFrame(c, idr, NextTs());
         ++sent;

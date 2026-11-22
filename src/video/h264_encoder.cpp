@@ -1,6 +1,10 @@
 #include "video/h264_encoder.h"
 
+#include <algorithm>
 #include <cstdarg>
+#include <cstdlib>
+
+#include <windows.h>
 
 extern "C" {
 #include <x264.h>
@@ -41,8 +45,10 @@ H264Encoder::H264Encoder(const char* preset) : impl_(std::make_unique<Impl>()) {
   p.i_width = kWidth;
   p.i_height = kHeight;
   p.analyse.inter &= ~X264_ANALYSE_PSUB16x16;
-  // No periodic intra refresh: the GamePad asks for an IDR frame when it
-  // fails to decode one (Session::onIdrRequest).
+  // No periodic IDR: the GamePad asks for one when it fails to decode a
+  // frame (Session::onIdrRequest). Its decoder still drifts slowly on P
+  // frames without reporting it (libdrc runs a permanent intra refresh for
+  // that reason), so intra refresh waves are run on demand: see IntraRefresh.
   p.i_keyint_min = p.i_keyint_max = X264_KEYINT_MAX_INFINITE;
   p.i_scenecut_threshold = -1;
   p.i_csp = X264_CSP_I420;
@@ -52,14 +58,23 @@ H264Encoder::H264Encoder(const char* preset) : impl_(std::make_unique<Impl>()) {
   p.i_bframe_pyramid = 0;
   p.i_frame_reference = 1;
   p.b_constrained_intra = 1;
-  p.b_intra_refresh = 0;
+  p.b_intra_refresh = 1;
   p.analyse.i_weighted_pred = 0;
   p.analyse.b_weighted_bipred = 0;
   p.analyse.b_transform_8x8 = 0;
   p.analyse.i_chroma_qp_offset = 0;
-  // Constant QP 32: pic_init_qp/slice_qp are fixed in the pad's headers.
   p.rc.i_rc_method = X264_RC_CQP;
-  p.rc.i_qp_constant = p.rc.i_qp_min = p.rc.i_qp_max = 32;
+  // Picture QP 24. The slice QP is fixed at 32 in the pad's own headers, but
+  // x264 (DRC patch) codes the difference per macroblock (mb_qp_delta), which
+  // the decoder accepts. At 32 (libdrc's value) the fine stripes of the Wii U
+  // style background turn into shimmering blotches.
+  int qp = 24;
+  {
+    // Diagnostics: DRC_QP overrides it.
+    char v[8] = {};
+    if (GetEnvironmentVariableA("DRC_QP", v, sizeof(v))) qp = std::clamp(atoi(v), 10, 40);
+  }
+  p.rc.i_qp_constant = p.rc.i_qp_min = p.rc.i_qp_max = qp;
   p.rc.f_ip_factor = 1.0;
   p.b_repeat_headers = 0;
   p.b_aud = 0;
@@ -76,6 +91,10 @@ H264Encoder::H264Encoder(const char* preset) : impl_(std::make_unique<Impl>()) {
 
 H264Encoder::~H264Encoder() {
   if (impl_->enc) x264_encoder_close(impl_->enc);
+}
+
+void H264Encoder::IntraRefresh() {
+  if (impl_->enc) x264_encoder_intra_refresh(impl_->enc);
 }
 
 bool H264Encoder::ok() const { return impl_->enc != nullptr; }

@@ -75,7 +75,7 @@ class Session {
 
   uint64_t TsfAtQpc(int64_t qpc) const;  // radio TSF estimate (µs)
   const DeviceInfo& device() const { return device_; }
-  std::atomic<uint64_t> idrRequests{0};  // diagnostics
+  std::atomic<uint64_t> idrRequests{0}, audioPackets{0};  // diagnostics
   const InputState& lastInput() const { return lastInput_; }
 
  private:

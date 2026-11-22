@@ -24,6 +24,9 @@ class H264Encoder {
   H264Encoder(const H264Encoder&) = delete;
   H264Encoder& operator=(const H264Encoder&) = delete;
 
+  // Queue an intra refresh wave (a column of intra macroblocks sweeping the
+  // picture over 30 P frames); starts after the current one if any.
+  void IntraRefresh();
   bool ok() const;
   // Encodes one I420 frame. The chunks point into the encoder and stay valid
   // until the next call. Returns false if x264 failed or did not produce the

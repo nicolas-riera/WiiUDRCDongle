@@ -11,7 +11,7 @@
 namespace app {
 
 namespace {
-constexpr wchar_t kRunKey[] = L"Software\Microsoft\Windows\CurrentVersion\Run";
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"WiiUDRCDongle";
 
 std::wstring Ini() { return (Settings::Dir() / L"settings.ini").wstring(); }

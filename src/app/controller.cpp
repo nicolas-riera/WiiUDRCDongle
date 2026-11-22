@@ -28,7 +28,8 @@ constexpr UINT kMsgClosed = WM_APP + 7;      // w: next DongleState
 constexpr UINT kMsgCaptured = WM_APP + 8;    // w: combo
 constexpr UINT kMsgVpad = WM_APP + 9;        // virtual controller state changed
 constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / progress
-constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3;
+constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
+constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 
@@ -255,6 +256,9 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       break;
     }
     case kMsgInput: DrainInputEvents(); break;
+    case kMsgBattery:
+      if (status_.pad == PadState::Connected) RefreshPadStatus(false);
+      break;
     case kMsgDevChange:
       // Debounce: the dongle re-enumerates several times while booting.
       SetTimer(hwnd_, kTimerHotplug, 1500, nullptr);
@@ -289,6 +293,13 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       } else if (w == kTimerStatus) {
         RefreshPadStatus();
         if (shell_) shell_->Tick();  // clock
+      } else if (w == kTimerAnim) {
+        // Diagnostics (--anim): keep the picture moving without touching the pad.
+        static int f = 0;
+        if (shell_ && status_.pad == PadState::Connected) {
+          shell_->DebugFocus(f++ % 5);
+          PlaySfx(pad::Sfx::Cursor);
+        }
       } else if (w == kTimerHotplug) {
         KillTimer(hwnd_, kTimerHotplug);
         CheckDevicePresence();
@@ -427,6 +438,12 @@ void Controller::OnPadConnected() {
   RefreshPadStatus();
   shell_->Start(fresh, lastMode_);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
+  if (animTest) {
+    SetTimer(hwnd_, kTimerAnim, 250, nullptr);
+    char v[8] = {};
+    if (GetEnvironmentVariableA("DRC_MIC", v, sizeof(v)) && v[0] == '1')
+      dongle_->session().SetMicrophone(true);  // diagnostics: mic packets carry the pad's TSF
+  }
   Changed();
 }
 
@@ -443,7 +460,7 @@ void Controller::OnPadDisconnected() {
   Changed();
 }
 
-void Controller::RefreshPadStatus() {
+void Controller::RefreshPadStatus(bool periodic) {
   if (!dongle_) return;
   int rssi = dongle_->ap().StationRssi();
   status_.rssi = rssi;
@@ -455,8 +472,27 @@ void Controller::RefreshPadStatus() {
   if (pct < 0 && batteryRaw_) pct = std::clamp((batteryRaw_ - 140) * 100 / 38, 0, 100) / 5 * 5;
   if (pct >= 0) lastBatteryPct_ = pct;
   status_.batteryPct = pct >= 0 ? pct : lastBatteryPct_;
-  Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}", (int)batteryLevel_,
-                  (int)batteryRaw_, (int)power_, status_.batteryPct, rssi));
+  if (periodic) {
+    Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}", (int)batteryLevel_,
+                    (int)batteryRaw_, (int)power_, status_.batteryPct, rssi));
+    // Stream diagnostics over the last period.
+    auto& v = dongle_->video();
+    auto& se = dongle_->session();
+    StreamCounters now{v.sent, v.encoded, v.idrs, v.idrsDropped, se.idrRequests, se.audioPackets};
+    auto hist = dongle_->wifi().TxStatusHistogram();
+    std::string tx;
+    for (auto& [k, n] : hist) {
+      uint64_t d = n - lastTxHist_[k];
+      if (d) tx += std::format(" {:08x}:{}", k, d);
+    }
+    lastTxHist_ = hist;
+    Log(std::format("flux : {} envoyées, {} encodées, {} IDR ({} ignorées), {} demandes IDR, encodage max {} µs, "
+                    "audio {} paquets, statuts TX{}",
+                    now.sent - lastStream_.sent, now.encoded - lastStream_.encoded, now.idrs - lastStream_.idrs,
+                    now.dropped - lastStream_.dropped, now.req - lastStream_.req, v.maxEncodeUs.exchange(0),
+                    now.audio - lastStream_.audio, tx));
+    lastStream_ = now;
+  }
   pad::Status ps;
   ps.userName = UserName();
   static std::wstring pic = UserPicture();
@@ -471,9 +507,12 @@ void Controller::RefreshPadStatus() {
 }
 
 void Controller::OnInput(const drc::InputState& s) {
-  batteryLevel_ = s.batteryLevel;
-  power_ = s.power;
+  // The status bar follows the battery instantly (the console's HOME menu
+  // does): any change of level or charger state is pushed right away.
+  bool batteryChanged = batteryLevel_.exchange(s.batteryLevel) != s.batteryLevel ||
+                        ((power_.exchange(s.power) ^ s.power) & drc::PWR_CHARGING) != 0;
   batteryRaw_ = s.battery;
+  if (batteryChanged) Post(kMsgBattery);
   uint32_t held = s.buttons;
   constexpr uint32_t kDirs = drc::BTN_UP | drc::BTN_DOWN | drc::BTN_LEFT | drc::BTN_RIGHT;
   bool post = false;

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,6 +45,7 @@ struct AppStatus {
 
 class Controller {
  public:
+  bool animTest = false;  // --anim: move the focus on a timer (stream diagnostics)
   Controller();
   ~Controller();
 
@@ -84,7 +86,7 @@ class Controller {
   void OnPadDisconnected();
   void OnInput(const drc::InputState& s);  // radio RX thread
   void DrainInputEvents();
-  void RefreshPadStatus();
+  void RefreshPadStatus(bool periodic = true);
   void SetStatusMsg(const std::wstring& m);
   void Changed();
   void PlaySfx(pad::Sfx s);
@@ -135,6 +137,8 @@ class Controller {
   uint32_t prevStick_ = 0, prevNav_ = 0;
   ULONGLONG repeatAt_ = 0;
   int lastBatteryPct_ = -1;
+  struct StreamCounters { uint64_t sent = 0, encoded = 0, idrs = 0, dropped = 0, req = 0, audio = 0; } lastStream_;
+  std::map<uint32_t, uint64_t> lastTxHist_;
 
   FILE* log_ = nullptr;
   std::mutex logMutex_;

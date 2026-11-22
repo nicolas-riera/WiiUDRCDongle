@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <cmath>
 #include <format>
 
 namespace drc {
@@ -16,7 +17,12 @@ constexpr uint16_t PAD_VSTRM = 50120, PAD_ASTRM = 50121, PAD_CMD = 50123;
 enum : uint16_t { CMD_QUERY = 0, CMD_QUERY_ACK = 1, CMD_REPLY = 2, CMD_REPLY_ACK = 3 };
 enum : uint16_t { Q_GENERIC = 0, Q_UVCUAC = 1, Q_TIME = 2 };
 constexpr int kCmdTimeoutMs = 1000, kCmdMaxRetries = 10;
-constexpr size_t kAudioFrames = 384;  // per 8 ms packet at 48 kHz
+// 288 frames = one packet every 6 ms at 48 kHz. libdrc uses 384 (8 ms), but
+// that makes 1572-byte IP packets, beyond the Ethernet MTU the AIC firmware
+// is built for: under continuous audio it wedged (USB TX timeouts until the
+// dongle was unplugged).
+constexpr size_t kAudioFrames = 288;
+constexpr int kAudioPeriodMs = 6;
 constexpr size_t kVstrmMaxPayload = 1400;
 
 int64_t NowMs() {
@@ -166,7 +172,7 @@ void Session::SendCmd(uint16_t seq) {
         cb(false, {});
     });
   }
-  ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, pkt.data(), pkt.size(), 6);
+  ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, pkt.data(), pkt.size(), 5);
 }
 
 void Session::OnCmd(const uint8_t* p, size_t n) {
@@ -175,7 +181,7 @@ void Session::OnCmd(const uint8_t* p, size_t n) {
   uint16_t size = (uint16_t)(p[4] | (p[5] << 8)), seq = (uint16_t)(p[6] | (p[7] << 8));
   if (type == CMD_REPLY) {  // always ack replies
     uint8_t ack[8] = {CMD_REPLY_ACK, 0, (uint8_t)qtype, (uint8_t)(qtype >> 8), 0, 0, (uint8_t)seq, (uint8_t)(seq >> 8)};
-    ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, ack, sizeof(ack), 6);
+    ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, ack, sizeof(ack), 5);
   }
   Reply cb;
   Bytes payload;
@@ -341,17 +347,22 @@ void Session::AudioThread() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   LARGE_INTEGER due;
-  due.QuadPart = -80000;  // 8 ms
-  SetWaitableTimer(timer, &due, 8, nullptr, nullptr, FALSE);
+  due.QuadPart = -10000LL * kAudioPeriodMs;
+  SetWaitableTimer(timer, &due, kAudioPeriodMs, nullptr, nullptr, FALSE);
   std::vector<int16_t> pcm(kAudioFrames * 2);
   while (!audioStop_ && active_) {
+    // The stream runs continuously while the GamePad is connected, silent or
+    // not, like the console and libdrc do: starting and stopping it around
+    // each sound makes the pad stall its video and drop the audio.
     bool vib = vibrate_, aud = audioActive_;
-    if (!vib && !aud) {
-      // Nothing to send: park until something is enabled (checked at 8 ms
-      // granularity only while the session is up; this thread exits otherwise).
+    static const bool burst = [] {
+      char v[8] = {};
+      return GetEnvironmentVariableA("DRC_AUDIO_BURST", v, sizeof(v)) && v[0] == '1';
+    }();
+    if (burst && !vib && !aud) {  // diagnostics: old behaviour, send only while a sound plays
       CancelWaitableTimer(timer);
       WaitForSingleObject(audioWake_, INFINITE);
-      SetWaitableTimer(timer, &due, 8, nullptr, nullptr, FALSE);
+      SetWaitableTimer(timer, &due, kAudioPeriodMs, nullptr, nullptr, FALSE);
       continue;
     }
     WaitForSingleObject(timer, 100);
@@ -364,6 +375,25 @@ void Session::AudioThread() {
         std::fill(pcm.begin(), pcm.end(), 0);
       }
     }
+    // Diagnostics: DRC_TONE=1 sends a continuous 440 Hz tone; DRC_ATS shifts
+    // the audio timestamps (µs).
+    static const bool tone = [] {
+      char v[8] = {};
+      return GetEnvironmentVariableA("DRC_TONE", v, sizeof(v)) && v[0] == '1';
+    }();
+    static const int32_t atsShift = [] {
+      char v[16] = {};
+      return GetEnvironmentVariableA("DRC_ATS", v, sizeof(v)) ? atoi(v) : 0;
+    }();
+    if (tone) {
+      static double ph = 0;
+      for (size_t i = 0; i < kAudioFrames; ++i) {
+        int16_t v = (int16_t)(8000 * sin(ph));
+        ph += 2 * 3.14159265358979 * 440 / 48000;
+        pcm[2 * i] = pcm[2 * i + 1] = v;
+      }
+      if (ph > 1e6) ph = fmod(ph, 2 * 3.14159265358979);
+    }
     uint8_t pkt[8 + kAudioFrames * 4];
     uint16_t seq = astrmSeq_;
     astrmSeq_ = (astrmSeq_ + 1) & 0x3ff;
@@ -373,10 +403,13 @@ void Session::AudioThread() {
     uint16_t size = (uint16_t)(kAudioFrames * 4);
     pkt[2] = (uint8_t)(size >> 8);
     pkt[3] = (uint8_t)size;
-    uint32_t ts = (uint32_t)ap_.TsfNow();
+    uint32_t ts = (uint32_t)ap_.TsfNow() + (uint32_t)atsShift;
     memcpy(pkt + 4, &ts, 4);
     memcpy(pkt + 8, pcm.data(), size);
-    ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt, sizeof(pkt), 6);
+    // TID 5 like everything else: the console sends all its streams on it
+    // (sniffed), and the AIC firmware's VO queue stalls under this load.
+    ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt, sizeof(pkt), 5);
+    ++audioPackets;
   }
   CloseHandle(timer);
 }
