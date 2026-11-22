@@ -52,6 +52,8 @@ class AccessPoint {
   // make a sample look later, so the largest offset of the last ~1 s wins.
   uint64_t TsfNow() const;
   uint64_t TsfAtQpc(int64_t qpc) const;
+  // Smoothed RSSI (dBm) of frames from associated stations, 0 if none yet.
+  int StationRssi() const { return rssiX16_.load() / 16; }
 
   // Callbacks
   std::function<void(const MacAddr& src, uint16_t ethertype, const uint8_t* payload, size_t len, uint64_t tsf)>
@@ -118,6 +120,7 @@ class AccessPoint {
   // TSF correlation
   mutable std::mutex tsfMutex_;
   int64_t qpcFreq_ = 1;
+  std::atomic<int> rssiX16_{0};
   int64_t QpcUs(int64_t qpc) const { return qpc / qpcFreq_ * 1'000'000 + qpc % qpcFreq_ * 1'000'000 / qpcFreq_; }
   bool tsfValid_ = false;
   int64_t offCur_ = 0, offPrev_ = 0;  // TSF - host µs, max over current / previous window

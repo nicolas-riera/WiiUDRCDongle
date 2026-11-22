@@ -16,6 +16,7 @@
 #include "net/ieee80211.h"
 #include "usb/devenum.h"
 #include "usb/driver_install.h"
+#include "usb/driver_setup.h"
 #include "usb/modeswitch.h"
 #include "usb/winusb_device.h"
 #include "video/h264_encoder.h"
@@ -140,72 +141,14 @@ static int RunElevated(const std::wstring& command) {
 
 // ---------------------------------------------------------------- install / uninstall
 
-static bool InstallOne(const DevNode& d) {
-  if (d.service == L"WINUSB") {
-    Out(std::format("déjà sous WinUSB : {:04x}:{:04x}", d.vid, d.pid));
-    return true;
-  }
-  auto r = usb::InstallWinUsb(d.instanceId);
-  Out(r.message);
-  if (r.rebootRequired) Out("(Windows demande un redémarrage)");
-  return r.ok;
-}
-
 static int CmdInstall() {
   if (!usb::IsElevated()) return RunElevated(L"install");
-  bool any = false, ok = true;
-
-  // 1. Storage mode present: bind WinUSB, then switch it ourselves.
-  if (auto st = FindPresent(IsAnyStorage)) {
-    any = true;
-    ok &= InstallOne(*st);
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    if (auto path = usb::GetWinUsbPath(st->instanceId)) {
-      std::wstring err;
-      if (auto dev = usb::WinUsbDevice::Open(*path, &err)) {
-        DWORD e = usb::EjectViaBulkOnly(*dev);
-        Out(std::format("commande d'éjection envoyée (résultat {})", e));
-      } else {
-        Out(L"ouverture WinUSB du mode stockage impossible : " + err);
-      }
-    }
-    if (!WaitFor(IsWifiPid, 8000)) Out("la clé n'est pas passée en mode Wi-Fi");
-  }
-
-  // 2. Every present Wi-Fi-mode node.
-  for (auto& d : AicDevices(false)) {
-    if (IsStoragePid(d.pid)) continue;
-    any = true;
-    ok &= InstallOne(d);
-  }
-
-  // 3. Known-but-unplugged nodes: try too (Windows may refuse for phantoms).
-  for (auto& d : AicDevices(true)) {
-    if (d.present || d.service == L"WINUSB") continue;
-    any = true;
-    auto r = usb::InstallWinUsb(d.instanceId);
-    Out(std::format("(non branché) {:04x}:{:04x} : {}", d.vid, d.pid, usb::Narrow(r.message)));
-  }
-
-  if (!any) {
-    Out("Aucune clé AIC trouvée. Branche-la puis relance.");
-    return 1;
-  }
-  return ok ? 0 : 1;
+  return usb::InstallDongleDriver([](const std::string& s) { Out(s); }) ? 0 : 1;
 }
 
 static int CmdUninstall() {
   if (!usb::IsElevated()) return RunElevated(L"uninstall");
-  bool ok = true, any = false;
-  for (auto& d : AicDevices(true)) {
-    if (d.service != L"WINUSB") continue;
-    any = true;
-    auto r = usb::UninstallDevice(d.instanceId);
-    Out(r.message);
-    ok &= r.ok;
-  }
-  if (!any) Out("Aucun périphérique AIC sous WinUSB : rien à faire.");
-  return ok ? 0 : 1;
+  return usb::UninstallDongleDriver([](const std::string& s) { Out(s); }) ? 0 : 1;
 }
 
 // ---------------------------------------------------------------- switch / info / boot

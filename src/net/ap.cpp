@@ -173,6 +173,11 @@ void AccessPoint::OnFrame(const aic::RxFrame& f) {
     auto it = stations_.find(src);
     if (it == stations_.end()) return;
     it->second.lastSeen = std::chrono::steady_clock::now();
+    if (f.rssi < 0) {
+      // Smoothed signal level (dBm x16) of the last active station.
+      int prev = rssiX16_.load();
+      rssiX16_ = prev == 0 ? f.rssi * 16 : prev + (f.rssi * 16 - prev) / 32;
+    }
     int sc = d[22] | (d[23] << 8);
     int tid = (fc0 & 0x80) && f.len >= 26 ? (d[24] & 0x0f) : 16;
     if (it->second.lastDataSeq[tid] == sc) return;  // retransmission / duplicate

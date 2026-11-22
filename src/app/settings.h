@@ -1,0 +1,32 @@
+#pragma once
+// User settings, stored in %APPDATA%\WiiUDRCDongle\settings.ini.
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+namespace app {
+
+struct Settings {
+  bool enabled = true;          // radio on (GamePad can connect)
+  bool autostart = true;        // start with Windows
+  int brightness = 4;           // GamePad backlight 1..5
+  uint32_t homeCombo = 0;       // 0 = default (L + Down + Minus)
+  std::wstring cemuDir;         // where to find the Wii U font/sounds (empty = auto)
+  bool sounds = true;
+
+  uint32_t combo() const;
+  static uint32_t DefaultCombo();
+
+  void Load();
+  void Save() const;
+  static std::filesystem::path Dir();
+};
+
+// HKCU\...\Run entry.
+void SetAutostart(bool on);
+bool AutostartEnabled();
+
+// "L + ↓ + −"
+std::wstring ComboText(uint32_t buttons);
+
+}  // namespace app

@@ -52,6 +52,7 @@ bool ParseInput(const uint8_t* p, size_t n, const TouchCalibration& cal, InputSt
   s.touchRawY = (uint16_t)ty;
   s.touchPressure = (uint16_t)pressure;
   s.touched = pressure != 0;
+  s.batteryLevel = (p[36 + 4 * 9 + 1] >> 4) & 7;
   float ox = (float)(cal.raw2x * cal.ref1x - cal.raw1x * cal.ref2x) / (cal.raw2x - cal.raw1x);
   float w = (float)(cal.ref1x - cal.ref2x) / (cal.raw1x - cal.raw2x);
   float oy = (float)(cal.raw2y * cal.ref1y - cal.raw1y * cal.ref2y) / (cal.raw2y - cal.raw1y);
@@ -64,6 +65,19 @@ bool ParseInput(const uint8_t* p, size_t n, const TouchCalibration& cal, InputSt
   s.ircStatus = p[83];
   s.firmwareVersion = (uint8_t)~p[127];
   return true;
+}
+
+std::wstring ButtonsText(uint32_t b) {
+  static const std::pair<uint32_t, const wchar_t*> names[] = {
+      {BTN_L, L"L"},       {BTN_R, L"R"},          {BTN_ZL, L"ZL"},          {BTN_ZR, L"ZR"},
+      {BTN_UP, L"\u2191"}, {BTN_DOWN, L"\u2193"},  {BTN_LEFT, L"\u2190"},    {BTN_RIGHT, L"\u2192"},
+      {BTN_A, L"A"},       {BTN_B, L"B"},          {BTN_X, L"X"},            {BTN_Y, L"Y"},
+      {BTN_PLUS, L"+"},    {BTN_MINUS, L"\u2212"}, {BTN_HOME, L"HOME"},      {BTN_L3, L"L3"},
+      {BTN_R3, L"R3"},     {BTN_TV, L"TV"}};
+  std::wstring s;
+  for (auto& [m, n] : names)
+    if (b & m) s += (s.empty() ? L"" : L" + ") + std::wstring(n);
+  return s.empty() ? L"\u2014" : s;
 }
 
 }  // namespace drc

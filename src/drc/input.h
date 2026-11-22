@@ -3,6 +3,7 @@
 // (BSD) and the libdrc reverse-engineering docs.
 #include <array>
 #include <cstdint>
+#include <string>
 
 namespace drc {
 
@@ -28,6 +29,9 @@ struct InputState {
   uint32_t buttons = 0;          // Button mask
   uint8_t power = 0;             // PowerStatus mask
   uint8_t battery = 0;           // raw charge level
+  // Battery state (3 bits in touch point 9): 0 charging, 1 unknown, 2 very
+  // low, 3 low, 4 medium, 5 high, 6 full.
+  uint8_t batteryLevel = 1;
   float lx = 0, ly = 0, rx = 0, ry = 0;  // sticks, -1..1 (y up = +)
   uint16_t rawSticks[4]{};
   uint8_t volume = 0;            // volume slider (raw)
@@ -44,5 +48,8 @@ struct InputState {
 
 // Parses a 128-byte report. Returns false if malformed.
 bool ParseInput(const uint8_t* p, size_t n, const TouchCalibration& cal, InputState& out);
+
+// Human-readable button set: "L + ↓ + −".
+std::wstring ButtonsText(uint32_t buttons);
 
 }  // namespace drc

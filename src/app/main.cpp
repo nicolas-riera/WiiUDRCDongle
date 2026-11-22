@@ -1,0 +1,199 @@
+// WiiUDRCDongle: tray application. Starts hidden in the notification area
+// (--tray, used at Windows startup) or with the settings window.
+#include "app/controller.h"
+#include "app/settings_window.h"
+#include "app/tray.h"
+#include "pad/shell.h"
+#include "ui/assets.h"
+#include "ui/gfx.h"
+#include "usb/driver_setup.h"
+
+#include <windows.h>
+#include <objbase.h>
+
+#include <memory>
+#include <string>
+
+namespace {
+constexpr wchar_t kAppClass[] = L"WiiUDRCDongle.App";
+constexpr UINT kMsgTray = WM_APP + 100;
+constexpr UINT kMsgShow = WM_APP + 101;  // from a second instance
+UINT g_taskbarCreated = 0;
+
+struct App {
+  std::unique_ptr<app::Controller> ctl;
+  std::unique_ptr<app::Tray> tray;
+  std::unique_ptr<app::SettingsWindow> settings;
+  void Update() {
+    tray->Update(ctl->status(), ctl->settings().enabled);
+    settings->Refresh();
+  }
+} g_app;
+
+LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == kMsgTray) {
+    switch (LOWORD(l)) {
+      case WM_LBUTTONDBLCLK: g_app.settings->Show(); break;
+      case WM_CONTEXTMENU:
+      case WM_RBUTTONUP:
+        switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled)) {
+          case app::Tray::kCmdSettings: g_app.settings->Show(); break;
+          case app::Tray::kCmdToggle: g_app.ctl->SetEnabled(!g_app.ctl->settings().enabled); break;
+          case app::Tray::kCmdQuit: DestroyWindow(h); break;
+          default: break;
+        }
+        break;
+    }
+    return 0;
+  }
+  if (m == kMsgShow) {
+    g_app.settings->Show();
+    return 0;
+  }
+  if (m == g_taskbarCreated && g_taskbarCreated) {
+    g_app.tray->Recreate();
+    g_app.Update();
+    return 0;
+  }
+  if (m == WM_DESTROY) {
+    PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+
+// Elevated helper modes (relaunched through UAC by the settings window).
+int RunSetup(bool install) {
+  std::error_code ec;
+  std::filesystem::create_directories(app::Settings::Dir(), ec);
+  FILE* f = _wfopen((app::Settings::Dir() / L"driver-setup.log").c_str(), L"wb");
+  auto log = [f](const std::string& s) {
+    if (f) fprintf(f, "%s\n", s.c_str());
+  };
+  bool ok = install ? usb::InstallDongleDriver(log) : usb::UninstallDongleDriver(log);
+  if (f) fclose(f);
+  return ok ? 0 : 1;
+}
+// Debug: renders the GamePad screens and the settings window to PNG files.
+int Screenshots(const std::wstring& dir) {
+  pad::Shell::Host h;
+  h.pushFrame = [](std::vector<uint8_t>&&) {};
+  h.setBacklight = [](int) {};
+  h.saveBrightness = [](int) {};
+  h.sound = [](pad::Sfx) {};
+  h.wakeIn = [](int) {};
+  h.modeChanged = [](pad::Mode) {};
+  pad::Shell shell(std::move(h));
+  pad::Status ps;
+  ps.userName = L"Utilisateur";
+  ps.pcName = L"MON-PC";
+  ps.signalBars = 3;
+  ps.batteryPct = 80;
+  shell.SetStatus(ps);
+  shell.SetComboText(L"L + \u2193 + \u2212");
+  shell.Start(true, pad::Mode::Menu);
+  shell.SaveSnapshot(dir + L"/pad-menu.png");
+  shell.DebugFocus(4);
+  shell.SaveSnapshot(dir + L"/pad-menu-settings-focus.png");
+  shell.DebugSetMode(pad::Mode::Settings);
+  shell.SaveSnapshot(dir + L"/pad-settings.png");
+  shell.DebugSetMode(pad::Mode::Controller);
+  shell.SaveSnapshot(dir + L"/pad-controller.png");
+  shell.DebugSetMode(pad::Mode::Menu);
+  shell.ShowCapture(true);
+  shell.SetCaptureHeld(0x20 | 0x100);
+  shell.SaveSnapshot(dir + L"/pad-capture.png");
+
+  // Settings window (no dongle started).
+  app::Controller ctl;
+  app::SettingsWindow win(ctl, ui::FindWiiAssets());
+  win.Show();
+  HWND w = FindWindowW(L"WiiUDRCDongle.Settings", nullptr);
+  UpdateWindow(w);
+  RECT rc;
+  GetClientRect(w, &rc);
+  HDC sdc = GetDC(w);
+  HDC mdc = CreateCompatibleDC(sdc);
+  HBITMAP bmp = CreateCompatibleBitmap(sdc, rc.right, rc.bottom);
+  SelectObject(mdc, bmp);
+  PrintWindow(w, mdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+  ui::ComPtr<IWICBitmap> wb;
+  ui::Wic()->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapIgnoreAlpha, wb.GetAddressOf());
+  ui::ComPtr<IWICStream> stream;
+  ui::ComPtr<IWICBitmapEncoder> enc;
+  ui::ComPtr<IWICBitmapFrameEncode> frame;
+  ui::Wic()->CreateStream(stream.GetAddressOf());
+  stream->InitializeFromFilename((dir + L"/pc-settings.png").c_str(), GENERIC_WRITE);
+  ui::Wic()->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf());
+  enc->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+  enc->CreateNewFrame(frame.GetAddressOf(), nullptr);
+  frame->Initialize(nullptr);
+  frame->WriteSource(wb.Get(), nullptr);
+  frame->Commit();
+  enc->Commit();
+  DeleteDC(mdc);
+  ReleaseDC(w, sdc);
+  DeleteObject(bmp);
+  return 0;
+}
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+  std::wstring args = cmdLine ? cmdLine : L"";
+  if (args.find(L"--install-driver") != std::wstring::npos) return RunSetup(true);
+  if (args.find(L"--uninstall-driver") != std::wstring::npos) return RunSetup(false);
+  bool trayOnly = args.find(L"--tray") != std::wstring::npos;
+  if (auto p = args.find(L"--screenshots "); p != std::wstring::npos) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ui::LoadUiFont(ui::FindWiiAssets().fontStd);
+    return Screenshots(args.substr(p + 14));
+  }
+
+  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\WiiUDRCDongle.App");
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (HWND other = FindWindowW(kAppClass, nullptr); other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
+    return 0;
+  }
+
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  g_app.ctl = std::make_unique<app::Controller>();
+  auto& st = g_app.ctl->settings();
+  if (GetFileAttributesW((app::Settings::Dir() / L"settings.ini").c_str()) == INVALID_FILE_ATTRIBUTES) st.Save();
+  if (st.autostart != app::AutostartEnabled()) app::SetAutostart(st.autostart);
+
+  ui::WiiAssets assets = ui::FindWiiAssets(st.cemuDir);
+  ui::LoadUiFont(assets.fontStd);
+
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = AppProc;
+  wc.hInstance = inst;
+  wc.lpszClassName = kAppClass;
+  RegisterClassW(&wc);
+  HWND hwnd = CreateWindowExW(0, kAppClass, L"WiiUDRCDongle", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+  g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+  g_app.tray = std::make_unique<app::Tray>(hwnd, kMsgTray);
+  g_app.settings = std::make_unique<app::SettingsWindow>(*g_app.ctl, assets);
+  g_app.ctl->onStatusChanged = [] { g_app.Update(); };
+  g_app.ctl->onComboCaptured = [](uint32_t) { g_app.settings->Refresh(); };
+  g_app.ctl->Start();
+  g_app.Update();
+  if (!trayOnly) g_app.settings->Show();
+
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  g_app.ctl->onStatusChanged = nullptr;
+  g_app.settings.reset();
+  g_app.tray.reset();
+  g_app.ctl->Shutdown();
+  g_app.ctl.reset();
+  CoUninitialize();
+  ReleaseMutex(mutex);
+  return 0;
+}

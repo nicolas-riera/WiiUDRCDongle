@@ -18,6 +18,7 @@ add_subdirectory(third_party/drc-x264)
 add_library(dongle STATIC
   src/usb/devenum.cpp
   src/usb/driver_install.cpp
+  src/usb/driver_setup.cpp
   src/usb/winusb_device.cpp
   src/usb/modeswitch.cpp
   src/aic/aic_usb.cpp
@@ -33,10 +34,33 @@ add_library(dongle STATIC
   src/drc/session.cpp
   src/video/h264_encoder.cpp
   src/video/streamer.cpp
+  src/video/convert.cpp
   src/core/dongle.cpp
 )
 target_include_directories(dongle PUBLIC src)
 target_link_libraries(dongle PUBLIC x264 setupapi cfgmgr32 newdev winusb shell32 ole32 bcrypt)
+
+# UI toolkit (Direct2D/DirectWrite) and the GamePad's own interface.
+add_library(ui STATIC
+  src/ui/gfx.cpp
+  src/ui/assets.cpp
+  src/pad/shell.cpp
+)
+target_include_directories(ui PUBLIC src)
+target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs)
+
+# The tray application.
+add_executable(WiiUDRCDongle WIN32
+  src/app/main.cpp
+  src/app/controller.cpp
+  src/app/settings.cpp
+  src/app/tray.cpp
+  src/app/settings_window.cpp
+)
+target_link_libraries(WiiUDRCDongle PRIVATE ui)
+add_custom_command(TARGET WiiUDRCDongle POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)
 
 # Command-line tool for bring-up and driver management.
 add_executable(drcctl tools/drcctl.cpp)
