@@ -132,7 +132,7 @@ void Shell::SetStatus(const Status& s) {
               s.charging == status_.charging && s.batteryFull == status_.batteryFull &&
               s.batteryMinutes == status_.batteryMinutes && s.chargeMinutes == status_.chargeMinutes;
   status_ = s;
-  if (!same && mode_ != Mode::Controller) Render();
+  if (!same) Render();  // (the controller mode shows the battery too)
 }
 
 void Shell::SetBrightness(int level) {
@@ -1127,10 +1127,20 @@ void Shell::DrawConfirm(Canvas& c) {
 
 void Shell::DrawController(Canvas& c) {
   c.Clear(pal::kBlack);
-  c.Text(L"Mode manette", {0, 400, kW, 428}, 17, pal::Rgb(0x6e6e6e), Align::Center, true);
-  c.Text(combo_ + L" pour revenir au menu", {0, 428, kW, 456}, 14, pal::Rgb(0x5a5a5a), Align::Center);
+  c.Text(L"Mode manette", {0, 376, kW, 404}, 17, pal::Rgb(0x6e6e6e), Align::Center, true);
+  c.Text(combo_ + L" pour revenir au menu", {0, 404, kW, 430}, 14, pal::Rgb(0x5a5a5a), Align::Center);
+  // GamePad battery: percentage and time left (or charge state).
+  std::wstring bat;
+  if (status_.charging)
+    bat = status_.chargeMinutes >= 0 ? L"En charge, plein dans " + Dur(status_.chargeMinutes) : L"En charge";
+  else if (status_.batteryFull)
+    bat = L"Batterie : 100 %";
+  else if (status_.batteryPct >= 0)
+    bat = std::format(L"Batterie : {} %", status_.batteryPct) +
+          (status_.batteryMinutes >= 0 ? L", environ " + Dur(status_.batteryMinutes) + L" restantes" : L"");
+  if (!bat.empty()) c.Text(bat, {0, 430, kW, 454}, 14, pal::Rgb(0x5a5a5a), Align::Center);
   if (!vpad_)
-    c.Text(L"(manette virtuelle pas encore disponible)", {0, 456, kW, 476}, 12, pal::Rgb(0x464646), Align::Center);
+    c.Text(L"(manette virtuelle pas encore disponible)", {0, 454, kW, 474}, 12, pal::Rgb(0x464646), Align::Center);
 }
 
 void Shell::DrawScreenPicker(Canvas& c) {
