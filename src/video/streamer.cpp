@@ -116,6 +116,7 @@ void Streamer::Run() {
   constexpr uint64_t kPeriod3 = 50050;  // 16683.33 us in thirds of us
   uint64_t ts3 = 0;
   bool anchored = false;
+  int farTicks = 0;
   int64_t next = QpcNow();
 
   int pollTicks = 0;
@@ -144,7 +145,13 @@ void Streamer::Run() {
     uint32_t target = (uint32_t)session_.TsfAtQpc(tick) + (uint32_t)(tsShiftUs.load() + resetShift);
     int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
     if (std::abs(err) > std::abs(maxTsErrUs.load())) maxTsErrUs = err;
-    if (!anchored || err > 5000 || err < -5000) {
+    // Re-anchor only on a lasting offset (10 ticks): one tick woken 14 ms
+    // late re-anchored the stamps forward, then back on the next tick (steps
+    // of +30.9 then +5.9 ms), and the pad stopped decoding for 65 s (flight
+    // recording 00:19:07, 2026-11-23). A late tick keeps its regular stamp.
+    farTicks = (err > 5000 || err < -5000) ? farTicks + 1 : 0;
+    if (!anchored || farTicks >= 10) {
+      farTicks = 0;
       if (anchored) ++tsReanchors;
       anchored = true;
       ts3 = (uint64_t)target * 3;
@@ -185,7 +192,10 @@ void Streamer::Run() {
         // nothing), while right after a connection it always does: after 4 s
         // of refusals, make it reconnect.
         // (Not in the first 15 s: the startup phase recovers by itself.)
-        if (idrFails >= 2 && failStart > 900 && frameNo - failStart > 240 && frameNo - lastKick > 1200) {
+        // (Begun in the first 15 s, when the pad normally recovers by
+        // itself: after 10 s. One such state lasted 65 s, 2026-11-23.)
+        const int kickAfter = failStart > 900 ? 240 : 600;
+        if (idrFails >= 2 && frameNo - failStart > kickAfter && frameNo - lastKick > 1200) {
           lastKick = frameNo;
           ++padKicks;
           session_.KickPad();
