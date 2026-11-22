@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.21)
+project(WiiUDRCDongle LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Static CRT: single self-contained exe, no VC++ redistributable needed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+if(MSVC)
+  add_compile_options(/W4 /utf-8 /permissive- /Zc:__cplusplus)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+endif()
+
+# Dongle backend: USB plumbing (enumeration, driver install, WinUSB, mode switch)
+# and the AIC8800 chip driver.
+add_library(dongle STATIC
+  src/usb/devenum.cpp
+  src/usb/driver_install.cpp
+  src/usb/winusb_device.cpp
+  src/usb/modeswitch.cpp
+  src/aic/aic_usb.cpp
+)
+target_include_directories(dongle PUBLIC src)
+target_link_libraries(dongle PUBLIC setupapi cfgmgr32 newdev winusb shell32 ole32)
+
+# Command-line tool for bring-up and driver management.
+add_executable(drcctl tools/drcctl.cpp)
+target_link_libraries(drcctl PRIVATE dongle)
+# Firmware is loaded from <exe dir>/firmware at runtime.
+add_custom_command(TARGET drcctl POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:drcctl>/firmware)
