@@ -384,7 +384,7 @@ void Shell::OnTouch(bool down, float x, float y) {
   // A new contact right after a release is the panel bouncing (pressure
   // dropping and coming back during one tap): ignore it entirely, so a tap
   // never plays the touch sound twice nor activates twice.
-  if (down && !touchDown_ && NowMs() - touchUpAt_ < 150) {
+  if (down && !touchDown_ && NowMs() - touchUpAt_ < 50) {  // bounces are 10-30 ms; 150 swallowed fast taps
     touchDown_ = touchIgnored_ = true;
     return;
   }

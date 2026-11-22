@@ -142,6 +142,14 @@ void AudioLoopback::Run() {
         }
         continue;
       }
+      // The captured mix follows the device volume (software volume): the pad
+      // gets the full level whatever the PC volume is (and its mute, which we
+      // set ourselves, does not reach the capture).
+      float gain = 1.f;
+      if (vol) {
+        float level = 1.f;
+        if (SUCCEEDED(vol->GetMasterVolumeLevelScalar(&level))) gain = 1.f / std::max(level, 0.05f);
+      }
       BYTE* data;
       UINT32 frames;
       DWORD flags;
@@ -159,7 +167,7 @@ void AudioLoopback::Run() {
       };
       // Linear resampling to 48 kHz (usually 48 kHz already: step 1).
       for (UINT32 f = 0; f < frames; ++f) {
-        float l = sample(f, 0), r = sample(f, 1);
+        float l = sample(f, 0) * gain, r = sample(f, 1) * gain;
         while (phase < 1.0) {
           float t = (float)phase;
           out.push_back((int16_t)std::clamp((prevL + (l - prevL) * t) * 32767.f, -32768.f, 32767.f));
