@@ -151,6 +151,8 @@ void AccessPoint::OnFrame(const aic::RxFrame& f) {
       offWinStart_ = hostUs;
     } else {
       if (hostUs - offWinStart_ > 1'000'000) {
+        int64_t step = offCur_ - offPrev_;
+        if (std::abs(step) > std::abs(tsfStepMaxUs.load())) tsfStepMaxUs = step;
         offPrev_ = offCur_;
         offCur_ = off;
         offWinStart_ = hostUs;

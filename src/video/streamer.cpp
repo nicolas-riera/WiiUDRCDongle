@@ -143,7 +143,9 @@ void Streamer::Run() {
     const int64_t tick = QpcNow();
     uint32_t target = (uint32_t)session_.TsfAtQpc(tick) + (uint32_t)(tsShiftUs.load() + resetShift);
     int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
+    if (std::abs(err) > std::abs(maxTsErrUs.load())) maxTsErrUs = err;
     if (!anchored || err > 5000 || err < -5000) {
+      if (anchored) ++tsReanchors;
       anchored = true;
       ts3 = (uint64_t)target * 3;
     } else if (err > 200 || err < -200) {

@@ -128,6 +128,11 @@ class AccessPoint {
   bool tsfValid_ = false;
   int64_t offCur_ = 0, offPrev_ = 0;  // TSF - host µs, max over current / previous window
   int64_t offWinStart_ = 0;           // host µs
+ public:
+  // Largest change of the TSF offset between two 1 s windows since last read
+  // (diagnostics: the pad refuses frames stamped ~2 ms off).
+  std::atomic<int64_t> tsfStepMaxUs{0};
+ private:
 };
 
 }  // namespace net
