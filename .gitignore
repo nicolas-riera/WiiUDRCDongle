@@ -1,0 +1,11 @@
+# Build output
+/build/
+/out/
+.vs/
+*.user
+
+# Third-party reference sources (cloned separately, see README)
+/ref/
+
+# Vendor installer pulled from the dongle's ZeroCD (proprietary, 3 MB)
+/vendor/
