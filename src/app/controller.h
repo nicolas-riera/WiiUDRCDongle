@@ -192,6 +192,12 @@ class Controller {
   void ApplyPcAudioRoute();
   std::vector<win::MonitorInfo> monitors_;
   win::TouchInjector touch_;
+  // Duplication taps (see h.touchScreen): position held while the finger
+  // stays near where it landed; the last tap, for double taps.
+  bool tapStill_ = false;
+  float tapX_ = 0, tapY_ = 0, lastTapX_ = -1, lastTapY_ = -1;
+  POINT tapPt_{}, lastTapPt_{};
+  ULONGLONG lastTapUpMs_ = 0;
   std::atomic<bool> duplicating_{false};  // RX thread: buttons go to the virtual controller
   ULONGLONG lastTouchSent_ = 0;
   std::mutex frameMutex_;

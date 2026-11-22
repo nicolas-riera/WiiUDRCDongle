@@ -241,6 +241,28 @@ void Controller::Start(const ui::WiiAssets& assets) {
     POINT pt{};
     bool in = screenCap_ && screenCap_->MapToScreen(x, y, &pt);
     if (down && !touch_.active()) Log(std::format("touch: pad ({:.3f}, {:.3f}) -> screen ({}, {}){}", x, y, pt.x, pt.y, in ? "" : " (outside)"));
+    // The resistive panel drifts 20-30 pad px during one tap, ~3x that on the
+    // PC screen: Windows saw small drags instead of taps, and two taps too far
+    // apart for a double tap. Like touch drivers: the contact stays where it
+    // landed until the finger moves away (slop), and a tap close in time and
+    // place to the previous one lands exactly on it.
+    auto padDist = [](float ax, float ay, float bx, float by) {
+      return std::hypot((ax - bx) * video::kWidth, (ay - by) * video::kHeight);
+    };
+    const ULONGLONG nowMs = GetTickCount64();
+    if (down && in) {
+      if (!touch_.active()) {
+        tapX_ = x, tapY_ = y, tapStill_ = true;
+        if (nowMs - lastTapUpMs_ < 500 && padDist(x, y, lastTapX_, lastTapY_) < 30) pt = lastTapPt_;
+        tapPt_ = pt;
+      } else if (tapStill_ && padDist(x, y, tapX_, tapY_) < 16) {
+        pt = tapPt_;
+      } else {
+        tapStill_ = false;
+      }
+    } else if (!down && touch_.active() && tapStill_) {
+      lastTapUpMs_ = nowMs, lastTapX_ = tapX_, lastTapY_ = tapY_, lastTapPt_ = tapPt_;
+    }
     if (in) touch_.Touch(down, pt);
     else if (!down) touch_.Touch(false, pt);
   };
