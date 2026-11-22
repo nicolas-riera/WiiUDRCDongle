@@ -23,7 +23,6 @@ constexpr int kGapS = 180;              // longer without update = pad was off
 constexpr double kMaxLearnMin = 1200;   // keep ~20 h of drain history (recent weighs more)
 constexpr int kKeepHistoryS = 7 * 24 * 3600;
 constexpr double kDefaultChargePctPerH = 40;  // ~2.5 h for a full charge, until learned
-constexpr int kStateDebounceS = 5;      // a power state must last this long to count
 constexpr int kFullConfirmS = 60;       // "full" must last this long (it flaps at plug-in)
 constexpr int kDropStepS = 20;          // the displayed percentage drops 1 point per 20 s at most
 
@@ -75,22 +74,13 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
   const PowerState rs =
       (power & drc::PWR_CHARGING) ? PowerState::Charging : external ? PowerState::Full : PowerState::Battery;
   level_ = level;
-  // Debounce: at plug-in and unplug the pad flaps between charging, full and
-  // battery for a few seconds (each "full" showed 100 %, each "battery"
-  // started a new session from inflated readings). "Full" is only believed
-  // after a minute; until then external power counts as charging.
+  // The state shown follows the pad at once (the user wants it instant). At
+  // plug-in the pad may say "full" for a moment: a "full" shorter than a
+  // minute does not count as a full charge when unplugging.
+  const PowerState st = rs;
   if (rs != pendingSt_) {
     pendingSt_ = rs;
     pendingSince_ = now;
-  }
-  const int64_t held = now - pendingSince_;
-  PowerState st = state_;
-  if (rs == PowerState::Full) {
-    if (held >= kFullConfirmS) st = PowerState::Full;
-    else if (state_ == PowerState::Unknown || (state_ == PowerState::Battery && held >= kStateDebounceS))
-      st = PowerState::Charging;
-  } else if (state_ == PowerState::Unknown || held >= kStateDebounceS) {
-    st = rs;
   }
 
   // A long gap means the pad was off: whatever ran before is over.
@@ -103,21 +93,17 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
     PowerState prev = state_ != PowerState::Unknown ? state_ : (now - lastT_ < 600 ? lastState_ : PowerState::Unknown);
     if (state_ == PowerState::Battery) CloseSession(now);
     if (st == PowerState::Charging) {
-      bool resumed = prev == PowerState::Charging && chargeT_ && now - chargeT_ < 12 * 3600;
+      bool resumed = (prev == PowerState::Charging && chargeT_ && now - chargeT_ < 12 * 3600) ||
+                     (prev == PowerState::Full && chargeT_ && now - fullSinceT_ < kFullConfirmS);  // a plug-in flap
       if (!resumed && !(lastState_ == PowerState::Charging && chargeT_ && now - lastT_ < 12 * 3600)) {
         chargeT_ = now;
         chargePct_ = prev == PowerState::Battery ? lastPct_ : -1;
       }
     } else if (st == PowerState::Full && (prev == PowerState::Charging || lastState_ == PowerState::Charging)) {
-      // End of a charge: learn its rate from a known starting point.
-      double h = (now - chargeT_) / 3600.0;
-      if (chargeT_ && chargePct_ >= 0 && chargePct_ < 90 && h > 10 / 60.0 && h < 12) {
-        double rate = (100 - chargePct_) / h;
-        learned_.chargePctPerH = learned_.chargePctPerH ? (learned_.chargePctPerH + rate) / 2 : rate;
-        ++learned_.chargeSessions;
-      }
-      chargeT_ = 0;
-      chargePct_ = -1;
+      // End of a charge (learned once "full" holds, see below).
+      fullSinceT_ = now;
+    } else if (st == PowerState::Full) {
+      fullSinceT_ = now;
     } else if (st == PowerState::Battery) {
       sessBegin_ = now;
       sessT_ = 0;
@@ -128,9 +114,11 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
       pct_ = -1;
       afterCharge_ = prev == PowerState::Full || prev == PowerState::Charging;
       lastDropT_ = now;
-      if (prev == PowerState::Full) {
+      const bool realFull = prev == PowerState::Full && fullSinceT_ && now - fullSinceT_ >= kFullConfirmS;
+      sessFromFull_ = realFull;
+      if (realFull) {
         pct_ = 100;
-      } else if (prev == PowerState::Charging && chargeT_ && chargePct_ >= 0) {
+      } else if ((prev == PowerState::Charging || prev == PowerState::Full) && chargeT_ && chargePct_ >= 0) {
         // Unplugged before full: where it started plus what the charge added
         // (the voltage and the pad's level read high for minutes after
         // charging: a short charge at 39 % showed 85-100 %, 2026-11-23).
@@ -189,6 +177,19 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
     case PowerState::Full:
       v.pct = 100;
       lastPct_ = 100;
+      // A real end of charge (full for a minute): learn its rate from a known
+      // starting point.
+      if (fullSinceT_ && now - fullSinceT_ >= kFullConfirmS && chargeT_) {
+        double h = (fullSinceT_ - chargeT_) / 3600.0;
+        if (chargePct_ >= 0 && chargePct_ < 90 && h > 10 / 60.0 && h < 12) {
+          double rate = (100 - chargePct_) / h;
+          learned_.chargePctPerH = learned_.chargePctPerH ? (learned_.chargePctPerH + rate) / 2 : rate;
+          ++learned_.chargeSessions;
+        }
+        chargeT_ = 0;
+        chargePct_ = -1;
+        Save();
+      }
       break;
     case PowerState::Charging:
       if (learned_.chargePctPerH > 0 && chargePct_ >= 0) {

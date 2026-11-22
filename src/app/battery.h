@@ -88,6 +88,7 @@ class BatteryTracker {
   int64_t pendingSince_ = 0;
   bool afterCharge_ = false;  // battery session right after a charge (readings inflated)
   int64_t lastDropT_ = 0;     // last time the displayed percentage went down
+  int64_t fullSinceT_ = 0;    // "full" reported since (it flaps at plug-in)
 };
 
 }  // namespace app
