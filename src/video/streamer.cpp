@@ -95,6 +95,13 @@ void Streamer::Run() {
   // real lag; only lowered while packets fall behind, so static pictures,
   // refinement and single page changes keep the full budget.
   double onTimeScale = 1.0;
+  // Sustained rate cap (leaky bucket): with every frame on time, ~1.5 s of
+  // 33-42 KB frames still made the pad ask for IDRs (flight recording
+  // 23:55:18, 2026-11-22), while 25 KB frames went on for minutes. The
+  // console averages 3-4 KB per frame, p99 20 KB. Frames may average
+  // kRateBytes; up to kBurstBytes more go through at once (page changes).
+  constexpr double kRateBytes = 28000, kBurstBytes = 40000, kFullFrameBytes = 42000;
+  double bucket = 0;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
   static constexpr int kIdrBytes[] = {5000, 5000, 5000, 5000};
@@ -240,7 +247,9 @@ void Streamer::Run() {
         onTimeScalePct = (int)(onTimeScale * 100 + 0.5);
         if (lagUs > maxLagUs) maxLagUs = lagUs;
       }
-      encp->SetBudgetScale(kScale[idrFails] * onTimeScale);
+      const double rateScale = std::clamp((kRateBytes + kBurstBytes - bucket) / kFullFrameBytes, 0.3, 1.0);
+      rateScalePct = (int)(rateScale * 100 + 0.5);
+      encp->SetBudgetScale(kScale[idrFails] * std::min(onTimeScale, rateScale));
       int64_t t0 = QpcNow();
       if (encp->Encode(current.data(), idr, sink)) {
         int64_t done = QpcNow();
@@ -250,6 +259,7 @@ void Streamer::Run() {
         int64_t lateUs = (done - (chunk0 + 4 * slot)) * 1000000 / freq;
         if (lateUs > maxSendUs) maxSendUs = lateUs;
         bytesSent += fb;
+        bucket = std::max(0.0, bucket + (double)fb - kRateBytes);
         if (fb > maxFrameBytes) maxFrameBytes = fb;
         lastFrameBytes = fb;
         const EncodeStats& es = encp->stats();

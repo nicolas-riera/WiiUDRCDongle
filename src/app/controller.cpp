@@ -739,9 +739,9 @@ void Controller::RefreshPadStatus(bool periodic) {
                     now.audio - lastStream_.audio, se.audioSoundPackets - lastSoundPackets_, se.audioPeak.exchange(0), se.audioClockPpm.load(), tx));
     lastSoundPackets_ = se.audioSoundPackets;
     lastStream_ = now;
-    Log(std::format("stream: encoder entry QP {}, {} macroblocks refining, {} refined, {} skip frames reused, IDR budget {} B/chunk, {} stream resets, {} forced reconnections, video TID {}, on-time budget {} %, max packet lag {} us",
+    Log(std::format("stream: encoder entry QP {}, {} macroblocks refining, {} refined, {} skip frames reused, IDR budget {} B/chunk, {} stream resets, {} forced reconnections, video TID {}, on-time budget {} %, rate budget {} %, max packet lag {} us",
                     v.lastQpEntry.load(), v.pendingMbs.load(), v.refinedMbs.load(), v.skipFrames.load(), v.idrChunkBytes.load(),
-                    v.streamResets.load(), v.padKicks.load(), dongle_->session().VideoTid(), v.onTimeScalePct.load(), v.maxLagUs.exchange(0)));
+                    v.streamResets.load(), v.padKicks.load(), dongle_->session().VideoTid(), v.onTimeScalePct.load(), v.rateScalePct.load(), v.maxLagUs.exchange(0)));
     Log(std::format("interface : mode {}, animation {}, {} rendus", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
                     shell_->renders - lastRenders_));
     lastRenders_ = shell_->renders;
