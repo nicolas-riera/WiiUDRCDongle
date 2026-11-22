@@ -37,15 +37,17 @@ bool ParseInput(const uint8_t* p, size_t n, const TouchCalibration& cal, InputSt
   for (int i = 0; i < 3; ++i) s.gyro[i] = S24(p + 21 + 3 * i);
   for (int i = 0; i < 3; ++i) s.magnet[i] = (int16_t)(p[30 + 2 * i] | (p[31 + 2 * i] << 8));
 
-  // Touch: 10 samples, averaged. Pressure in the "extra" bits of the first two points.
-  int tx = 0, ty = 0;
+  // Touch: 10 samples. Median, not mean: around the first contact some
+  // samples are not on the finger yet and dragged the average elsewhere.
+  int xs[10], ys[10];
   for (int i = 0; i < 10; ++i) {
     int b = 36 + 4 * i;
-    tx += ((p[b + 1] & 0x0f) << 8) | p[b];
-    ty += ((p[b + 3] & 0x0f) << 8) | p[b + 2];
+    xs[i] = ((p[b + 1] & 0x0f) << 8) | p[b];
+    ys[i] = ((p[b + 3] & 0x0f) << 8) | p[b + 2];
   }
-  tx /= 10;
-  ty /= 10;
+  std::nth_element(xs, xs + 5, xs + 10);
+  std::nth_element(ys, ys + 5, ys + 10);
+  int tx = xs[5], ty = ys[5];
   int pressure = ((p[37] >> 4) & 7) | (((p[39] >> 4) & 7) << 3) | (((p[41] >> 4) & 7) << 6) |
                  (((p[43] >> 4) & 7) << 9);
   s.touchRawX = (uint16_t)tx;

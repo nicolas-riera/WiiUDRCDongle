@@ -138,9 +138,17 @@ class Wifi {
     txLat_ = {};
     return r;
   }
+  TxLatency TxLatencyTotal() {  // cumulative, never reset
+    std::lock_guard l(statMutex_);
+    return txLatAll_;
+  }
+  std::atomic<uint64_t> usbTxBytes{0}, usbRxBytes{0};  // bulk data, cumulative
   // Rate control statistics of a station: current rate (text) and success
   // probability of that rate (0-100). False if the firmware did not answer.
   bool RateInfo(uint8_t staIdx, std::string* rate, int* successPct);
+  // ME_RC_SET_RATE_REQ: fixed TX rate for a station (rwnx rate_ctrl_info low
+  // 16 bits: mcs:7, bw:2, gi:2, format:3), 0xFFFF = back to rate control.
+  bool SetFixedRate(uint8_t staIdx, uint16_t rateCfg);
 
   std::map<uint32_t, uint64_t> TxStatusHistogram() {
     std::lock_guard l(statMutex_);
@@ -161,7 +169,7 @@ class Wifi {
 
   std::mutex statMutex_;
   std::map<uint32_t, uint64_t> txStatusHist_;
-  TxLatency txLat_;
+  TxLatency txLat_, txLatAll_;
   std::array<int64_t, 256> txSentUs_{};
   std::atomic<uint32_t> dataFrames_{0};
   std::unique_ptr<usb::WinUsbDevice> usb_;

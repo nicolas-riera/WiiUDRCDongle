@@ -112,13 +112,13 @@ bool SwitchPro::Plug(std::wstring* error) {
     return false;
   }
   if (!server_.Start()) {
-    if (error) *error = L"port local 3241 indisponible";
+    if (error) *error = L"ports locaux 3241-3250 indisponibles";
     return false;
   }
   stopReports_ = false;
   if (!reporter_.joinable()) reporter_ = std::thread([this] { ReportLoop(); });
   std::wstring out;
-  if (!RunUsbIp(client, L"-t 3241 attach -r 127.0.0.1 -b 1-1", &out)) {
+  if (!RunUsbIp(client, L"-t " + std::to_wstring(server_.port()) + L" attach -r 127.0.0.1 -b 1-1", &out)) {
     if (error) *error = L"usbip attach a échoué : " + out;
     Unplug();
     return false;

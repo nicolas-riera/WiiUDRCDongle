@@ -1552,10 +1552,22 @@ static float predict_row_size_sum( x264_t *h, int y, float qp )
 /* DRC diagnostics: 1 = let VBV change the QP per row in DRH mode. */
 int x264_drc_row_qp = 0;
 
+/* WiiUDRCDongle: the application chooses each macroblock's QP, like the Wii U
+ * console's encoder does (per-macroblock progressive refinement), and is told
+ * how many bits each macroblock took and how far the CABAC coder has written
+ * its bytes for good (start of the slice's CABAC data, write pointer), so it
+ * can send each chunk as soon as it is final. Both run on the encoding thread. */
+int  (*x264_drc_mb_qp_cb)( void *opaque, int mb_xy ) = NULL;
+void (*x264_drc_mb_bits_cb)( void *opaque, int mb_xy, int bits, const uint8_t *cabac_start, const uint8_t *cabac_written ) = NULL;
+void *x264_drc_cb_opaque = NULL;
+
 int x264_ratecontrol_mb( x264_t *h, int bits )
 {
     x264_ratecontrol_t *rc = h->rc;
     const int y = h->mb.i_mb_y;
+
+    if( x264_drc_mb_bits_cb )
+        x264_drc_mb_bits_cb( x264_drc_cb_opaque, h->mb.i_mb_xy, bits, h->cabac.p_start, h->cabac.p );
 
     h->fdec->i_row_bits[y] += bits;
     rc->qpa_aq += h->mb.i_qp;
@@ -1713,6 +1725,8 @@ int x264_ratecontrol_qp( x264_t *h )
 int x264_ratecontrol_mb_qp( x264_t *h )
 {
     x264_emms();
+    if( x264_drc_mb_qp_cb )
+        return x264_clip3( x264_drc_mb_qp_cb( x264_drc_cb_opaque, h->mb.i_mb_xy ), 1, QP_MAX_SPEC );
     float qp = h->rc->qpm;
     if( h->param.rc.i_aq_mode )
     {

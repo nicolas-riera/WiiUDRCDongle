@@ -75,9 +75,14 @@ class Archive {
 class Player {
  public:
   using Push = std::function<void(const int16_t* stereo, size_t frames)>;
+  // Push mode: a thread renders 8 ms blocks and pushes them (offline tools).
   Player(Archive& a, Push push, std::function<void(bool active)> setActive);
+  // Pull mode: the consumer calls Pull() at its own pace (GamePad stream).
+  explicit Player(Archive& a);
   ~Player();
   void Play(const std::string& soundName);
+  // Pull mode: renders `frames` frames; false (out untouched) when silent.
+  bool Pull(int16_t* stereo, size_t frames);
   void StopAll();
 
  private:
@@ -86,6 +91,7 @@ class Player {
   void Run();
   void Render(int16_t* out, size_t frames);
   bool StepTrack(Track& t);
+  bool TakeRequests();  // starts requested sounds; true if anything plays
 
   Archive& archive_;
   Push push_;

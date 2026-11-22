@@ -363,6 +363,36 @@ Player::Player(Archive& a, Push push, std::function<void(bool)> setActive)
   thread_ = std::thread([this] { Run(); });
 }
 
+Player::Player(Archive& a) : archive_(a) { wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+
+bool Player::Pull(int16_t* out, size_t frames) {
+  if (!TakeRequests()) return false;
+  Render(out, frames);
+  return true;
+}
+
+bool Player::TakeRequests() {
+  std::vector<std::string> reqs;
+  {
+    std::lock_guard l(mutex_);
+    reqs.swap(requests_);
+  }
+  for (auto& name : reqs) {
+    Archive::SoundRef s;
+    if (!archive_.FindSound(name, s)) continue;
+    auto t = std::make_unique<Track>();
+    t->seq = s.seq;
+    t->size = s.seqSize;
+    t->pc = s.seqOffset;
+    t->bank = s.bank;
+    t->soundVolume = s.volume;
+    std::lock_guard l(mutex_);
+    tracks_.push_back(std::move(t));
+  }
+  std::lock_guard l(mutex_);
+  return !tracks_.empty() || !voices_.empty();
+}
+
 Player::~Player() {
   stop_ = true;
   SetEvent(wake_);
@@ -648,28 +678,7 @@ void Player::Run() {
   bool active = false;
   int silentBlocks = 0;
   while (!stop_) {
-    std::vector<std::string> reqs;
-    {
-      std::lock_guard l(mutex_);
-      reqs.swap(requests_);
-    }
-    for (auto& name : reqs) {
-      Archive::SoundRef s;
-      if (!archive_.FindSound(name, s)) continue;
-      auto t = std::make_unique<Track>();
-      t->seq = s.seq;
-      t->size = s.seqSize;
-      t->pc = s.seqOffset;
-      t->bank = s.bank;
-      t->soundVolume = s.volume;
-      std::lock_guard l(mutex_);
-      tracks_.push_back(std::move(t));
-    }
-    bool busy;
-    {
-      std::lock_guard l(mutex_);
-      busy = !tracks_.empty() || !voices_.empty();
-    }
+    bool busy = TakeRequests();
     if (busy && !active) {
       active = true;
       if (setActive_) setActive_(true);

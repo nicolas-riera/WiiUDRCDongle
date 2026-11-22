@@ -1,5 +1,6 @@
 #include "net/wps.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 
@@ -395,6 +396,389 @@ Bytes Registrar::BuildM8() {
   Attr8(m, ATTR_VERSION, 0x10);
   Attr8(m, ATTR_MSG_TYPE, M8);
   Attr(m, ATTR_ENROLLEE_NONCE, nonceE_);
+  AddEncrypted(m, plain);
+  WfaExt(m);
+  AddAuthenticator(m);
+  return m;
+}
+
+// ------------------------------------------------------------------ enrollee
+
+namespace {
+constexpr uint16_t ATTR_REQUEST_TYPE = 0x103a;
+constexpr size_t kMaxFragment = 1000;  // WSC payload bytes per EAP packet before we fragment
+}  // namespace
+
+Bytes BuildEnrolleeWpsIe(const EnrolleeConfig& c) {
+  Bytes a;
+  Attr8(a, ATTR_VERSION, 0x10);
+  Attr8(a, ATTR_REQUEST_TYPE, 0x01);  // enrollee, open 802.1X
+  Attr16(a, ATTR_CONFIG_METHODS, kConfigMethods);
+  Attr(a, ATTR_UUID_E, Span(c.uuid));
+  PrimaryDevType(a);
+  Attr8(a, ATTR_RF_BANDS, 0x02);
+  Attr16(a, ATTR_ASSOC_STATE, 0);
+  Attr16(a, ATTR_CONFIG_ERROR, 0);
+  Attr16(a, ATTR_DEV_PASSWORD_ID, 0x0000);  // PIN
+  WfaExt(a);
+  Bytes ie = {EID_VENDOR, (uint8_t)(4 + a.size()), 0xa4, 0xc0, 0xe1, 0xf4};
+  ie.insert(ie.end(), a.begin(), a.end());
+  return ie;
+}
+
+Enrollee::Enrollee(const EnrolleeConfig& c, const MacAddr& registrarMac, Logger log)
+    : cfg_(c), registrar_(registrarMac), log_(std::move(log)) {}
+
+Bytes Enrollee::Wrap(const Bytes& eap) {
+  // Same framing as ap.cpp SendEapol: EAPOL v1, type 0 (EAP packet).
+  Bytes f = {1, 0, (uint8_t)(eap.size() >> 8), (uint8_t)eap.size()};
+  f.insert(f.end(), eap.begin(), eap.end());
+  return f;
+}
+
+Bytes Enrollee::Start() {
+  state_ = State::Identity;
+  haveReq_ = false;
+  return {1, 1, 0, 0};
+}
+
+Bytes Enrollee::Response(uint8_t op, const Bytes& wsc) {
+  Bytes e = {2, txId_, 0, 0, 254, 0x00, 0x37, 0x2a, 0x00, 0x00, 0x00, 0x01, op, 0x00};
+  e.insert(e.end(), wsc.begin(), wsc.end());
+  e[2] = (uint8_t)(e.size() >> 8);
+  e[3] = (uint8_t)e.size();
+  return e;
+}
+
+Bytes Enrollee::NextFragment() {
+  size_t n = std::min(kMaxFragment, tx_.size() - txOff_);
+  bool first = txOff_ == 0, more = txOff_ + n < tx_.size();
+  Bytes e = {2, txId_, 0, 0, 254, 0x00, 0x37, 0x2a, 0x00, 0x00, 0x00, 0x01, OP_MSG, 0x00};
+  e[13] = (uint8_t)((more ? FLAG_MF : 0) | (first && more ? FLAG_LF : 0));
+  if (first && more) Put16(e, (uint16_t)tx_.size());
+  e.insert(e.end(), tx_.begin() + txOff_, tx_.begin() + txOff_ + n);
+  txOff_ += n;
+  e[2] = (uint8_t)(e.size() >> 8);
+  e[3] = (uint8_t)e.size();
+  if (!more) {
+    tx_.clear();
+    txOff_ = 0;
+  }
+  return e;
+}
+
+Bytes Enrollee::SendMsg(const Bytes& msg) {
+  tx_ = msg;
+  txOff_ = 0;
+  return NextFragment();
+}
+
+// Returns an EAPOL frame (WSC_NACK) unless nack is false or we had already failed.
+Bytes Enrollee::Fail(const std::string& why, bool nack) {
+  log_("WPS enrollee: failed - " + why);
+  bool wasFailed = state_ == State::Failed;
+  state_ = State::Failed;
+  if (!nack || wasFailed) return {};
+  Bytes m;
+  Attr8(m, ATTR_VERSION, 0x10);
+  Attr8(m, ATTR_MSG_TYPE, WSC_NACK);
+  Attr(m, ATTR_ENROLLEE_NONCE, nonceE_.empty() ? Bytes(16, 0) : nonceE_);
+  Attr(m, ATTR_REGISTRAR_NONCE, nonceR_.empty() ? Bytes(16, 0) : nonceR_);
+  Attr16(m, ATTR_CONFIG_ERROR, 18);  // Device Password Auth Failure
+  tx_.clear();
+  return Wrap(Response(OP_NACK, m));
+}
+
+Bytes Enrollee::OnEapol(const uint8_t* p, size_t n) {
+  if (n < 4) return {};
+  size_t len = (size_t)((p[2] << 8) | p[3]);
+  if (p[1] != 0 || len + 4 > n) return {};  // only EAP packets
+  return HandleEap(p + 4, len);
+}
+
+// Returns a full EAPOL frame (or empty).
+Bytes Enrollee::HandleEap(const uint8_t* p, size_t n) {
+  if (n < 4 || state_ == State::Idle) return {};
+  uint16_t len = (uint16_t)((p[2] << 8) | p[3]);
+  if (len > n || len < 4) return {};
+  uint8_t code = p[0];
+  if (code == 4) {  // EAP-Failure ends the exchange
+    if (state_ != State::Done && state_ != State::Failed) Fail("EAP-Failure from registrar", false);
+    return {};
+  }
+  if (code != 1 || len < 5) return {};  // EAP-Success is unused by WPS
+  if (state_ == State::Done || state_ == State::Failed) return {};
+  if (haveReq_ && p[1] == lastReqId_) return lastResp_.empty() ? Bytes{} : Wrap(lastResp_);  // retransmission
+  txId_ = p[1];
+  uint8_t type = p[4];
+  Bytes out;  // EAP response
+  if (type == 1) {  // Identity
+    if (state_ != State::Identity) return {};
+    static const char id[] = "WFA-SimpleConfig-Enrollee-1-0";
+    out = {2, txId_, 0, (uint8_t)(5 + sizeof(id) - 1), 1};
+    out.insert(out.end(), id, id + sizeof(id) - 1);
+    state_ = State::WaitStart;
+  } else {
+    if (type != 254 || len < 14) return Fail("unexpected EAP type");
+    if (memcmp(p + 5, "\x00\x37\x2a\x00\x00\x00\x01", 7) != 0) return Fail("unexpected vendor EAP");
+    uint8_t op = p[12], flags = p[13];
+    size_t off = 14;
+    if (flags & FLAG_LF) off += 2;
+    if (off > len) return {};
+    rx_.insert(rx_.end(), p + off, p + len);
+    if (flags & FLAG_MF) {
+      out = Response(OP_FRAG_ACK, {});
+    } else {
+      Bytes msg = std::move(rx_);
+      rx_.clear();
+      if (op == OP_START) {
+        if (state_ != State::WaitStart) return {};
+        nonceE_.resize(16);
+        crypto::Random(nonceE_.data(), 16);
+        lastMsg_ = BuildM1();
+        state_ = State::WaitM2;
+        out = SendMsg(lastMsg_);
+      } else if (op == OP_FRAG_ACK) {
+        if (tx_.empty()) return {};
+        out = NextFragment();
+      } else if (op == OP_MSG) {
+        haveReq_ = true;
+        lastReqId_ = p[1];
+        lastResp_.clear();
+        return HandleMsg(msg);  // sets lastResp_ on success
+      } else if (op == OP_NACK) {
+        Fail("NACK from registrar", false);
+        return {};
+      } else {
+        return {};
+      }
+    }
+  }
+  haveReq_ = true;
+  lastReqId_ = p[1];
+  lastResp_ = out;
+  return Wrap(out);
+}
+
+Bytes Enrollee::HandleMsg(const Bytes& msg) {
+  Attrs a;
+  if (!Parse(msg, a)) return Fail("malformed WSC message");
+  auto* mt = Get(a, ATTR_MSG_TYPE);
+  if (!mt || mt->size() != 1) return Fail("missing message type");
+  uint8_t type = (*mt)[0];
+  if (type == WSC_NACK) return Fail("NACK from registrar", false);
+  auto* ne = Get(a, ATTR_ENROLLEE_NONCE);
+  if (!ne || *ne != nonceE_) return Fail("enrollee nonce mismatch");
+
+  auto reply = [&](const Bytes& m) {
+    lastMsg_ = m;
+    Bytes e = SendMsg(m);
+    lastResp_ = e;
+    return Wrap(e);
+  };
+  switch (type) {
+    case M2: {
+      if (state_ != State::WaitM2) return {};
+      auto* nr = Get(a, ATTR_REGISTRAR_NONCE);
+      auto* pk = Get(a, ATTR_PUBLIC_KEY);
+      if (!nr || nr->size() != 16 || !pk || pk->size() != 192) return Fail("incomplete M2");
+      nonceR_ = *nr;
+      pkR_ = *pk;
+      std::array<uint8_t, 192> shared;
+      if (!dh_.Shared(pkR_, shared)) return Fail("DH computation failed");
+      auto dhkey = crypto::Sha256({shared});
+      auto kdk = crypto::HmacSha256(dhkey, {nonceE_, Span(cfg_.mac.data(), 6), nonceR_});
+      crypto::RotateLeft(kdk.data(), kdk.size(), 3);  // Nintendo
+      Bytes keys = crypto::WpsKdf(kdk, "Wi-Fi Easy and Secure Key Derivation", 640);
+      authKey_.assign(keys.begin(), keys.begin() + 32);
+      keyWrapKey_.assign(keys.begin() + 32, keys.begin() + 48);
+      const std::string& pin = cfg_.pin;
+      size_t h1 = (pin.size() + 1) / 2;
+      auto p1 = crypto::HmacSha256(authKey_, {Span((const uint8_t*)pin.data(), h1)});
+      auto p2 = crypto::HmacSha256(authKey_, {Span((const uint8_t*)pin.data() + h1, pin.size() - h1)});
+      psk1_.assign(p1.begin(), p1.begin() + 16);
+      psk2_.assign(p2.begin(), p2.begin() + 16);
+      if (!CheckAuthenticator(msg)) return Fail("M2 authenticator invalid");
+      log_("WPS enrollee: M2 received");
+      state_ = State::WaitM4;
+      lastMsg_ = msg;
+      return reply(BuildM3());
+    }
+    case M4: {
+      if (state_ != State::WaitM4) return {};
+      if (!CheckAuthenticator(msg)) return Fail("M4 authenticator invalid");
+      auto* h1 = Get(a, ATTR_R_HASH1);
+      auto* h2 = Get(a, ATTR_R_HASH2);
+      Attrs s;
+      if (!h1 || !h2 || h1->size() != 32 || h2->size() != 32) return Fail("incomplete M4");
+      if (!DecryptSettings(a, s)) return Fail("M4 decryption failed");
+      auto* rs1 = Get(s, ATTR_R_SNONCE1);
+      if (!rs1) return Fail("R-SNonce1 missing");
+      auto h = crypto::HmacSha256(authKey_, {*rs1, psk1_, Span(dh_.publicKey()), pkR_});
+      if (memcmp(h.data(), h1->data(), 32) != 0) return Fail("R-Hash1 mismatch (wrong PIN?)");
+      rHash2_ = *h2;
+      state_ = State::WaitM6;
+      lastMsg_ = msg;
+      return reply(BuildM5());
+    }
+    case M6: {
+      if (state_ != State::WaitM6) return {};
+      if (!CheckAuthenticator(msg)) return Fail("M6 authenticator invalid");
+      Attrs s;
+      if (!DecryptSettings(a, s)) return Fail("M6 decryption failed");
+      auto* rs2 = Get(s, ATTR_R_SNONCE2);
+      if (!rs2) return Fail("R-SNonce2 missing");
+      auto h = crypto::HmacSha256(authKey_, {*rs2, psk2_, Span(dh_.publicKey()), pkR_});
+      if (rHash2_.size() != 32 || memcmp(h.data(), rHash2_.data(), 32) != 0)
+        return Fail("R-Hash2 mismatch (wrong PIN?)");
+      state_ = State::WaitM8;
+      lastMsg_ = msg;
+      return reply(BuildM7());
+    }
+    case M8: {
+      if (state_ != State::WaitM8) return {};
+      if (!CheckAuthenticator(msg)) return Fail("M8 authenticator invalid");
+      Attrs s;
+      if (!DecryptSettings(a, s)) return Fail("M8 decryption failed");
+      auto* c = Get(s, ATTR_CRED);
+      Attrs ca;
+      if (!c || !Parse(*c, ca)) return Fail("credential missing");
+      auto* ssid = Get(ca, ATTR_SSID);
+      auto* key = Get(ca, ATTR_NETWORK_KEY);
+      if (!ssid || !key) return Fail("incomplete credential");
+      cred_.ssid.assign(ssid->begin(), ssid->end());
+      cred_.networkKey = *key;
+      if (auto* m = Get(ca, ATTR_MAC_ADDR); m && m->size() == 6) memcpy(cred_.mac.data(), m->data(), 6);
+      if (auto* v = Get(ca, ATTR_AUTH_TYPE); v && v->size() == 2) cred_.authType = (uint16_t)(((*v)[0] << 8) | (*v)[1]);
+      if (auto* v = Get(ca, ATTR_ENCR_TYPE); v && v->size() == 2) cred_.encrType = (uint16_t)(((*v)[0] << 8) | (*v)[1]);
+      Bytes d;
+      Attr8(d, ATTR_VERSION, 0x10);
+      Attr8(d, ATTR_MSG_TYPE, WSC_DONE);
+      Attr(d, ATTR_ENROLLEE_NONCE, nonceE_);
+      Attr(d, ATTR_REGISTRAR_NONCE, nonceR_);
+      log_("WPS enrollee: credential received for SSID " + cred_.ssid);
+      state_ = State::Done;
+      tx_.clear();
+      Bytes e = Response(OP_DONE, d);
+      lastResp_ = e;
+      return Wrap(e);
+    }
+    default:
+      return {};
+  }
+}
+
+bool Enrollee::CheckAuthenticator(const Bytes& msg) {
+  if (msg.size() < 12) return false;
+  size_t pos = msg.size() - 12;
+  if (msg[pos] != 0x10 || msg[pos + 1] != 0x05) return false;
+  auto h = crypto::HmacSha256(authKey_, {lastMsg_, Span(msg.data(), pos)});
+  return memcmp(h.data(), msg.data() + pos + 4, 8) == 0;
+}
+
+void Enrollee::AddAuthenticator(Bytes& msg) {
+  auto h = crypto::HmacSha256(authKey_, {lastMsg_, msg});
+  Attr(msg, ATTR_AUTHENTICATOR, Span(h.data(), 8));
+}
+
+void Enrollee::AddEncrypted(Bytes& msg, Bytes plain) {
+  auto kwa = crypto::HmacSha256(authKey_, {plain});
+  Attr(plain, ATTR_KEY_WRAP_AUTH, Span(kwa.data(), 8));
+  uint8_t pad = (uint8_t)(16 - plain.size() % 16);
+  plain.insert(plain.end(), pad, pad);
+  uint8_t iv[16];
+  crypto::Random(iv, 16);
+  Bytes enc = crypto::AesCbcEncrypt(keyWrapKey_.data(), iv, plain);
+  Bytes v(iv, iv + 16);
+  v.insert(v.end(), enc.begin(), enc.end());
+  Attr(msg, ATTR_ENCR_SETTINGS, v);
+}
+
+bool Enrollee::DecryptSettings(const Attrs& a, Attrs& out) {
+  auto* e = Get(a, ATTR_ENCR_SETTINGS);
+  if (!e || e->size() < 32 || (e->size() - 16) % 16) return false;
+  Bytes plain = crypto::AesCbcDecrypt(keyWrapKey_.data(), e->data(), Span(e->data() + 16, e->size() - 16));
+  if (plain.empty()) return false;
+  uint8_t pad = plain.back();
+  if (pad == 0 || pad > 16 || pad > plain.size()) return false;
+  plain.resize(plain.size() - pad);
+  if (plain.size() < 12) return false;
+  size_t pos = plain.size() - 12;
+  if (plain[pos] != 0x10 || plain[pos + 1] != 0x1e) return false;
+  auto kwa = crypto::HmacSha256(authKey_, {Span(plain.data(), pos)});
+  if (memcmp(kwa.data(), plain.data() + pos + 4, 8) != 0) return false;
+  return Parse(Span(plain.data(), pos), out);
+}
+
+// Attribute order follows the beginning of a real GamePad M1 capture
+// (Version, Message Type, UUID-E, MAC, ...); the rest is the WSC spec order.
+Bytes Enrollee::BuildM1() {
+  Bytes m;
+  Attr8(m, ATTR_VERSION, 0x10);
+  Attr8(m, ATTR_MSG_TYPE, M1);
+  Attr(m, ATTR_UUID_E, Span(cfg_.uuid));
+  Attr(m, ATTR_MAC_ADDR, Span(cfg_.mac.data(), 6));
+  Attr(m, ATTR_ENROLLEE_NONCE, nonceE_);
+  Attr(m, ATTR_PUBLIC_KEY, Span(dh_.publicKey()));
+  Attr16(m, ATTR_AUTH_TYPE_FLAGS, kAuthFlags);
+  Attr16(m, ATTR_ENCR_TYPE_FLAGS, kEncrFlags);
+  Attr8(m, ATTR_CONN_TYPE_FLAGS, 0x01);  // ESS
+  Attr16(m, ATTR_CONFIG_METHODS, kConfigMethods);
+  Attr8(m, ATTR_WPS_STATE, 0x01);  // not configured
+  Attr(m, ATTR_MANUFACTURER, std::string("Nintendo"));
+  Attr(m, ATTR_MODEL_NAME, std::string("DRC"));
+  Attr(m, ATTR_MODEL_NUMBER, std::string("0"));
+  Attr(m, ATTR_SERIAL_NUMBER, std::string("0"));
+  PrimaryDevType(m);
+  Attr(m, ATTR_DEV_NAME, cfg_.deviceName);
+  Attr8(m, ATTR_RF_BANDS, 0x02);
+  Attr16(m, ATTR_ASSOC_STATE, 0);
+  Attr16(m, ATTR_CONFIG_ERROR, 0);
+  Attr16(m, ATTR_DEV_PASSWORD_ID, 0x0000);
+  const uint8_t os[4] = {0x80, 0, 0, 0};
+  Attr(m, ATTR_OS_VERSION, Span(os, 4));
+  WfaExt(m);
+  return m;
+}
+
+Bytes Enrollee::BuildM3() {
+  es1_.resize(16);
+  es2_.resize(16);
+  crypto::Random(es1_.data(), 16);
+  crypto::Random(es2_.data(), 16);
+  auto eh1 = crypto::HmacSha256(authKey_, {es1_, psk1_, Span(dh_.publicKey()), pkR_});
+  auto eh2 = crypto::HmacSha256(authKey_, {es2_, psk2_, Span(dh_.publicKey()), pkR_});
+  Bytes m;
+  Attr8(m, ATTR_VERSION, 0x10);
+  Attr8(m, ATTR_MSG_TYPE, M3);
+  Attr(m, ATTR_REGISTRAR_NONCE, nonceR_);
+  Attr(m, ATTR_E_HASH1, Span(eh1));
+  Attr(m, ATTR_E_HASH2, Span(eh2));
+  WfaExt(m);
+  AddAuthenticator(m);
+  return m;
+}
+
+Bytes Enrollee::BuildM5() {
+  Bytes m;
+  Attr8(m, ATTR_VERSION, 0x10);
+  Attr8(m, ATTR_MSG_TYPE, M5);
+  Attr(m, ATTR_REGISTRAR_NONCE, nonceR_);
+  Bytes plain;
+  Attr(plain, ATTR_E_SNONCE1, es1_);
+  AddEncrypted(m, plain);
+  WfaExt(m);
+  AddAuthenticator(m);
+  return m;
+}
+
+Bytes Enrollee::BuildM7() {
+  Bytes m;
+  Attr8(m, ATTR_VERSION, 0x10);
+  Attr8(m, ATTR_MSG_TYPE, M7);
+  Attr(m, ATTR_REGISTRAR_NONCE, nonceR_);
+  Bytes plain;
+  Attr(plain, ATTR_E_SNONCE2, es2_);
   AddEncrypted(m, plain);
   WfaExt(m);
   AddAuthenticator(m);

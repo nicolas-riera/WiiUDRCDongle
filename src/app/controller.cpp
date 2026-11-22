@@ -12,7 +12,10 @@
 #include <security.h>
 #include <sddl.h>
 #include <usbiodef.h>
+#include <powrprof.h>
+#pragma comment(lib, "PowrProf.lib")
 
+#include <chrono>
 #include <format>
 
 namespace app {
@@ -29,9 +32,14 @@ constexpr UINT kMsgCaptured = WM_APP + 8;    // w: combo
 constexpr UINT kMsgVpad = WM_APP + 9;        // virtual controller state changed
 constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / progress
 constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
+constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
+constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
+constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
+constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
+constexpr uint32_t kPowerOffRequest = 0x20000000u;   // POWER held 3 s
 
 std::wstring Widen(const std::string& s) {
   if (s.empty()) return {};
@@ -95,16 +103,6 @@ std::wstring UserPicture() {
   return {};
 }
 
-int BatteryPct(uint8_t level) {
-  switch (level) {
-    case 2: return 10;
-    case 3: return 30;
-    case 4: return 55;
-    case 5: return 80;
-    case 6: return 100;
-    default: return -1;
-  }
-}
 }  // namespace
 
 Controller::Controller() {
@@ -113,6 +111,8 @@ Controller::Controller() {
   std::error_code ec;
   std::filesystem::create_directories(Settings::Dir(), ec);
   log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
+  battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
+  animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
   WNDCLASSW wc{};
   wc.lpfnWndProc = WndProc;
@@ -146,6 +146,11 @@ std::filesystem::path Controller::FirmwareDir() const {
 void Controller::Start(const ui::WiiAssets& assets) {
   pad::Shell::Host h;
   h.pushFrame = [this](std::vector<uint8_t>&& f) {
+    {
+      std::lock_guard l(frameMutex_);  // for the PC preview window
+      lastFrame_ = f;
+      ++frameSeq_;
+    }
     if (dongle_) dongle_->video().PushFrame(std::move(f));
   };
   h.setBacklight = [this](int level) {
@@ -160,31 +165,102 @@ void Controller::Start(const ui::WiiAssets& assets) {
     settings_.sounds = on;
     settings_.Save();
   };
+  h.batteryInfo = [this] {
+    pad::BatteryInfo bi;
+    int64_t since = (int64_t)time(nullptr) - 24 * 3600;
+    for (auto& p : battery_->History(since))
+      bi.points.push_back({p.t, p.pct, p.state == PowerState::Battery ? 1 : p.state == PowerState::Charging ? 2 : p.state == PowerState::Full ? 3 : 0});
+    auto st = battery_->Stats();
+    bi.learnedHours = st.learnedHours;
+    bi.fullMinutes = st.fullMinutes;
+    bi.chargeMinutes = st.chargeMinutes;
+    return bi;
+  };
+  h.resetBattery = [this] {
+    battery_->Reset();
+    Log("batterie : apprentissage réinitialisé");
+    if (status_.pad == PadState::Connected) RefreshPadStatus(false);
+  };
+  h.powerAction = [this](pad::PowerAction a) { DoPowerAction(a); };
+  h.setAnimating = [this](bool on) {
+    animShell_ = on;
+    if (on) SetEvent(animWake_);
+  };
+  h.saveSensorBar = [this](bool on) {
+    settings_.sensorBar = on;
+    settings_.Save();
+    if (dongle_ && dongle_->session().active()) dongle_->session().SetSensorBar(on);
+  };
+  h.saveStartMode = [this](pad::Mode m) {
+    settings_.startMode = (int)m;
+    settings_.Save();
+  };
   h.wakeIn = [this](int ms) { SetTimer(hwnd_, kTimerShell, std::max(ms, 10), nullptr); };
   h.modeChanged = [this](pad::Mode m) {
     padMode_ = (int)m;
     if (m != pad::Mode::Settings) lastMode_ = m;
-    SetVirtualPad(m == pad::Mode::Controller);
+    if (m != pad::Mode::Duplicate) StopDuplicate();
+    // The duplication mode is the controller mode plus the screen: its
+    // controller is plugged once a screen is chosen (startDuplicate).
+    SetVirtualPad(m == pad::Mode::Controller || (m == pad::Mode::Duplicate && duplicating_));
+  };
+  h.listScreens = [this] {
+    monitors_ = win::ListMonitors();
+    std::vector<pad::ScreenChoice> v;
+    for (auto& m : monitors_) {
+      pad::ScreenChoice c;
+      c.name = m.name;
+      c.width = m.rect.right - m.rect.left;
+      c.height = m.rect.bottom - m.rect.top;
+      win::MonitorThumbnail(m, pad::ScreenChoice::kThumbW, pad::ScreenChoice::kThumbH, c.thumb);
+      v.push_back(std::move(c));
+    }
+    return v;
+  };
+  h.startDuplicate = [this](int i) {
+    if (i < 0 || i >= (int)monitors_.size()) return;
+    if (!screenCap_) screenCap_ = std::make_unique<win::ScreenCapture>([this](const std::string& s) { Log(s); });
+    Log("duplication : " + usb::Narrow(monitors_[i].name));
+    duplicating_ = true;
+    SetVirtualPad(true);
+    pcAudio_->Start();
+    ApplyPcAudioRoute();
+    screenCap_->Start(monitors_[i], [this](std::vector<uint8_t>&& f) {
+      {
+        std::lock_guard l(frameMutex_);  // PC preview window
+        lastFrame_ = f;
+        ++frameSeq_;
+      }
+      if (dongle_) dongle_->video().PushFrame(std::move(f));
+    });
+  };
+  h.touchScreen = [this](bool down, float x, float y) {
+    POINT pt{};
+    bool in = screenCap_ && screenCap_->MapToScreen(x, y, &pt);
+    if (down && !touch_.active()) Log(std::format("touch: pad ({:.3f}, {:.3f}) -> screen ({}, {}){}", x, y, pt.x, pt.y, in ? "" : " (outside)"));
+    if (in) touch_.Touch(down, pt);
+    else if (!down) touch_.Touch(false, pt);
+  };
+  h.repeatScreen = [this] {
+    if (screenCap_) screenCap_->Repeat();
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
+  animThread_ = std::thread(&Controller::AnimClock, this);
+  // Created once: the GamePad audio thread reads it.
+  pcAudio_ = std::make_unique<win::AudioLoopback>([this](const std::string& s) { Log(s); });
   vpad_ = std::make_unique<win::SwitchPro>();
   vpad_->onRumble = [this](bool on) {
     if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
   };
   RefreshUsbIp();
   if (!assets.menuSounds.empty() && sounds_.Load(assets.menuSounds)) {
-    player_ = std::make_unique<snd::Player>(
-        sounds_,
-        [this](const int16_t* pcm, size_t frames) {
-          if (dongle_ && dongle_->session().active()) dongle_->session().PushAudio(pcm, frames);
-        },
-        [this](bool on) {
-          if (dongle_ && dongle_->session().active()) dongle_->session().SetAudioActive(on);
-        });
+    player_ = std::make_unique<snd::Player>(sounds_);
     Log("sons Wii U chargés");
   }
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
+  shell_->SetSensorBar(settings_.sensorBar);
+  shell_->SetStartMode((pad::Mode)settings_.startMode);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
 
   CM_NOTIFY_FILTER f{};
@@ -198,7 +274,54 @@ void Controller::Start(const ui::WiiAssets& assets) {
   Changed();
 }
 
+void Controller::AnimClock() {
+  SetThreadDescription(GetCurrentThread(), L"ui-clock");
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  LARGE_INTEGER freq, next;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&next);
+  const int64_t period = freq.QuadPart * 1001 / 60000;
+  while (!animStop_) {
+    // Runs only while the UI animates and the GamePad is connected.
+    if (!animShell_ || status_.pad != PadState::Connected) {
+      WaitForSingleObject(animWake_, 1000);
+      QueryPerformanceCounter(&next);
+      continue;
+    }
+    next.QuadPart += period;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (next.QuadPart < now.QuadPart) next = now;
+    LARGE_INTEGER due;
+    due.QuadPart = -std::max<int64_t>(1, (next.QuadPart - now.QuadPart) * 10000000 / freq.QuadPart);
+    SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+    WaitForSingleObject(timer, 100);
+    if (!animPosted_.exchange(true)) PostMessageW(hwnd_, kMsgAnimFrame, 0, 0);
+  }
+  CloseHandle(timer);
+}
+
+// Duplication audio (user spec): the PC sound goes to the GamePad and the PC
+// device is muted; with the pad's volume at its minimum, the PC keeps its
+// sound. Follows the slider live.
+void Controller::ApplyPcAudioRoute() {
+  if (!pcAudio_ || !duplicating_) return;
+  bool padSilent = padVolume_ >= 0 && padVolume_ <= kPadVolumeMuted;
+  pcAudio_->MutePc(!padSilent);
+}
+
+void Controller::StopDuplicate() {
+  duplicating_ = false;
+  if (pcAudio_) pcAudio_->Stop();
+  touch_.Touch(false, {});
+  if (screenCap_) screenCap_->Stop();
+}
+
 void Controller::Shutdown() {
+  StopDuplicate();
+  animStop_ = true;
+  if (animWake_) SetEvent(animWake_);
+  if (animThread_.joinable()) animThread_.join();
   vpadWanted_ = false;
   if (vpadThread_.joinable()) vpadThread_.join();
   if (vpad_) vpad_->Unplug();
@@ -256,6 +379,13 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       break;
     }
     case kMsgInput: DrainInputEvents(); break;
+    case kMsgVolume:
+      ApplyPcAudioRoute();
+      break;
+    case kMsgAnimFrame:
+      animPosted_ = false;
+      if (shell_ && status_.pad == PadState::Connected) shell_->Tick();
+      break;
     case kMsgBattery:
       if (status_.pad == PadState::Connected) RefreshPadStatus(false);
       break;
@@ -291,6 +421,16 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         KillTimer(hwnd_, kTimerShell);
         if (shell_) shell_->Tick();
       } else if (w == kTimerStatus) {
+        // Diagnostics: DRC_BLACKOUT=1 cuts everything sent to the pad for 3 s every minute.
+        static const bool blackout = [] {
+          char v[8] = {};
+          return GetEnvironmentVariableA("DRC_BLACKOUT", v, sizeof(v)) && v[0] == '1';
+        }();
+        static int ticks = 0;
+        if (blackout && dongle_ && ++ticks % 12 == 6) {
+          dongle_->session().blackoutUntilMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 3000;
+          Log("diagnostics: 3 s blackout");
+        }
         RefreshPadStatus();
         if (shell_) shell_->Tick();  // clock
       } else if (w == kTimerAnim) {
@@ -369,7 +509,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             const V& v = vids[st.vid];
             dongle_->video().SetTuning(v.t, v.pir);
             dongle_->session().audioTsShift = st.lead;
-            dongle_->video().tsShiftUs = st.lead - 16683;
+            dongle_->video().tsShiftUs = st.lead;
             shell_->SetDebugLabel(std::format(L"{} · A+V +{} ms", stepIdx, st.lead / 1000));
             Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
           }
@@ -509,6 +649,15 @@ void Controller::OnPadConnected() {
     prevTouch_ = false;
     comboLatched_ = false;
   }
+  // Generic 5/0x01 ("sensor bar", unverified) is not sent on connect: sending it
+  // with 0 at every connection coincided with the pad speaker going silent.
+  // GamePad audio: Wii U menu sounds + the PC sound in the duplication mode.
+  dongle_->session().SetAudioSource([this](int16_t* o, size_t n) {
+    bool any = player_ && player_->Pull(o, n);
+    if (!any) memset(o, 0, n * 4);
+    if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
+    return any;
+  });
   RefreshPadStatus();
   shell_->Start(fresh, lastMode_);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
@@ -519,6 +668,21 @@ void Controller::OnPadConnected() {
     if (GetEnvironmentVariableA("DRC_MIC", v, sizeof(v)) && v[0] == '1')
       dongle_->session().SetMicrophone(true);  // diagnostics: mic packets carry the pad's TSF
   }
+  // Diagnostics: DRC_MIC_DUMP=path records the pad's microphone (raw s16), so
+  // what the pad's speaker plays can be checked without a listener.
+  {
+    char v[260] = {};
+    if (GetEnvironmentVariableA("DRC_MIC_DUMP", v, sizeof(v))) {
+      static FILE* f = fopen(v, "wb");
+      dongle_->session().onMic = [this](const int16_t* pcm, size_t n, int rate, bool mono) {
+        static bool logged = false;
+        if (!logged) Log(std::format("mic: first packet, {} samples, rate {}, mono {}", n, rate, mono));
+        logged = true;
+        if (f) fwrite(pcm, 2, n, f), fflush(f);
+      };
+      dongle_->session().SetMicrophone(true);
+    }
+  }
   Changed();
 }
 
@@ -527,6 +691,10 @@ void Controller::OnPadDisconnected() {
   KillTimer(hwnd_, kTimerStatus);
   if (status_.pad == PadState::Connected) status_.pad = PadState::Waiting;
   status_.batteryPct = -1;
+  status_.charging = status_.batteryFull = false;
+  status_.batteryMinutes = status_.chargeMinutes = -1;
+  battery_->Disconnected();
+  StopDuplicate();
   status_.rssi = 0;
   if (capture_) {
     capture_ = false;
@@ -540,16 +708,15 @@ void Controller::RefreshPadStatus(bool periodic) {
   int rssi = dongle_->ap().StationRssi();
   status_.rssi = rssi;
   status_.signalPct = rssi ? std::clamp(2 * (rssi + 100), 0, 100) : 0;
-  status_.charging = (power_ & drc::PWR_CHARGING) != 0 || batteryLevel_ == 0;
-  // The 3-bit level is reported only on battery; while charging, estimate
-  // from the raw charge byte (calibration to refine: ~178 when full).
-  int pct = BatteryPct(batteryLevel_);
-  if (pct < 0 && batteryRaw_) pct = std::clamp((batteryRaw_ - 140) * 100 / 38, 0, 100) / 5 * 5;
-  if (pct >= 0) lastBatteryPct_ = pct;
-  status_.batteryPct = pct >= 0 ? pct : lastBatteryPct_;
+  BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_);
+  status_.charging = bv.state == PowerState::Charging;
+  status_.batteryFull = bv.state == PowerState::Full;
+  status_.batteryPct = bv.pct;
+  status_.batteryMinutes = bv.minutesLeft;
+  status_.chargeMinutes = bv.minutesToFull;
   if (periodic) {
-    Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}", (int)batteryLevel_,
-                    (int)batteryRaw_, (int)power_, status_.batteryPct, rssi));
+    Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}, volume {}", (int)batteryLevel_,
+                    (int)batteryRaw_, (int)power_, status_.batteryPct, rssi, padVolume_.load()));
     // Stream diagnostics over the last period.
     auto& v = dongle_->video();
     auto& se = dongle_->session();
@@ -561,14 +728,23 @@ void Controller::RefreshPadStatus(bool periodic) {
       if (d) tx += std::format(" {:08x}:{}", k, d);
     }
     lastTxHist_ = hist;
-    Log(std::format("flux : débit {} kbit/s, image max {} o, tranche max {} o", v.bytesSent.exchange(0) * 8 / 5000,
+    uint64_t bytes = v.bytesSent - lastStreamBytes_;
+    lastStreamBytes_ = v.bytesSent;
+    Log(std::format("flux : débit {} kbit/s, image max {} o, tranche max {} o", bytes * 8 / 5000,
                     v.maxFrameBytes.exchange(0), v.maxChunkBytes.exchange(0)));
     Log(std::format("flux : {} envoyées, {} encodées, {} IDR ({} ignorées), {} demandes IDR, encodage max {} µs, "
-                    "audio {} paquets, statuts TX{}",
+                    "envoi max {} µs, audio {} paquets dont {} avec du son (crête {}, horloge PC {:+} ppm), statuts TX{}",
                     now.sent - lastStream_.sent, now.encoded - lastStream_.encoded, now.idrs - lastStream_.idrs,
-                    now.dropped - lastStream_.dropped, now.req - lastStream_.req, v.maxEncodeUs.exchange(0),
-                    now.audio - lastStream_.audio, tx));
+                    now.dropped - lastStream_.dropped, now.req - lastStream_.req, v.maxEncodeUs.exchange(0), v.maxSendUs.exchange(0),
+                    now.audio - lastStream_.audio, se.audioSoundPackets - lastSoundPackets_, se.audioPeak.exchange(0), se.audioClockPpm.load(), tx));
+    lastSoundPackets_ = se.audioSoundPackets;
     lastStream_ = now;
+    Log(std::format("stream: encoder entry QP {}, {} macroblocks refining, {} refined, {} skip frames reused, IDR budget {} B/chunk, {} stream resets, stamp offset {} us",
+                    v.lastQpEntry.load(), v.pendingMbs.load(), v.refinedMbs.load(), v.skipFrames.load(), v.idrChunkBytes.load(),
+                    v.streamResets.load(), v.resetShiftUs.load()));
+    Log(std::format("interface : mode {}, animation {}, {} rendus", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
+                    shell_->renders - lastRenders_));
+    lastRenders_ = shell_->renders;
     auto lat = dongle_->wifi().TakeTxLatency();
     std::string rate;
     int prob = -1;
@@ -585,6 +761,9 @@ void Controller::RefreshPadStatus(bool periodic) {
   ps.batteryPct = status_.batteryPct;
   ps.rssi = rssi;
   ps.charging = status_.charging;
+  ps.batteryFull = status_.batteryFull;
+  ps.batteryMinutes = status_.batteryMinutes;
+  ps.chargeMinutes = status_.chargeMinutes;
   shell_->SetStatus(ps);
   Changed();
 }
@@ -593,9 +772,11 @@ void Controller::OnInput(const drc::InputState& s) {
   // The status bar follows the battery instantly (the console's HOME menu
   // does): any change of level or charger state is pushed right away.
   bool batteryChanged = batteryLevel_.exchange(s.batteryLevel) != s.batteryLevel ||
-                        ((power_.exchange(s.power) ^ s.power) & drc::PWR_CHARGING) != 0;
+                        ((power_.exchange(s.power) ^ s.power) & ~drc::PWR_BUTTON) != 0;
   batteryRaw_ = s.battery;
   if (batteryChanged) Post(kMsgBattery);
+  int vol = s.volume, oldVol = padVolume_.exchange(vol);
+  if (duplicating_ && (oldVol <= kPadVolumeMuted) != (vol <= kPadVolumeMuted)) Post(kMsgVolume);
   uint32_t held = s.buttons;
   constexpr uint32_t kDirs = drc::BTN_UP | drc::BTN_DOWN | drc::BTN_LEFT | drc::BTN_RIGHT;
   bool post = false;
@@ -614,6 +795,24 @@ void Controller::OnInput(const drc::InputState& s) {
       }
       prevHeld_ = held;
     } else {
+      // POWER held: 1 s opens the power menu, 3 s turns the pad off (the
+      // pad also cuts its power by itself after a much longer press).
+      if (s.power & drc::PWR_BUTTON) {
+        ULONGLONG now = GetTickCount64();
+        if (!powerSince_) powerSince_ = now, powerStage_ = 0;
+        if (powerStage_ < 1 && now - powerSince_ >= 1000) {
+          powerStage_ = 1;
+          inEvents_.push_back({kPowerMenuRequest, held, false, 0, 0, false});
+          post = true;
+        }
+        if (powerStage_ < 2 && now - powerSince_ >= 3000) {
+          powerStage_ = 2;
+          inEvents_.push_back({kPowerOffRequest, held, false, 0, 0, false});
+          post = true;
+        }
+      } else {
+        powerSince_ = 0;
+      }
       uint32_t combo = combo_;
       if (!comboLatched_ && combo && (held & combo) == combo) {
         comboLatched_ = true;
@@ -643,22 +842,41 @@ void Controller::OnInput(const drc::InputState& s) {
           repeatAt_ = now + 120;
         }
         prevNav_ = nav;
-        // Touch: on release, keep the last touched position (the report of
-        // a released panel carries no coordinates).
-        bool touchChanged = s.touched != prevTouch_ ||
+        // Touch: the panel reports brief releases when the pressure drops
+        // (one tap gave several touch sounds): a release counts only after
+        // ~75 ms (14 reports) without contact. On release, keep the last
+        // touched position (a released panel carries no coordinates).
+        // A press counts after 3 reports in contact (~15 ms), once the
+        // position has settled.
+        if (s.touched != rawTouchPrev_) {  // diagnostics: raw panel contact edges
+          rawTouchPrev_ = s.touched;
+          Log(std::format("touch raw: {} p={} {:.0f},{:.0f}", s.touched ? "on" : "off", (int)s.touchPressure,
+                          s.touchX * 854, s.touchY * 480));
+        }
+        touchOn_ = s.touched ? touchOn_ + 1 : 0;
+        bool touched = prevTouch_ ? (s.touched || ++touchOff_ < 14) : touchOn_ >= 3;
+        if (s.touched) touchOff_ = 0;
+        bool touchChanged = touched != prevTouch_ ||
                             (s.touched && (std::abs(s.touchX - prevTx_) > 0.006f || std::abs(s.touchY - prevTy_) > 0.01f));
+        // Duplication: Windows drops an injected contact that stops getting
+        // updates, so a held finger is repeated every 50 ms.
+        ULONGLONG nowTouch = GetTickCount64();
+        if (duplicating_ && touched && nowTouch - lastTouchSent_ >= 50) touchChanged = true;
+        if (touchChanged) lastTouchSent_ = nowTouch;
         float tx = s.touched ? s.touchX : prevTx_, ty = s.touched ? s.touchY : prevTy_;
         if ((pressed && !comboLatched_) || touchChanged) {
-          inEvents_.push_back({comboLatched_ ? 0 : pressed, held, s.touched, tx, ty, touchChanged});
+          inEvents_.push_back({comboLatched_ ? 0 : pressed, held, touched, tx, ty, touchChanged});
           post = true;
         }
         if (s.touched) {
           prevTx_ = s.touchX;
           prevTy_ = s.touchY;
         }
+        prevTouch_ = touched;
+      } else {
+        prevTouch_ = s.touched;
       }
-      if (padMode_ == (int)pad::Mode::Controller && vpad_) vpad_->Update(s, comboLatched_ ? combo : 0);
-      prevTouch_ = s.touched;
+      if ((padMode_ == (int)pad::Mode::Controller || duplicating_) && vpad_) vpad_->Update(s, comboLatched_ ? combo : 0);
       prevHeld_ = held;
     }
     if (post && !inPosted_) {
@@ -684,12 +902,107 @@ void Controller::DrainInputEvents() {
       shell_->GoHome();
       continue;
     }
+    if (e.pressed == kPowerMenuRequest) {
+      shell_->ShowPowerMenu();
+      continue;
+    }
+    if (e.pressed == kPowerOffRequest) {
+      DoPowerAction(pad::PowerAction::PadOff);
+      continue;
+    }
     if (e.pressed) shell_->OnButtons(e.pressed, e.held);
-    if (e.touchChanged) shell_->OnTouch(e.touch, e.x, e.y);
+    if (e.touchChanged) {
+      Log(std::format("touch: {} {:.0f},{:.0f}", e.touch ? "down" : "up", e.x * 854, e.y * 480));
+      shell_->OnTouch(e.touch, e.x, e.y);
+    }
   }
 }
 
 // ------------------------------------------------------------------ actions
+
+bool Controller::LastFrame(std::vector<uint8_t>& i420, uint64_t& seq) {
+  std::lock_guard l(frameMutex_);
+  if (frameSeq_ == seq || lastFrame_.empty()) return false;
+  i420 = lastFrame_;
+  seq = frameSeq_;
+  return true;
+}
+
+DiagSnapshot Controller::Diag(bool rate) {
+  DiagSnapshot d;
+  d.tickMs = GetTickCount64();
+  if (!dongle_ || status_.dongle != DongleState::Ready) return d;
+  auto Wide = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+  d.dongleOpen = true;
+  auto& w = dongle_->wifi();
+  d.firmware = Wide(w.firmwareVersion());
+  d.mac = Wide(net::MacStr(w.mac()));
+  d.has5g = w.has5GHz();
+  d.channel = dongle_->ap().settings().channel;
+  d.ssid = Wide(dongle_->ap().settings().ssid);
+  d.usbTx = w.usbTxBytes;
+  d.usbRx = w.usbRxBytes;
+  auto lat = w.TxLatencyTotal();
+  d.txCount = lat.count;
+  d.txSumUs = lat.sumUs;
+  d.txMaxUs = lat.maxUs;
+  d.txNotAcked = lat.notAcked;
+  d.padConnected = status_.pad == PadState::Connected;
+  if (d.padConnected) {
+    d.padMac = status_.padMac;
+    d.rssi = status_.rssi;
+    d.batteryLevel = batteryLevel_;
+    d.batteryRaw = batteryRaw_;
+    d.power = power_;
+    if (rate) {
+      std::string r;
+      if (w.RateInfo(0, &r, &d.rateSuccess)) d.rate = Wide(r);
+    }
+  }
+  auto& v = dongle_->video();
+  auto& se = dongle_->session();
+  d.vSent = v.sent;
+  d.vEncoded = v.encoded;
+  d.vIdrs = v.idrs;
+  d.vIdrsDropped = v.idrsDropped;
+  d.idrRequests = se.idrRequests;
+  d.vBytes = v.bytesSent;
+  d.audioPackets = se.audioPackets;
+  d.lastEncodeUs = v.lastEncodeUs;
+  d.lastFrameBytes = v.lastFrameBytes;
+  d.clockPpm = se.audioClockPpm;
+  return d;
+}
+
+void Controller::DoPowerAction(pad::PowerAction a) {
+  if (a == pad::PowerAction::PadOff) {
+    Log("GamePad : extinction demandée");
+    if (dongle_ && dongle_->session().active()) dongle_->session().PowerOff();
+    return;
+  }
+  static const char* kNames[] = {"", "extinction", "redémarrage", "veille", "veille prolongée"};
+  Log(std::format("PC : {} demandée depuis le GamePad", kNames[(int)a]));
+  // Leave time for the confirmation sound, then act (needs the shutdown privilege).
+  std::thread([a] {
+    Sleep(600);
+    HANDLE tok;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+      TOKEN_PRIVILEGES tp{1};
+      LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid);
+      tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+      AdjustTokenPrivileges(tok, FALSE, &tp, 0, nullptr, nullptr);
+      CloseHandle(tok);
+    }
+    constexpr DWORD kReason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
+    switch (a) {
+      case pad::PowerAction::PcShutdown: InitiateShutdownW(nullptr, nullptr, 0, SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, kReason); break;
+      case pad::PowerAction::PcRestart: InitiateShutdownW(nullptr, nullptr, 0, SHUTDOWN_RESTART, kReason); break;
+      case pad::PowerAction::PcSleep: SetSuspendState(FALSE, FALSE, FALSE); break;
+      case pad::PowerAction::PcHibernate: SetSuspendState(TRUE, FALSE, FALSE); break;
+      default: break;
+    }
+  }).detach();
+}
 
 void Controller::StartPairing() {
   if (!dongle_ || status_.dongle != DongleState::Ready) return;
@@ -816,6 +1129,7 @@ void Controller::PlaySfx(pad::Sfx s) {
     case pad::Sfx::Popup: name = "SE_MEN_APPEAR_WINDOW"; break;
   }
   if (name) player_->Play(name);
+  if (name) Log(std::format("sfx: {}", name));  // diagnostics (touch investigation)
 }
 
 void Controller::SetStatusMsg(const std::wstring& m) {

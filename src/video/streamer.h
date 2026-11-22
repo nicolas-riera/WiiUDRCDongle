@@ -1,8 +1,11 @@
 #pragma once
-// Feeds the GamePad screen: a paced 59.94 Hz thread that encodes the latest
-// pushed frame and sends it through the session. Without a source it shows
-// black. When the picture does not change the last (all-skip) P frame is
-// re-sent as is, so a static screen costs no encoding at all.
+// Feeds the GamePad screen the way the Wii U console does
+// (docs/console-stream.md): a 59.94 Hz thread takes the latest pushed frame at
+// each tick, stamps it with the radio TSF of that tick, sends its video format
+// packet 0.9 ms later, encodes it and has the session send its chunks from
+// 6 ms after the tick, one every 2.78 ms. Without a source it shows black.
+// Once a still picture is fully refined, the cached all-skip frame is sent
+// without encoding.
 #include "drc/session.h"
 #include "video/h264_encoder.h"
 
@@ -31,14 +34,21 @@ class Streamer {
   void RequestIdr() { idr_ = true; }
   // Diagnostics: 0 = normal, 1 = answer every IDR request at once, 2 = IDR only.
   std::atomic<int> idrMode{0};
-  // Timestamp shift vs. send time (µs). libdrc stamps a frame when it starts
-  // encoding it and sends it one tick later, i.e. about one frame in the past.
-  std::atomic<int> tsShiftUs{-16683};
+  // Diagnostics: shift added to the video timestamps (µs). 0 = capture time,
+  // like the console.
+  std::atomic<int> tsShiftUs{0};
+  // Encoder diagnostics: entry QP of the last frame with changes, macroblocks
+  // still being refined, totals of refined macroblocks and reused skip frames.
+  std::atomic<int> lastQpEntry{0}, pendingMbs{0}, idrChunkBytes{0};
+  std::atomic<uint64_t> streamResets{0};
+  std::atomic<int> resetShiftUs{0};  // stamp offset chosen by the last stream reset  // stream restarted because the pad refused every frame
+  std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
   std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};
-  std::atomic<int64_t> lastEncodeUs{0}, maxEncodeUs{0};
-  std::atomic<uint64_t> bytesSent{0}, maxFrameBytes{0}, maxChunkBytes{0};  // diagnostics
+  std::atomic<int64_t> lastEncodeUs{0}, maxEncodeUs{0}, maxSendUs{0};  // diagnostics
+  // Diagnostics. bytesSent is cumulative; the max values are reset by the reader.
+  std::atomic<uint64_t> bytesSent{0}, maxFrameBytes{0}, maxChunkBytes{0}, lastFrameBytes{0};
   std::function<void(int us)> onSlowEncode;  // streamer thread, diagnostics
   // Diagnostics: changing it recreates the encoder (next frame is an IDR).
   void SetTuning(const EncoderTuning& t, bool pir) {

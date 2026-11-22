@@ -1,12 +1,16 @@
 #pragma once
 // App-level glue, living on the UI thread: owns the dongle, the GamePad UI and
 // the settings; follows USB hotplug; turns backend events into UI state.
+#include "app/battery.h"
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"
 #include "ui/assets.h"
 #include "ui/wiisound.h"
+#include "win/audio_loopback.h"
+#include "win/screen_capture.h"
 #include "win/switch_pro.h"
+#include "win/touch_inject.h"
 #include "win/usbip_client.h"
 
 #include <windows.h>
@@ -32,8 +36,11 @@ struct AppStatus {
   std::wstring padMac;
   int rssi = 0;          // dBm, 0 = unknown
   int signalPct = 0;
-  int batteryPct = -1;   // -1 unknown
+  int batteryPct = -1;   // -1 unknown (and while charging)
   bool charging = false;
+  bool batteryFull = false;   // on external power, charge done
+  int batteryMinutes = -1;    // estimated autonomy left, -1 = not learned yet
+  int chargeMinutes = -1;     // estimated time to full, -1 = not learned yet
   std::wstring pairingSymbols;  // while pairing ("♠♥♦♣")
   std::wstring message;         // last error / info
   // Virtual controller (USB/IP)
@@ -41,6 +48,25 @@ struct AppStatus {
   std::wstring usbipVersion;
   bool vpadPlugged = false;
   std::wstring vpadError;
+};
+
+// Raw readings for the diagnostics window (cumulative counters: the window
+// computes rates between two snapshots).
+struct DiagSnapshot {
+  uint64_t tickMs = 0;
+  bool dongleOpen = false;
+  std::wstring firmware, mac, ssid;
+  int channel = 0;
+  bool has5g = false;
+  bool padConnected = false;
+  std::wstring padMac, rate;
+  int rssi = 0, rateSuccess = -1;
+  int batteryLevel = 0, batteryRaw = 0, power = 0;
+  uint64_t vSent = 0, vEncoded = 0, vIdrs = 0, vIdrsDropped = 0, idrRequests = 0, vBytes = 0, audioPackets = 0;
+  uint64_t usbTx = 0, usbRx = 0, txCount = 0, txSumUs = 0, txMaxUs = 0, txNotAcked = 0;
+  int64_t lastEncodeUs = 0;
+  uint64_t lastFrameBytes = 0;
+  int clockPpm = 0;
 };
 
 class Controller {
@@ -87,11 +113,21 @@ class Controller {
   void OnInput(const drc::InputState& s);  // radio RX thread
   void DrainInputEvents();
   void RefreshPadStatus(bool periodic = true);
+  void DoPowerAction(pad::PowerAction a);
+
+ public:
+  // Diagnostics window. `rate` asks the firmware for the radio rate (USB request).
+  DiagSnapshot Diag(bool rate);
+  // Preview window: the last picture sent to the GamePad (I420), if newer than `seq`.
+  bool LastFrame(std::vector<uint8_t>& i420, uint64_t& seq);
+
+ private:
   void SetStatusMsg(const std::wstring& m);
   void Changed();
   void PlaySfx(pad::Sfx s);
   std::filesystem::path FirmwareDir() const;
   void Log(const std::string& s);
+  bool rawTouchPrev_ = false;  // RX thread, diagnostics
 
   HWND hwnd_ = nullptr;
   HCMNOTIFICATION cmNotify_ = nullptr;
@@ -127,6 +163,9 @@ class Controller {
   bool inPosted_ = false;
   uint32_t prevHeld_ = 0;
   bool prevTouch_ = false;
+  int touchOff_ = 0, touchOn_ = 0;
+  ULONGLONG powerSince_ = 0;  // POWER held since (RX thread)
+  int powerStage_ = 0;  // reports without contact since the last touch
   float prevTx_ = 0, prevTy_ = 0;
   std::atomic<uint32_t> combo_{0};
   bool comboLatched_ = false;
@@ -136,9 +175,28 @@ class Controller {
   std::atomic<uint8_t> batteryLevel_{1}, power_{0}, batteryRaw_{0};
   uint32_t prevStick_ = 0, prevNav_ = 0;
   ULONGLONG repeatAt_ = 0;
-  int lastBatteryPct_ = -1;
+  std::unique_ptr<BatteryTracker> battery_;
   struct StreamCounters { uint64_t sent = 0, encoded = 0, idrs = 0, dropped = 0, req = 0, audio = 0; } lastStream_;
   std::map<uint32_t, uint64_t> lastTxHist_;
+  uint64_t lastStreamBytes_ = 0, lastRenders_ = 0, lastSoundPackets_ = 0;
+  // Display clock for the GamePad UI animation (59.94 Hz while wanted).
+  void AnimClock();
+  std::thread animThread_;
+  std::atomic<bool> animShell_{false}, animStop_{false}, animPosted_{false};
+  HANDLE animWake_ = nullptr;
+  // Duplication mode.
+  void StopDuplicate();
+  std::unique_ptr<win::ScreenCapture> screenCap_;
+  std::unique_ptr<win::AudioLoopback> pcAudio_;  // PC sound to the pad
+  std::atomic<int> padVolume_{-1};               // volume slider (raw), RX thread
+  void ApplyPcAudioRoute();
+  std::vector<win::MonitorInfo> monitors_;
+  win::TouchInjector touch_;
+  std::atomic<bool> duplicating_{false};  // RX thread: buttons go to the virtual controller
+  ULONGLONG lastTouchSent_ = 0;
+  std::mutex frameMutex_;
+  std::vector<uint8_t> lastFrame_;
+  uint64_t frameSeq_ = 0;
 
   FILE* log_ = nullptr;
   std::mutex logMutex_;

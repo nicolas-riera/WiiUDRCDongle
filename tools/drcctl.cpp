@@ -14,6 +14,7 @@
 #include "core/dongle.h"
 #include "net/crypto.h"
 #include "net/ieee80211.h"
+#include "net/wps.h"
 #include "usb/devenum.h"
 #include "usb/driver_install.h"
 #include "usb/driver_setup.h"
@@ -26,6 +27,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <condition_variable>
+#include <deque>
+#include <cstddef>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -39,6 +43,42 @@ namespace fs = std::filesystem;
 using usb::DevNode;
 
 static FILE* g_logFile = nullptr;
+// --pcap path: every received frame, whole, as pcap (radiotap: TSF, channel, signal).
+static FILE* g_pcap = nullptr;
+static std::mutex g_pcapMutex;
+static void PcapOpen(const wchar_t* path) {
+  g_pcap = _wfopen(path, L"wb");
+  if (!g_pcap) return;
+  const uint32_t hdr[6] = {0xa1b2c3d4, 0x00040002, 0, 0, 65535, 127 /* LINKTYPE_IEEE802_11_RADIOTAP */};
+  fwrite(hdr, 4, 6, g_pcap);
+}
+static void PcapWrite(const uint8_t* p, size_t n, uint64_t tsf, int8_t rssi, uint16_t freq) {
+  if (!g_pcap) return;
+  #pragma pack(push, 1)
+  struct Rt {
+    uint8_t ver = 0, pad = 0;
+    uint16_t len = sizeof(Rt);
+    uint32_t present = (1u << 0) | (1u << 3) | (1u << 5);  // TSFT, channel, dBm signal
+    uint64_t tsft;
+    uint16_t freq, flags;
+    int8_t signal;
+    uint8_t pad2[3] = {};
+  } rt;
+  #pragma pack(pop)
+  rt.tsft = tsf;
+  rt.freq = freq;
+  rt.flags = freq > 3000 ? 0x0140 : 0x00a0;  // OFDM 5 GHz / CCK 2 GHz
+  rt.signal = rssi;
+  LARGE_INTEGER c, f;
+  QueryPerformanceCounter(&c);
+  QueryPerformanceFrequency(&f);
+  uint64_t us = (uint64_t)(c.QuadPart / f.QuadPart) * 1000000 + (uint64_t)(c.QuadPart % f.QuadPart) * 1000000 / f.QuadPart;
+  uint32_t rec[4] = {(uint32_t)(us / 1000000), (uint32_t)(us % 1000000), (uint32_t)(n + sizeof(rt)), (uint32_t)(n + sizeof(rt))};
+  std::lock_guard l(g_pcapMutex);
+  fwrite(rec, 4, 4, g_pcap);
+  fwrite(&rt, sizeof(rt), 1, g_pcap);
+  fwrite(p, 1, n, g_pcap);
+}
 
 static void Out(const std::string& s0) {
   SYSTEMTIME t;
@@ -403,6 +443,7 @@ static int CmdSniff(int channel, int seconds, bool withAp) {
   wifi.onFrame = [&, prev](const aic::RxFrame& f) {
     if (prev) prev(f);
     if (f.len < 24) return;
+    PcapWrite(f.data, f.len, f.tsf, f.rssi, f.freq);
     const uint8_t* p = f.data;
     uint8_t type = (p[0] >> 2) & 3, sub = p[0] >> 4;
     auto a2 = net::MacAt(p + 10);
@@ -459,6 +500,7 @@ static int CmdSniff(int channel, int seconds, bool withAp) {
     for (int i = 0; i < seconds; ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
   }
   wifi.onFrame = prev;
+  if (g_pcap) fflush(g_pcap);
   {
     std::lock_guard l(m);
     for (auto& [k, v] : counts) Out(std::format("{} : {}", k, v));
@@ -466,6 +508,194 @@ static int CmdSniff(int channel, int seconds, bool withAp) {
   wifi.RemoveInterface(monVif);
   d.Close();
   return 0;
+}
+
+// ---------------------------------------------------------------- wiiu-pair (fake GamePad)
+
+// SM task (station mode), mirrored from the vendor driver (lmac_msg.h), natural alignment.
+namespace sm {
+constexpr uint16_t CONNECT_REQ = 0x1800, CONNECT_CFM = 0x1801, CONNECT_IND = 0x1802, DISCONNECT_REQ = 0x1803,
+                   DISCONNECT_CFM = 0x1804, DISCONNECT_IND = 0x1805;
+constexpr uint32_t CONTROL_PORT_HOST = 1u << 0, CONTROL_PORT_NO_ENC = 1u << 1;
+struct ChanDef {
+  uint16_t freq;
+  uint8_t band, flags;
+  int8_t txPower;
+};
+struct ConnectReq {
+  uint8_t ssidLen;
+  uint8_t ssid[32];
+  aic::lmac::mac_addr bssid;
+  ChanDef chan;
+  uint32_t flags;
+  uint16_t ctrlPortEthertype, ieLen, listenInterval;
+  uint8_t dontWaitBcmc, authType, uapsdQueues, vifIdx;
+  uint32_t ieBuf[64];
+};
+static_assert(sizeof(ConnectReq) == 320 && offsetof(ConnectReq, flags) == 48 && offsetof(ConnectReq, ieBuf) == 64);
+struct DisconnectReq {
+  uint16_t reason;
+  uint8_t vifIdx;
+};
+}  // namespace sm
+
+// Pairs the dongle with a real Wii U as if it were a GamePad, to learn the
+// console's GamePad network credentials (SSID + PSK). On the console, start
+// the GamePad sync, then pass the 4 symbols shown on the TV as digits
+// (spade=0 heart=1 diamond=2 club=3).
+static int CmdWiiuPair(const std::string& symbols, int channel) {
+  if (symbols.size() != 4 || symbols.find_first_not_of("0123") != std::string::npos) {
+    Out("usage: drcctl wiiu-pair <4 digits 0-3> [channel]");
+    return 1;
+  }
+  core::Dongle d([](const std::string& s) { Out(s); });
+  if (!d.Open(ExeDir() / "firmware" / "aic8800d80")) return 1;
+  auto& wifi = d.wifi();
+  const uint16_t freq = (uint16_t)(5000 + 5 * channel);
+
+  // 1. Find the console's pairing AP: SSID "WiiU...._STA1", visible only in sync mode.
+  uint8_t monVif = 0;
+  aic::MacAddr monMac = wifi.mac();
+  monMac[0] |= 0x02;
+  monMac[5] ^= 0x01;
+  if (!wifi.AddInterface(aic::lmac::MM_MONITOR, monMac, &monVif)) return Out("monitor interface failed"), 1;
+#pragma pack(push, 1)
+  struct MonCfg {
+    uint8_t band, type;
+    uint16_t prim20, center1, center2;
+    int8_t txPower;
+    uint8_t flags;
+    uint8_t chanSet, uf, autoReply;
+  } mon{};
+#pragma pack(pop)
+  mon.band = 1;
+  mon.prim20 = mon.center1 = freq;
+  mon.txPower = 20;
+  mon.chanSet = 1;
+  wifi.Request(0x1411, aic::lmac::TASK_ME, &mon, sizeof(mon), 0x1412);
+  uint32_t filter = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << 10) |
+                    (1u << 13) | (1u << 15) | (1u << 17) | (1u << 24) | (1u << 26) | (1u << 28) | (1u << 29);
+  wifi.Request(0x000E, aic::lmac::TASK_MM, &filter, sizeof(filter), 0x000F);
+  std::mutex m;
+  std::condition_variable cv;
+  std::string ssid;
+  aic::MacAddr bssid{};
+  wifi.onFrame = [&](const aic::RxFrame& f) {
+    if (f.len < 38 || f.data[0] != 0x80) return;
+    const uint8_t* p = f.data;
+    if (p[36] != 0 || p[37] < 6 || 38u + p[37] > f.len) return;
+    std::string s((const char*)p + 38, p[37]);
+    if (s.rfind("WiiU", 0) != 0 || s.size() < 5 || s.substr(s.size() - 5) != "_STA1") return;
+    std::lock_guard l(m);
+    if (!ssid.empty()) return;
+    ssid = s;
+    bssid = net::MacAt(p + 16);
+    cv.notify_all();
+  };
+  Out(std::format("waiting for the Wii U pairing AP on channel {} (start the GamePad sync on the console)...", channel));
+  {
+    std::unique_lock l(m);
+    if (!cv.wait_for(l, std::chrono::seconds(120), [&] { return !ssid.empty(); })) {
+      Out("no pairing AP seen");
+      return 1;
+    }
+  }
+  wifi.onFrame = nullptr;
+  wifi.RemoveInterface(monVif);
+  Out(std::format("pairing AP {} \"{}\"", net::MacStr(bssid), ssid));
+
+  // 2. Station interface + association (open; EAPOL handled here).
+  aic::MacAddr me = wifi.mac();
+  me[0] |= 0x02;  // locally administered: not the real GamePad's address
+  uint8_t vif = 0;
+  if (!wifi.AddInterface(aic::lmac::MM_STA, me, &vif)) return Out("station interface failed"), 1;
+  std::atomic<int> apIdx{-1}, assocStatus{-1};
+  std::atomic<bool> disconnected{false};
+  wifi.onIndication = [&](uint16_t id, const uint8_t* prm, size_t len) {
+    if (id == sm::CONNECT_IND && len >= 11) {
+      assocStatus = prm[0] | (prm[1] << 8);
+      apIdx = prm[10];
+      cv.notify_all();
+    } else if (id == sm::DISCONNECT_IND) {
+      disconnected = true;
+      cv.notify_all();
+    }
+  };
+  std::deque<std::vector<uint8_t>> eapolIn;
+  wifi.onFrame = [&](const aic::RxFrame& f) {
+    const uint8_t* p = f.data;
+    if (f.len < 24 + 8 || ((p[0] >> 2) & 3) != 2 || (p[1] & 3) != 2) return;  // data, FromDS
+    if (memcmp(p + 4, me.data(), 6) != 0) return;
+    size_t hdr = 24 + ((p[0] & 0x80) ? 2 : 0);
+    if (f.len < hdr + 8 || p[hdr] != 0xaa || p[hdr + 6] != 0x88 || p[hdr + 7] != 0x8e) return;
+    std::lock_guard l(m);
+    eapolIn.emplace_back(p + hdr + 8, p + f.len);
+    cv.notify_all();
+  };
+  sm::ConnectReq req{};
+  req.ssidLen = (uint8_t)ssid.size();
+  memcpy(req.ssid, ssid.data(), ssid.size());
+  for (int i = 0; i < 3; ++i) req.bssid.array[i] = (uint16_t)(bssid[2 * i] | (bssid[2 * i + 1] << 8));
+  req.chan = {freq, aic::lmac::PHY_BAND_5G, 0, 20};
+  req.flags = sm::CONTROL_PORT_HOST | sm::CONTROL_PORT_NO_ENC;
+  req.ctrlPortEthertype = 0x8e88;  // 0x888E in network order
+  req.listenInterval = 10;
+  req.vifIdx = vif;
+  std::vector<uint8_t> cfm;
+  if (!wifi.Request(sm::CONNECT_REQ, aic::lmac::TASK_SM, &req, sizeof(req), sm::CONNECT_CFM, &cfm) || cfm.empty() ||
+      cfm[0]) {
+    Out(std::format("SM_CONNECT refused (status {})", cfm.empty() ? -1 : (int)cfm[0]));
+    return 1;
+  }
+  {
+    std::unique_lock l(m);
+    cv.wait_for(l, std::chrono::seconds(10), [&] { return assocStatus >= 0 || disconnected; });
+  }
+  if (assocStatus != 0) {
+    Out(std::format("association failed (status {})", assocStatus.load()));
+    return 1;
+  }
+  Out(std::format("associated, AP station index {}", apIdx.load()));
+
+  // 3. WPS enrollee (EAP-WSC, PIN = symbols + "5678").
+  net::wps::EnrolleeConfig ec;
+  ec.mac = me;
+  ec.pin = symbols + "5678";
+  net::wps::Enrollee enr(ec, bssid, [](const std::string& s) { Out("wps: " + s); });
+  auto send = [&](const std::vector<uint8_t>& eapol) {
+    if (!eapol.empty())
+      wifi.SendData(vif, (uint8_t)apIdx.load(), 0, bssid, me, 0x888E, eapol.data(), eapol.size(), true);
+  };
+  send(enr.Start());
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!enr.succeeded() && !enr.failed() && !disconnected && std::chrono::steady_clock::now() < deadline) {
+    std::vector<uint8_t> in;
+    {
+      std::unique_lock l(m);
+      if (!cv.wait_for(l, std::chrono::seconds(1), [&] { return !eapolIn.empty() || disconnected; })) continue;
+      if (eapolIn.empty()) break;
+      in = std::move(eapolIn.front());
+      eapolIn.pop_front();
+    }
+    send(enr.OnEapol(in.data(), in.size()));
+  }
+  if (enr.succeeded()) {
+    const auto& c = enr.credential();
+    Out("=== Wii U GamePad network ===");
+    Out("ssid: " + c.ssid);
+    Out("bssid: " + net::MacStr(bssid));
+    Out("network key (PSK): " + std::string(c.networkKey.begin(), c.networkKey.end()));
+  } else {
+    Out(disconnected ? "disconnected by the console" : "pairing failed or timed out");
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  sm::DisconnectReq dr{3, vif};
+  wifi.Request(sm::DISCONNECT_REQ, aic::lmac::TASK_SM, &dr, sizeof(dr), sm::DISCONNECT_CFM);
+  wifi.onFrame = nullptr;
+  wifi.onIndication = nullptr;
+  wifi.RemoveInterface(vif);
+  d.Close();
+  return enr.succeeded() ? 0 : 1;
 }
 
 static std::string Buttons(uint32_t b) {
@@ -691,6 +921,69 @@ static int CmdEncodeTest(const std::wstring& outPath, const std::string& preset)
   return 0;
 }
 
+// ---------------------------------------------------------------- encode-file
+// Encodes a raw 854x480 I420 file with the GamePad encoder (first frame IDR,
+// then an IDR every `idrEvery` frames if > 0) and prints per-frame sizes and
+// rate-control state, plus a pad-style Annex B stream for ffmpeg.
+static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath, int idrEvery) {
+  FILE* in = _wfopen(inPath.c_str(), L"rb");
+  FILE* out = _wfopen(outPath.c_str(), L"wb");
+  if (!in || !out) return 1;
+  video::H264Encoder enc;
+  const uint8_t start[] = {0, 0, 0, 1};
+  const uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac, 0x2b, 0x40, 0x6c, 0x1e, 0xf3, 0x68};
+  const uint8_t pps[] = {0x68, 0xee, 0x06, 0x0c, 0xe8};
+  std::vector<uint8_t> img(video::kI420Size);
+  uint32_t frameNum = 0;
+  size_t maxFrame = 0, maxChunk = 0, total = 0;
+  int n = 0;
+  int64_t maxUs = 0;
+  while (fread(img.data(), 1, img.size(), in) == img.size()) {
+    bool idr = n == 0 || (idrEvery > 0 && n % idrEvery == 0);
+    video::Chunks c;
+    auto t0 = std::chrono::steady_clock::now();
+    if (!enc.Encode(img.data(), idr, c)) return 2;
+    int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    maxUs = std::max(maxUs, us);
+    size_t bytes = 0, mc = 0;
+    for (auto& ch : c) bytes += ch.size(), mc = std::max(mc, ch.size());
+    maxFrame = std::max(maxFrame, bytes);
+    maxChunk = std::max(maxChunk, mc);
+    total += bytes;
+    const auto& st = enc.stats();
+    printf("%4d %s %6zu B (chunk max %5zu) qpEntry %2d changed %4d refined %4d pending %4d %5lld us\n", n,
+           idr ? "IDR" : "P  ", bytes, mc, st.qpEntry, st.changed, st.refined, st.pending, (long long)us);
+    if (idr) {
+      fwrite(start, 4, 1, out);
+      fwrite(sps, sizeof(sps), 1, out);
+      fwrite(start, 4, 1, out);
+      fwrite(pps, sizeof(pps), 1, out);
+      frameNum = 0;
+    } else {
+      frameNum = (frameNum + 1) & 0xFF;
+    }
+    uint8_t hdr[4] = {0x25, 0xb8, 0x04, 0xff};
+    if (!idr) hdr[0] = 0x21, hdr[1] = (uint8_t)(0xe0 | (frameNum >> 3)), hdr[2] = (uint8_t)(0x03 | (frameNum << 5)), hdr[3] = 0xff;
+    fwrite(start, 4, 1, out);
+    fwrite(hdr, 4, 1, out);
+    std::vector<uint8_t> raw, esc;
+    for (auto& ch : c) raw.insert(raw.end(), ch.begin(), ch.end());
+    int zeros = 0;
+    for (uint8_t b : raw) {
+      if (zeros >= 2 && b <= 3) esc.push_back(3), zeros = 0;
+      esc.push_back(b);
+      zeros = b ? 0 : zeros + 1;
+    }
+    fwrite(esc.data(), esc.size(), 1, out);
+    ++n;
+  }
+  fclose(in);
+  fclose(out);
+  printf("%d frames, max frame %zu B, max chunk %zu B, %.2f Mbit/s at 59.94 fps, max encode %lld us\n", n, maxFrame,
+         maxChunk, n ? total * 8.0 * 59.94 / n / 1e6 : 0.0, (long long)maxUs);
+  return 0;
+}
+
 // ---------------------------------------------------------------- main
 
 int wmain(int argc, wchar_t** argv) {
@@ -698,6 +991,7 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring cmd = argc > 1 ? argv[1] : L"status";
   for (int i = 2; i + 1 < argc; ++i)
     if (std::wstring(argv[i]) == L"--log") g_logFile = _wfopen(argv[i + 1], L"wb");
+    else if (std::wstring(argv[i]) == L"--pcap") PcapOpen(argv[i + 1]);
 
   int rc;
   if (cmd == L"status") rc = CmdStatus();
@@ -709,6 +1003,8 @@ int wmain(int argc, wchar_t** argv) {
   else if (cmd == L"pair") rc = CmdPair(argc > 2 ? usb::Narrow(argv[2]) : "");
   else if (cmd == L"sniff")
     rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
+  else if (cmd == L"wiiu-pair") rc = CmdWiiuPair(argc > 2 ? usb::Narrow(argv[2]) : "", argc > 3 ? _wtoi(argv[3]) : 44);
+  else if (cmd == L"encode-file" && argc > 3) rc = CmdEncodeFile(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 0);
   else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264", argc > 3 ? usb::Narrow(argv[3]) : "slow");
   else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120, argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -16683,
                  argc > 5 ? _wtoi(argv[5]) : 0, argc > 6 ? argv[6] : L"");

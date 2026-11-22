@@ -105,8 +105,9 @@ void Tray::Update(const AppStatus& s, bool enabled) {
     tip = L"Wii U GamePad — connecté";
     if (s.rssi) tip += std::format(L"\nSignal : {} % ({} dBm)", s.signalPct, s.rssi);
     tip += L"\nMAC : " + s.padMac;
-    if (s.batteryPct >= 0) tip += std::format(L"\nBatterie : {} %{}", s.batteryPct, s.charging ? L" (en charge)" : L"");
-    else if (s.charging) tip += L"\nBatterie : en charge";
+    if (s.charging) tip += L"\nBatterie : en charge";
+    else if (s.batteryFull) tip += L"\nBatterie : chargée";
+    else if (s.batteryPct >= 0) tip += std::format(L"\nBatterie : {} %", s.batteryPct);
   } else if (s.dongle != DongleState::Ready) {
     tip = L"Wii U GamePad — pas connecté\nClé : " + DongleText(s.dongle);
   } else {

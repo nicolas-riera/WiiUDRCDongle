@@ -66,47 +66,72 @@ void Streamer::PushFrame(std::vector<uint8_t> i420) {
 void Streamer::ShowBlack() { PushFrame(BlackFrame()); }
 
 void Streamer::Run() {
-  // A faithful port of libdrc's VideoStreamer::InitEventsAndRun (the one
-  // pc2drc streams with on real hardware): every 59.94 Hz tick first sends
-  // the frame encoded during the previous tick (astrm video format packet,
-  // then vstrm), then reads the TSF, encodes the latest picture stamped with
-  // that TSF and keeps it for the next tick. An IDR is sent on the first
-  // frame and whenever the GamePad asks for one; nothing else.
+  // At each 59.94 Hz tick T, as the console does (docs/console-stream.md):
+  // - the latest picture is taken and stamped with the radio TSF at T (its
+  //   capture time; the stamps advance by exactly 16683.33 us and are slewed
+  //   slowly toward the TSF estimate, whose offset jumps);
+  // - its video format packet is queued for T + 0.9 ms;
+  // - it is encoded, and its chunks are queued from T + 6 ms (the session's
+  //   pacer sends chunk i at +2.78 ms * i, packets spread over the slot).
+  // IDR frames: the first one, then one per request of the pad (it repeats
+  // its request until an IDR is decoded, so requests within idrGap frames of
+  // the last IDR are already answered).
   SetThreadDescription(GetCurrentThread(), L"video-streamer");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-  H264Encoder enc;
-  if (!enc.ok()) return;
+  auto encp = std::make_unique<H264Encoder>();
+  if (!encp->ok()) return;
 
   std::vector<uint8_t> current;
-  std::array<std::vector<uint8_t>, 5> pendingBufs;
-  bool havePending = false, pendingIdr = false, inited = false;
-  uint32_t pendingTs = 0;
-
-  // Diagnostics: DRC_SEND_NOW=1 sends each frame right after encoding. The
-  // pad rejects every frame that way (tested): it wants libdrc's pacing.
-  static const bool sendNow = [] {
-    char v[8] = {};
-    return GetEnvironmentVariableA("DRC_SEND_NOW", v, sizeof(v)) && v[0] == '1';
-  }();
-  int sinceIdr = 1 << 20;
+  bool inited = false;
+  int sinceIdr = 1 << 20, idrFails = 0, frameNo = 0, lastReset = -1000, pauseTicks = 0;
+  int shiftIdx = 5, resetShift = 0;
+  bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
+  constexpr int kIdrBytes0 = 5000;
   static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
     char v[8] = {};
     return GetEnvironmentVariableA("DRC_IDR_GAP", v, sizeof(v)) ? atoi(v) : 15;
   }();
   const int64_t freq = QpcFreq();
   const int64_t period = freq * 1001 / 60000;  // 59.94 Hz
+  const int64_t vfmtDelay = freq * 900 / 1000000, chunk0Delay = freq * 6000 / 1000000;
+  constexpr uint64_t kPeriod3 = 50050;  // 16683.33 us in thirds of us
+  uint64_t ts3 = 0;
+  bool anchored = false;
   int64_t next = QpcNow();
 
+  int pollTicks = 0;
   while (!stop_) {
-    if (havePending) {
-      Chunks c;
-      for (int i = 0; i < 5; ++i) c[i] = {pendingBufs[i].data(), pendingBufs[i].size()};
-      session_.SendVideoFrame(c, pendingIdr, pendingTs);
-      ++sent;
-      havePending = false;
+    // Diagnostics: %APPDATA%/WiiUDRCDongle/diag-replay.txt holding a replay
+    // file path starts a console stream replay (deleted once read).
+    if (++pollTicks >= 60) {
+      pollTicks = 0;
+      char p[MAX_PATH] = {};
+      if (GetEnvironmentVariableA("APPDATA", p, sizeof(p))) {
+        std::string trig = std::string(p) + "/WiiUDRCDongle/diag-replay.txt";
+        if (FILE* f = fopen(trig.c_str(), "rb")) {
+          char path[MAX_PATH] = {};
+          size_t n = fread(path, 1, sizeof(path) - 1, f);
+          fclose(f);
+          DeleteFileA(trig.c_str());
+          while (n && (unsigned char)path[n - 1] <= 32) path[--n] = 0;
+          // "path|leadUs": stamps shifted from our TSF at the first packet.
+          int lead = -6000;
+          if (char* bar = strchr(path, '|')) *bar = 0, lead = atoi(bar + 1);
+          session_.StartReplay(path, lead);
+        }
+      }
     }
-
-    uint32_t ts = (uint32_t)session_.TsfAtQpc(QpcNow()) + (uint32_t)(tsShiftUs.load() + 16683);
+    const int64_t tick = QpcNow();
+    uint32_t target = (uint32_t)session_.TsfAtQpc(tick) + (uint32_t)(tsShiftUs.load() + resetShift);
+    int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
+    if (!anchored || err > 5000 || err < -5000) {
+      anchored = true;
+      ts3 = (uint64_t)target * 3;
+    } else if (err > 200 || err < -200) {
+      ts3 += err > 0 ? 60 : (uint64_t)-60;  // 20 us
+    }
+    const uint32_t ts = (uint32_t)(ts3 / 3);
+    ts3 += kPeriod3;
     {
       std::lock_guard l(frameMutex_);
       if (!pending_.empty()) {
@@ -115,37 +140,96 @@ void Streamer::Run() {
       }
     }
     if (!current.empty()) {
-      // Answer IDR requests at most every kIdrGap frames: the pad asks on
-      // every frame until one is decoded, and an IDR on every frame (20 KB
-      // each) clogs the radio so each one arrives late and is rejected too.
       bool idr = !inited;
       if (idr_ && sinceIdr >= idrGap) idr = true;
       if (idr) idr_ = false;
-      else if (idr_ && sinceIdr < idrGap) ++idrsDropped;
-      ++sinceIdr;
-      Chunks c;
-      int64_t t0 = QpcNow();
-      if (enc.Encode(current.data(), idr, c)) {
-        lastEncodeUs = (QpcNow() - t0) * 1000000 / freq;
-        if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
-        uint64_t fb = 0;
-        for (int i = 0; i < 5; ++i) {
-          pendingBufs[i].assign(c[i].begin(), c[i].end());
-          fb += c[i].size();
-          if (c[i].size() > maxChunkBytes) maxChunkBytes = c[i].size();
+      else if (idr_) ++idrsDropped;
+      if (idr) {
+        // The pad repeats its request until it decodes an IDR: a request
+        // within 2 s of our last IDR means that one was not taken (too big
+        // for it, or lost). Each such failure makes the next IDR smaller;
+        // refinement restores the picture quality right after.
+        // The P frame budgets shrink too while this lasts (a P frame the
+        // pad could not take is what made it ask in the first place).
+        static constexpr int kIdrBytes[] = {5000, 3000, 1800, 1100};
+        static constexpr double kScale[] = {1.0, 0.6, 0.4, 0.3};
+        if (inited && sinceIdr < 120) idrFails = std::min(idrFails + 1, 3);
+        else idrFails = 0;
+        // Still refused after two IDRs: the pad is stuck (seen after a 30 ms
+        // radio stall: it then refused every frame, even small IDRs, for
+        // minutes, while IDRs right after connecting are taken). Start the
+        // stream over as at connection: new encoder, video sequence numbers
+        // from 0, first-frame flags, and a short pause before the IDR.
+        if (idrFails >= 2 && frameNo - lastReset > 90) {
+          lastReset = frameNo;
+          // Hypothesis under test: after a late frame the pad moves the window
+          // of stamps it accepts. Each reset tries the next offset of our video
+          // stamps (us, added to the base stamps); the one that works stays.
+          static constexpr int kShifts[] = {-16683, -33367, 8000, -8000, -50050, 0};
+          shiftIdx = (shiftIdx + 1) % 6;
+          resetShift = kShifts[shiftIdx];
+          resetShiftUs = resetShift;
+          encp = std::make_unique<H264Encoder>();
+          session_.ResetVideoStream();
+          ++streamResets;
+          pauseTicks = 6;
         }
+        encp->SetIdrChunkBytes(kIdrBytes[idrFails]);
+        encp->SetBudgetScale(kScale[idrFails]);
+        idrChunkBytes = kIdrBytes[idrFails];
+      } else if (idrFails && sinceIdr == 600) {
+        // 10 s without a request: full budgets again.
+        idrFails = 0;
+        encp->SetIdrChunkBytes(kIdrBytes0);
+        encp->SetBudgetScale(1.0);
+        idrChunkBytes = kIdrBytes0;
+      }
+      ++sinceIdr;
+      if (pauseTicks > 0) {
+        --pauseTicks;
+        if (idr) idr_ = true;  // send it after the pause
+        ++frameNo;
+        goto wait;
+      }
+      // Like the console: the video format packet 0.9 ms after the capture
+      // time, then chunk i from 6 ms + 2.78 ms * i, each sent as soon as the
+      // encoder has it (DRC_OLD bit 8: libdrc timing, the whole frame one tick
+      // later).
+      const bool oldTiming = drc::Session::OldMask() & 8;
+      const bool burst = drc::Session::OldMask() & 4;
+      const int64_t slot = period / 6;
+      // Low latency (default): the chunks go out as the encoder finishes
+      // them, from tick + 6 ms like the console, but stamped 10.7 ms earlier,
+      // so that each one reaches the pad as long after its stamp as with the
+      // libdrc timing the pad accepts: 10.7 ms less latency.
+      const bool early = oldTiming && lowLatency;
+      const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
+      const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
+      ++frameNo;
+      session_.SendVideoFormat(vts, oldTiming ? chunk0 : tick + vfmtDelay);
+      uint64_t fb = 0;
+      auto sink = [&](int k, std::span<const uint8_t> data) {
+        session_.SendVideoChunk(k, data, idr, vts, chunk0 + (burst ? 0 : k * slot));
+        fb += data.size();
+        if (data.size() > maxChunkBytes) maxChunkBytes = data.size();
+      };
+      int64_t t0 = QpcNow();
+      if (encp->Encode(current.data(), idr, sink)) {
+        int64_t done = QpcNow();
+        lastEncodeUs = (done - t0) * 1000000 / freq;
+        if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
+        // How late the last chunk was handed over vs. its slot (diagnostics).
+        int64_t lateUs = (done - (chunk0 + 4 * slot)) * 1000000 / freq;
+        if (lateUs > maxSendUs) maxSendUs = lateUs;
         bytesSent += fb;
         if (fb > maxFrameBytes) maxFrameBytes = fb;
-        pendingIdr = idr;
-        pendingTs = ts;
-        havePending = true;
-        if (sendNow) {
-          Chunks out;
-          for (int i = 0; i < 5; ++i) out[i] = {pendingBufs[i].data(), pendingBufs[i].size()};
-          session_.SendVideoFrame(out, pendingIdr, pendingTs);
-          ++sent;
-          havePending = false;
-        }
+        lastFrameBytes = fb;
+        const EncodeStats& es = encp->stats();
+        if (es.changed && !idr) lastQpEntry = es.qpEntry;
+        pendingMbs = es.pending;
+        refinedMbs += es.refined;
+        if (es.reused) ++skipFrames;
+        ++sent;
         inited = true;
         ++encoded;
         if (idr) ++idrs, sinceIdr = 0;
@@ -154,9 +238,10 @@ void Streamer::Run() {
       }
     }
 
+  wait:
     next += period;
     int64_t now = QpcNow();
-    if (next - now < freq / 1000) next = now + freq / 1000;  // libdrc: at least 1 ms
+    if (next - now < freq / 1000) next = now + freq / 1000;  // late: at least 1 ms
     LARGE_INTEGER due;
     due.QuadPart = -(LONGLONG)((next - now) * 10000000 / freq);
     if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer_, INFINITE);

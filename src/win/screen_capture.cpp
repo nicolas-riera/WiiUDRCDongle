@@ -1,0 +1,368 @@
+#include "win/screen_capture.h"
+
+#include <d2d1.h>
+#include <d3d11_1.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <format>
+#include <map>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d2d1.lib")
+
+namespace win {
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+constexpr int kW = 854, kH = 480;
+
+// GDI device name ("\\.\DISPLAY1") -> monitor friendly name ("DELL U2720Q").
+std::map<std::wstring, std::wstring> FriendlyNames() {
+  std::map<std::wstring, std::wstring> r;
+  UINT32 np = 0, nm = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return r;
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return r;
+  for (UINT32 i = 0; i < np; ++i) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+    src.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(src), paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id};
+    DISPLAYCONFIG_TARGET_DEVICE_NAME tgt{};
+    tgt.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(tgt), paths[i].targetInfo.adapterId, paths[i].targetInfo.id};
+    if (DisplayConfigGetDeviceInfo(&src.header) == ERROR_SUCCESS && DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS)
+      r[src.viewGdiDeviceName] = tgt.monitorFriendlyDeviceName;
+  }
+  return r;
+}
+}  // namespace
+
+std::vector<MonitorInfo> ListMonitors() {
+  std::vector<MonitorInfo> v;
+  auto names = FriendlyNames();
+  struct Ctx {
+    std::vector<MonitorInfo>* v;
+    std::map<std::wstring, std::wstring>* names;
+  } ctx{&v, &names};
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR h, HDC, LPRECT, LPARAM p) -> BOOL {
+        auto& c = *(Ctx*)p;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(h, &mi)) return TRUE;
+        MonitorInfo m;
+        m.handle = h;
+        m.rect = mi.rcMonitor;
+        m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        auto it = c.names->find(mi.szDevice);
+        m.name = it != c.names->end() && !it->second.empty() ? it->second : std::wstring(L"Écran");
+        c.v->push_back(m);
+        return TRUE;
+      },
+      (LPARAM)&ctx);
+  // Primary first, then left to right.
+  std::stable_sort(v.begin(), v.end(), [](const MonitorInfo& a, const MonitorInfo& b) {
+    if (a.primary != b.primary) return a.primary;
+    return a.rect.left < b.rect.left;
+  });
+  return v;
+}
+
+bool MonitorThumbnail(const MonitorInfo& m, int w, int h, std::vector<uint8_t>& bgra) {
+  HDC screen = GetDC(nullptr);
+  HDC mem = CreateCompatibleDC(screen);
+  BITMAPINFO bi{};
+  bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+  void* bits = nullptr;
+  HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  bool ok = false;
+  if (dib && bits) {
+    HGDIOBJ old = SelectObject(mem, dib);
+    int rw = m.rect.right - m.rect.left, rh = m.rect.bottom - m.rect.top;
+    float s = std::min((float)w / rw, (float)h / rh);
+    int dw = (int)(rw * s), dh = (int)(rh * s);
+    PatBlt(mem, 0, 0, w, h, BLACKNESS);
+    SetStretchBltMode(mem, HALFTONE);
+    SetBrushOrgEx(mem, 0, 0, nullptr);
+    ok = StretchBlt(mem, (w - dw) / 2, (h - dh) / 2, dw, dh, screen, m.rect.left, m.rect.top, rw, rh, SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+    bgra.assign((uint8_t*)bits, (uint8_t*)bits + (size_t)w * h * 4);
+    for (size_t i = 3; i < bgra.size(); i += 4) bgra[i] = 255;
+    SelectObject(mem, old);
+    DeleteObject(dib);
+  }
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  return ok;
+}
+
+bool ScreenCapture::Start(const MonitorInfo& m, OnFrame onFrame) {
+  Stop();
+  mon_ = m;
+  onFrame_ = std::move(onFrame);
+  stop_ = false;
+  thread_ = std::thread(&ScreenCapture::Run, this);
+  return true;
+}
+
+void ScreenCapture::Stop() {
+  stop_ = true;
+  if (thread_.joinable()) thread_.join();
+}
+
+void ScreenCapture::Repeat() { repeat_ = true; }
+
+bool ScreenCapture::MapToScreen(float x, float y, POINT* pt) const {
+  float px = x * kW - dstX_, py = y * kH - dstY_;
+  if (px < 0 || py < 0 || px >= dstW_ || py >= dstH_) return false;
+  int rw = mon_.rect.right - mon_.rect.left, rh = mon_.rect.bottom - mon_.rect.top;
+  pt->x = mon_.rect.left + (LONG)(px / dstW_ * rw);
+  pt->y = mon_.rect.top + (LONG)(py / dstH_ * rh);
+  return true;
+}
+
+void ScreenCapture::Run() {
+  SetThreadDescription(GetCurrentThread(), L"screen-capture");
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  while (!stop_) {
+    // ---- setup (again after a mode change, a lost duplication, ...)
+    ComPtr<IDXGIFactory1> factory;
+    CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    ComPtr<IDXGIAdapter1> adapter;
+    ComPtr<IDXGIOutput1> output;
+    DXGI_OUTPUT_DESC outDesc{};
+    for (UINT a = 0; factory && !output && factory->EnumAdapters1(a, adapter.ReleaseAndGetAddressOf()) == S_OK; ++a) {
+      ComPtr<IDXGIOutput> o;
+      for (UINT i = 0; adapter->EnumOutputs(i, o.ReleaseAndGetAddressOf()) == S_OK; ++i) {
+        DXGI_OUTPUT_DESC d;
+        if (SUCCEEDED(o->GetDesc(&d)) && d.Monitor == mon_.handle) {
+          o.As(&output);
+          outDesc = d;
+          break;
+        }
+      }
+    }
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGIOutputDuplication> dup;
+    if (output)
+      D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+                        D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    HRESULT hr = dev ? output->DuplicateOutput(dev.Get(), &dup) : E_FAIL;
+    if (FAILED(hr)) {
+      Log(std::format("capture d'écran : impossible de dupliquer l'écran (0x{:08x}), nouvel essai", (uint32_t)hr));
+      for (int i = 0; i < 10 && !stop_; ++i) Sleep(100);
+      continue;
+    }
+    DXGI_OUTDUPL_DESC dd;
+    dup->GetDesc(&dd);
+    UINT W = dd.ModeDesc.Width, H = dd.ModeDesc.Height;
+
+    // Clean copy of the desktop, and the same with the pointer drawn in.
+    D3D11_TEXTURE2D_DESC td{W, H, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ComPtr<ID3D11Texture2D> clean, composed;
+    dev->CreateTexture2D(&td, nullptr, &clean);
+    dev->CreateTexture2D(&td, nullptr, &composed);
+    ComPtr<ID2D1Factory> d2f;
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2f.GetAddressOf());
+    ComPtr<IDXGISurface> surf;
+    composed.As(&surf);
+    ComPtr<ID2D1RenderTarget> d2;
+    if (d2f && surf)
+      d2f->CreateDxgiSurfaceRenderTarget(
+          surf.Get(),
+          D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                                       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
+          &d2);
+
+    // GPU scaling + BGRA -> NV12 (BT.601, 16-235).
+    ComPtr<ID3D11VideoDevice> vdev;
+    ComPtr<ID3D11VideoContext> vctx;
+    dev.As(&vdev);
+    ctx.As(&vctx);
+    ComPtr<ID3D11VideoProcessorEnumerator> ven;
+    ComPtr<ID3D11VideoProcessor> vp;
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, {60, 1}, W, H, {60, 1}, kW, kH,
+                                          D3D11_VIDEO_USAGE_PLAYBACK_NORMAL};
+    if (vdev) vdev->CreateVideoProcessorEnumerator(&cd, &ven);
+    if (ven) vdev->CreateVideoProcessor(ven.Get(), 0, &vp);
+    D3D11_TEXTURE2D_DESC od{kW, kH, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    ComPtr<ID3D11Texture2D> nv12, staging;
+    dev->CreateTexture2D(&od, nullptr, &nv12);
+    od.Usage = D3D11_USAGE_STAGING;
+    od.BindFlags = 0;
+    od.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateTexture2D(&od, nullptr, &staging);
+    ComPtr<ID3D11VideoProcessorOutputView> ov;
+    ComPtr<ID3D11VideoProcessorInputView> iv;
+    if (vp && nv12) {
+      D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{D3D11_VPOV_DIMENSION_TEXTURE2D};
+      vdev->CreateVideoProcessorOutputView(nv12.Get(), ven.Get(), &ovd, &ov);
+      D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{0, D3D11_VPIV_DIMENSION_TEXTURE2D, {0, 0}};
+      vdev->CreateVideoProcessorInputView(composed.Get(), ven.Get(), &ivd, &iv);
+    }
+    if (!vp || !ov || !iv || !staging || !d2) {
+      Log("capture d'écran : processeur vidéo indisponible");
+      for (int i = 0; i < 20 && !stop_; ++i) Sleep(100);
+      continue;
+    }
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE in{}, out{};
+    in.RGB_Range = 0;  // full
+    out.YCbCr_Matrix = 0;  // BT.601
+    out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    vctx->VideoProcessorSetStreamColorSpace(vp.Get(), 0, &in);
+    vctx->VideoProcessorSetOutputColorSpace(vp.Get(), &out);
+    // A rotated (portrait) screen is duplicated in the panel's own orientation:
+    // turn it back upright.
+    bool sideways = dd.Rotation == DXGI_MODE_ROTATION_ROTATE90 || dd.Rotation == DXGI_MODE_ROTATION_ROTATE270;
+    if (dd.Rotation == DXGI_MODE_ROTATION_ROTATE90)
+      vctx->VideoProcessorSetStreamRotation(vp.Get(), 0, TRUE, D3D11_VIDEO_PROCESSOR_ROTATION_90);
+    else if (dd.Rotation == DXGI_MODE_ROTATION_ROTATE180)
+      vctx->VideoProcessorSetStreamRotation(vp.Get(), 0, TRUE, D3D11_VIDEO_PROCESSOR_ROTATION_180);
+    else if (dd.Rotation == DXGI_MODE_ROTATION_ROTATE270)
+      vctx->VideoProcessorSetStreamRotation(vp.Get(), 0, TRUE, D3D11_VIDEO_PROCESSOR_ROTATION_270);
+    UINT VW = sideways ? H : W, VH = sideways ? W : H;  // upright size
+    // Touch maps to the output's real desktop rectangle.
+    if (outDesc.DesktopCoordinates.right > outDesc.DesktopCoordinates.left) mon_.rect = outDesc.DesktopCoordinates;
+    float s = std::min((float)kW / VW, (float)kH / VH);
+    int dw = std::min(kW, (int)(VW * s + 0.5f)) & ~1, dh = std::min(kH, (int)(VH * s + 0.5f)) & ~1;
+    RECT dst{((kW - dw) / 2) & ~1, ((kH - dh) / 2) & ~1, 0, 0};
+    dst.right = dst.left + dw;
+    dst.bottom = dst.top + dh;
+    dstX_ = (float)dst.left;
+    dstY_ = (float)dst.top;
+    dstW_ = (float)dw;
+    dstH_ = (float)dh;
+    RECT all{0, 0, kW, kH};
+    vctx->VideoProcessorSetOutputTargetRect(vp.Get(), TRUE, &all);
+    vctx->VideoProcessorSetStreamDestRect(vp.Get(), 0, TRUE, &dst);
+    D3D11_VIDEO_COLOR black{};
+    black.YCbCr = {16 / 255.f, 0.5f, 0.5f, 1.f};
+    vctx->VideoProcessorSetOutputBackgroundColor(vp.Get(), TRUE, &black);
+    vctx->VideoProcessorSetStreamFrameFormat(vp.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    vctx->VideoProcessorSetStreamAutoProcessingMode(vp.Get(), 0, FALSE);
+    Log(std::format("screen capture: {}x{} rotation {}, desktop ({},{})-({},{}), picture {}x{} at ({},{})", W, H,
+                    (int)dd.Rotation, mon_.rect.left, mon_.rect.top, mon_.rect.right, mon_.rect.bottom, dw, dh,
+                    dst.left, dst.top));
+
+    // Pointer.
+    bool ptrVisible = false;
+    POINT ptrPos{};
+    std::vector<uint8_t> shapeBuf;
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO shape{};
+    ComPtr<ID2D1Bitmap> ptrBmp;
+    POINT hot{};
+
+    bool have = false;
+    while (!stop_) {
+      DXGI_OUTDUPL_FRAME_INFO fi;
+      ComPtr<IDXGIResource> res;
+      hr = dup->AcquireNextFrame(50, &fi, &res);
+      if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+        if (repeat_.exchange(false) && have) {
+          std::vector<uint8_t> f;
+          {
+            std::lock_guard l(lastMutex_);
+            f = last_;
+          }
+          onFrame_(std::move(f));
+        }
+        continue;
+      }
+      if (FAILED(hr)) break;  // access lost (mode change, secure desktop...): set up again
+      bool newImage = fi.AccumulatedFrames > 0 || fi.LastPresentTime.QuadPart != 0;
+      bool ptrChanged = fi.LastMouseUpdateTime.QuadPart != 0;
+      if (ptrChanged) {
+        ptrVisible = fi.PointerPosition.Visible != 0;
+        ptrPos = fi.PointerPosition.Position;
+      }
+      if (fi.PointerShapeBufferSize) {
+        shapeBuf.resize(fi.PointerShapeBufferSize);
+        UINT got = 0;
+        if (SUCCEEDED(dup->GetFramePointerShape((UINT)shapeBuf.size(), shapeBuf.data(), &got, &shape))) {
+          // To premultiplied BGRA.
+          bool mono = shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
+          UINT w = shape.Width, h = mono ? shape.Height / 2 : shape.Height;
+          std::vector<uint32_t> px(w * h);
+          for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x) {
+              uint32_t c = 0;
+              if (mono) {
+                int andBit = (shapeBuf[y * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
+                int xorBit = (shapeBuf[(y + h) * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
+                if (!andBit) c = xorBit ? 0xFFFFFFFF : 0xFF000000;
+                else if (xorBit) c = 0xFF000000;  // "invert": drawn black
+              } else {
+                uint32_t v = *(uint32_t*)&shapeBuf[y * shape.Pitch + x * 4];
+                uint32_t a = v >> 24;
+                if (shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
+                  c = a == 0 ? (v | 0xFF000000) : ((v & 0xFFFFFF) ? 0xFF000000 : 0);
+                } else {
+                  uint32_t r = ((v >> 16) & 0xff) * a / 255, g = ((v >> 8) & 0xff) * a / 255, b = (v & 0xff) * a / 255;
+                  c = a << 24 | r << 16 | g << 8 | b;
+                }
+              }
+              px[y * w + x] = c;
+            }
+          ptrBmp.Reset();
+          d2->CreateBitmap({w, h}, px.data(), w * 4,
+                           D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                           &ptrBmp);
+          hot = {(LONG)shape.HotSpot.x, (LONG)shape.HotSpot.y};
+          ptrChanged = true;
+        }
+      }
+      if (newImage && res) {
+        ComPtr<ID3D11Texture2D> desk;
+        res.As(&desk);
+        if (desk) ctx->CopyResource(clean.Get(), desk.Get());
+        have = true;
+      }
+      dup->ReleaseFrame();
+      if (!have || (!newImage && !ptrChanged)) continue;
+
+      ctx->CopyResource(composed.Get(), clean.Get());
+      if (ptrVisible && ptrBmp) {
+        auto sz = ptrBmp->GetSize();
+        d2->BeginDraw();
+        float x = (float)(ptrPos.x), y = (float)(ptrPos.y);
+        d2->DrawBitmap(ptrBmp.Get(), {x, y, x + sz.width, y + sz.height});
+        (void)hot;  // the position reported is already the shape's top-left
+        d2->EndDraw();
+      }
+      D3D11_VIDEO_PROCESSOR_STREAM st{TRUE};
+      st.pInputSurface = iv.Get();
+      if (FAILED(vctx->VideoProcessorBlt(vp.Get(), ov.Get(), 0, 1, &st))) continue;
+      ctx->CopyResource(staging.Get(), nv12.Get());
+      D3D11_MAPPED_SUBRESOURCE m;
+      if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) continue;
+      std::vector<uint8_t> i420((size_t)kW * kH * 3 / 2);
+      const uint8_t* src = (const uint8_t*)m.pData;
+      for (int y = 0; y < kH; ++y) memcpy(&i420[(size_t)y * kW], src + (size_t)y * m.RowPitch, kW);
+      const uint8_t* uv = src + (size_t)m.RowPitch * kH;
+      uint8_t* U = i420.data() + kW * kH;
+      uint8_t* V = U + (kW / 2) * (kH / 2);
+      for (int y = 0; y < kH / 2; ++y) {
+        const uint8_t* row = uv + (size_t)y * m.RowPitch;
+        for (int x = 0; x < kW / 2; ++x) {
+          U[y * (kW / 2) + x] = row[2 * x];
+          V[y * (kW / 2) + x] = row[2 * x + 1];
+        }
+      }
+      ctx->Unmap(staging.Get(), 0);
+      {
+        std::lock_guard l(lastMutex_);
+        last_ = i420;
+      }
+      onFrame_(std::move(i420));
+    }
+  }
+}
+
+}  // namespace win

@@ -60,17 +60,28 @@ UsbIpServer::~UsbIpServer() {
 
 bool UsbIpServer::Start() {
   if (thread_.joinable()) return true;
-  listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (listen_ == INVALID_SOCKET) return false;
-  BOOL excl = TRUE;
-  setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&excl, sizeof(excl));
-  sockaddr_in a{};
-  a.sin_family = AF_INET;
-  a.sin_port = htons(port_);
-  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (bind(listen_, (sockaddr*)&a, sizeof(a)) || listen(listen_, 2)) {
+  // The port of a previous instance can stay taken (usbip-win2 keeps its
+  // connection to it): the next free one is used, see port().
+  const uint16_t first = port_;
+  for (uint16_t p = first; p < first + 10; ++p) {
+    // Not inherited by the usbip.exe child processes.
+    listen_ = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (listen_ == INVALID_SOCKET) return false;
+    BOOL excl = TRUE;
+    setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&excl, sizeof(excl));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(p);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (!bind(listen_, (sockaddr*)&a, sizeof(a)) && !listen(listen_, 2)) {
+      port_ = p;
+      break;
+    }
     closesocket(listen_);
     listen_ = INVALID_SOCKET;
+  }
+  if (listen_ == INVALID_SOCKET) {
+    port_ = first;
     return false;
   }
   stop_ = false;

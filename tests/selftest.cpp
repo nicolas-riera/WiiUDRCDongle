@@ -1,5 +1,6 @@
 // Known-answer tests for the crypto primitives used by WPA2 / WPS.
 #include "net/crypto.h"
+#include "net/wps.h"
 
 #include <cstdio>
 #include <cstring>
@@ -25,6 +26,44 @@ static void Expect(const char* name, Span got, const char* hex) {
   bool ok = got.size() == want.size() && memcmp(got.data(), want.data(), want.size()) == 0;
   printf("%-28s %s\n", name, ok ? "OK" : "ÉCHEC");
   if (!ok) ++g_fail;
+}
+
+// Runs our Enrollee against our Registrar in memory, EAPOL-wrapped as ap.cpp does.
+static bool WpsLoopback(const char* regPin, const char* enrPin, net::wps::Credential* got, net::wps::Config* cfgOut) {
+  using namespace net::wps;
+  Config cfg;
+  cfg.apMac = {0x40, 0xd2, 0x8a, 0x66, 0x96, 0xb0};
+  cfg.pin = regPin;
+  cfg.credSsid = "WiiU40d28a6696b0";
+  cfg.credKey = std::string(64, 'a');
+  for (int i = 0; i < 64; ++i) cfg.credKey[i] = "0123456789abcdef"[(i * 7 + 3) & 15];
+  cfg.deviceName = "WiiU40d28a6696b0";
+  EnrolleeConfig ec;
+  ec.mac = {0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e};
+  ec.pin = enrPin;
+  auto quiet = [](const std::string&) {};
+  Registrar reg(cfg, ec.mac, quiet);
+  Enrollee enr(ec, cfg.apMac, quiet);
+  *cfgOut = cfg;
+  auto wrap = [](const Bytes& eap) {
+    Bytes f = {1, 0, (uint8_t)(eap.size() >> 8), (uint8_t)eap.size()};
+    f.insert(f.end(), eap.begin(), eap.end());
+    return f;
+  };
+  Bytes start = enr.Start();
+  Bytes toEnr = wrap(reg.Begin());
+  (void)start;
+  for (int i = 0; i < 60 && !toEnr.empty(); ++i) {
+    Bytes r = enr.OnEapol(toEnr.data(), toEnr.size());
+    toEnr.clear();
+    if (r.empty()) break;
+    Bytes e = reg.OnEap(r.data() + 4, r.size() - 4);
+    if (!e.empty()) toEnr = wrap(e);
+  }
+  // Deliver the final EAP-Failure like the AP would.
+  if (!toEnr.empty()) enr.OnEapol(toEnr.data(), toEnr.size());
+  *got = enr.credential();
+  return enr.succeeded() && reg.succeeded() && !enr.failed();
 }
 
 int main() {
@@ -68,6 +107,20 @@ int main() {
   uint8_t r[6] = {1, 2, 3, 4, 5, 6};
   RotateLeft(r, 6, 3);
   Expect("rotation de 3 octets", Span(r, 6), "040506010203");
+  {
+    net::wps::Credential cred;
+    net::wps::Config cfg;
+    bool ok = WpsLoopback("01235678", "01235678", &cred, &cfg);
+    bool same = ok && cred.ssid == cfg.credSsid &&
+                std::string(cred.networkKey.begin(), cred.networkKey.end()) == cfg.credKey && cred.mac[0] == 0x00 &&
+                cred.mac[5] == 0x5e && cred.authType == 0x0020 && cred.encrType == 0x0008;
+    printf("%-28s %s\n", "WPS enrollee<->registrar", same ? "OK" : "ECHEC");
+    g_fail += !same;
+    net::wps::Credential bad;
+    bool badOk = WpsLoopback("01235678", "01235679", &bad, &cfg);
+    printf("%-28s %s\n", "WPS wrong PIN rejected", !badOk && bad.ssid.empty() ? "OK" : "ECHEC");
+    g_fail += badOk || !bad.ssid.empty();
+  }
   printf(g_fail ? "\n%d test(s) en échec\n" : "\nTous les tests passent.\n", g_fail);
   return g_fail ? 1 : 0;
 }

@@ -13,6 +13,8 @@ struct Settings {
   uint32_t homeCombo = 0;       // 0 = default (L + Down + Minus)
   std::wstring cemuDir;         // where to find the Wii U font/sounds (empty = auto)
   bool sounds = true;
+  bool sensorBar = false;       // GamePad IR emitter
+  int startMode = 0;            // pad::Mode shown on a fresh connection (0 = menu)
 
   uint32_t combo() const;
   static uint32_t DefaultCombo();

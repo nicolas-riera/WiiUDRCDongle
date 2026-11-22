@@ -31,4 +31,23 @@ void BgraToI420(const uint8_t* bgra, int stride, std::vector<uint8_t>& out) {
   }
 }
 
+void I420ToBgra(const uint8_t* i420, std::vector<uint8_t>& out) {
+  constexpr int W = kWidth, H = kHeight, CW = W / 2;
+  out.resize((size_t)W * H * 4);
+  const uint8_t* Y = i420;
+  const uint8_t* U = Y + W * H;
+  const uint8_t* V = U + CW * (H / 2);
+  auto clip = [](int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
+  for (int y = 0; y < H; ++y) {
+    uint8_t* d = out.data() + (size_t)y * W * 4;
+    for (int x = 0; x < W; ++x) {
+      int c = 298 * (Y[y * W + x] - 16), u = U[(y / 2) * CW + x / 2] - 128, v = V[(y / 2) * CW + x / 2] - 128;
+      d[4 * x] = clip((c + 516 * u + 128) >> 8);
+      d[4 * x + 1] = clip((c - 100 * u - 208 * v + 128) >> 8);
+      d[4 * x + 2] = clip((c + 409 * v + 128) >> 8);
+      d[4 * x + 3] = 255;
+    }
+  }
+}
+
 }  // namespace video

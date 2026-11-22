@@ -3,8 +3,11 @@
 #include "app/controller.h"
 #include "app/settings_window.h"
 #include "app/tray.h"
+#include "drc/input.h"
 #include "pad/shell.h"
+#include "win/screen_capture.h"
 #include "win/switch_pro.h"
+#include "video/convert.h"
 #include "ui/wiisound.h"
 #include <algorithm>
 #include <mutex>
@@ -17,6 +20,7 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <ctime>
 #include <memory>
 #include <string>
 
@@ -227,7 +231,47 @@ int StreamSim(const std::wstring& dir, bool resend, bool pir) {
   return 0;
 }
 
+// Saves an I420 854x480 frame as PNG.
+bool SaveI420Png(const std::vector<uint8_t>& i420, const std::wstring& path) {
+  std::vector<uint8_t> bgra;
+  video::I420ToBgra(i420.data(), bgra);
+  ui::ComPtr<IWICBitmap> bmp;
+  ui::ComPtr<IWICStream> stream;
+  ui::ComPtr<IWICBitmapEncoder> enc;
+  ui::ComPtr<IWICBitmapFrameEncode> frame;
+  if (FAILED(ui::Wic()->CreateBitmapFromMemory(video::kWidth, video::kHeight, GUID_WICPixelFormat32bppBGRA,
+                                               video::kWidth * 4, (UINT)bgra.size(), bgra.data(), bmp.GetAddressOf())))
+    return false;
+  return SUCCEEDED(ui::Wic()->CreateStream(stream.GetAddressOf())) &&
+         SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+         SUCCEEDED(ui::Wic()->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf())) &&
+         SUCCEEDED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+         SUCCEEDED(enc->CreateNewFrame(frame.GetAddressOf(), nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+         SUCCEEDED(frame->WriteSource(bmp.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
+}
+
 int Screenshots(const std::wstring& dir) {
+  // Duplication: real capture of the primary screen.
+  {
+    auto mons = win::ListMonitors();
+    if (!mons.empty()) {
+      win::ScreenCapture cap([](const std::string& s) { fprintf(stderr, "%s\n", s.c_str()); });
+      std::mutex m;
+      std::vector<uint8_t> got;
+      int frames = 0;
+      cap.Start(mons[0], [&](std::vector<uint8_t>&& f) {
+        std::lock_guard l(m);
+        got = std::move(f);
+        ++frames;
+      });
+      for (int i = 0; i < 30 && !frames; ++i) Sleep(100);
+      cap.Repeat();
+      Sleep(200);
+      cap.Stop();
+      fprintf(stderr, "capture : %d images\n", frames);
+      if (!got.empty()) SaveI420Png(got, dir + L"/capture.png");
+    }
+  }
   pad::Shell::Host h;
   h.pushFrame = [](std::vector<uint8_t>&&) {};
   h.setBacklight = [](int) {};
@@ -236,14 +280,41 @@ int Screenshots(const std::wstring& dir) {
   h.sound = [](pad::Sfx) {};
   h.wakeIn = [](int) {};
   h.modeChanged = [](pad::Mode) {};
+  h.listScreens = [] {
+    std::vector<pad::ScreenChoice> v;
+    for (auto& m : win::ListMonitors()) {
+      pad::ScreenChoice c;
+      c.name = m.name;
+      c.width = m.rect.right - m.rect.left;
+      c.height = m.rect.bottom - m.rect.top;
+      win::MonitorThumbnail(m, pad::ScreenChoice::kThumbW, pad::ScreenChoice::kThumbH, c.thumb);
+      v.push_back(std::move(c));
+    }
+    v.push_back(v.empty() ? pad::ScreenChoice{L"Écran", 1920, 1080} : v[0]);  // a second card for the layout
+    return v;
+  };
+  h.batteryInfo = [] {
+    // Fake day: discharge, charge, full, discharge again.
+    pad::BatteryInfo bi;
+    int64_t now = (int64_t)time(nullptr), t = now - 10 * 3600;
+    for (int i = 0; t < now - 6 * 3600; t += 60, ++i) bi.points.push_back({t, 95 - i / 4, 1});
+    for (; t < now - 4 * 3600; t += 60) bi.points.push_back({t, -1, 2});
+    for (; t < now - 3 * 3600; t += 60) bi.points.push_back({t, 100, 3});
+    t += 1800;  // pad off
+    for (int i = 0; t < now; t += 60, ++i) bi.points.push_back({t, 100 - i / 3, 1});
+    bi.learnedHours = 6.5;
+    bi.fullMinutes = 262;
+    bi.chargeMinutes = 150;
+    return bi;
+  };
   pad::Shell shell(std::move(h));
   pad::Status ps;
   ps.userName = L"Utilisateur";
   ps.pcName = L"MON-PC";
   ps.signalBars = 3;
   ps.batteryPct = 80;
+  ps.batteryMinutes = 194;
   ps.rssi = -52;
-  ps.charging = true;
   shell.SetStatus(ps);
   shell.SetComboText(L"L + \u2193 + \u2212");
   shell.Start(true, pad::Mode::Menu);
@@ -252,6 +323,32 @@ int Screenshots(const std::wstring& dir) {
   shell.SaveSnapshot(dir + L"/pad-menu-settings-focus.png");
   shell.DebugSetMode(pad::Mode::Settings);
   shell.SaveSnapshot(dir + L"/pad-settings.png");
+  shell.DebugFocus(40);
+  shell.OnButtons(drc::BTN_A, drc::BTN_A);
+  shell.SaveSnapshot(dir + L"/pad-battery-graph.png");
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  shell.DebugFocus(41);
+  shell.OnButtons(drc::BTN_A, drc::BTN_A);
+  shell.SaveSnapshot(dir + L"/pad-battery-reset.png");
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  ps.charging = true;
+  ps.batteryPct = -1;
+  ps.chargeMinutes = 72;
+  shell.SetStatus(ps);
+  shell.SaveSnapshot(dir + L"/pad-settings-charging.png");
+  shell.DebugSetMode(pad::Mode::Menu);
+  shell.ShowPowerMenu();
+  shell.SaveSnapshot(dir + L"/pad-power.png");
+  shell.OnButtons(drc::BTN_DOWN, drc::BTN_DOWN);
+  shell.OnButtons(drc::BTN_DOWN, drc::BTN_DOWN);
+  shell.OnButtons(drc::BTN_A, drc::BTN_A);
+  shell.SaveSnapshot(dir + L"/pad-power-confirm.png");
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  shell.DebugSetMode(pad::Mode::Duplicate);
+  shell.SaveSnapshot(dir + L"/pad-duplicate.png");
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  shell.OnButtons(drc::BTN_B, drc::BTN_B);
   shell.DebugSetMode(pad::Mode::Controller);
   shell.SaveSnapshot(dir + L"/pad-controller.png");
   shell.DebugSetMode(pad::Mode::Menu);
@@ -345,13 +442,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     if (!a.Load(ui::FindWiiAssets().menuSounds)) return 2;
     for (const char* name : {"SE_CMN_SELECT_TOUCH", "SE_CMN_DECIDE", "SE_CMN_CANCEL", "SE_CMN_UNSELECT",
                              "SE_CMN_SELECT_CURSOR", "SE_MEN_DECIDE_APP", "SE_CMN_ERROR", "SE_MEN_RADIO_BTN"}) {
+      // Pull mode, as the GamePad audio stream uses it (288 frames per packet).
       std::vector<int16_t> pcm;
-      std::mutex m;
       {
-        snd::Player pl(a, [&](const int16_t* s, size_t n) { std::lock_guard l(m); pcm.insert(pcm.end(), s, s + 2 * n); },
-                       nullptr);
+        snd::Player pl(a);
         pl.Play(name);
-        Sleep(1500);
+        int16_t buf[288 * 2];
+        int peak = 0, active = 0;
+        for (int i = 0; i < 250; ++i) {
+          bool on = pl.Pull(buf, 288);
+          if (!on) memset(buf, 0, sizeof(buf));
+          active += on;
+          for (int16_t v : buf) peak = std::max(peak, std::abs((int)v));
+          pcm.insert(pcm.end(), buf, buf + 576);
+        }
+        fprintf(stderr, "%s : %d paquets actifs, crête %d\n", name, active, peak);
       }
       std::wstring path = dir + L"/" + std::wstring(name, name + strlen(name)) + L".wav";
       FILE* f = _wfopen(path.c_str(), L"wb");

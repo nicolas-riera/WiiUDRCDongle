@@ -17,13 +17,55 @@ constexpr uint16_t PAD_VSTRM = 50120, PAD_ASTRM = 50121, PAD_CMD = 50123;
 enum : uint16_t { CMD_QUERY = 0, CMD_QUERY_ACK = 1, CMD_REPLY = 2, CMD_REPLY_ACK = 3 };
 enum : uint16_t { Q_GENERIC = 0, Q_UVCUAC = 1, Q_TIME = 2 };
 constexpr int kCmdTimeoutMs = 1000, kCmdMaxRetries = 10;
-// 288 frames = one packet every 6 ms at 48 kHz. libdrc uses 384 (8 ms), but
-// that makes 1572-byte IP packets, beyond the Ethernet MTU the AIC firmware
-// is built for: under continuous audio it wedged (USB TX timeouts until the
-// dongle was unplugged).
-constexpr size_t kAudioFrames = 288;
-constexpr int kAudioPeriodMs = 6;
-constexpr size_t kVstrmMaxPayload = 1400;
+// The console sends 416 stereo frames (1664 bytes) per audio packet, one
+// every 8.667 ms, and video payloads of up to 1694 bytes (docs/console-stream.md).
+// The AIC firmware cannot: IP packets of 1572 bytes and more wedge it at once
+// (USB error 31 on both pipes until the dongle is unplugged; seen with 384-
+// and 416-frame audio and 1694-byte video). So audio packets carry 288 frames
+// (6 ms, 1180-byte IP packets) and video payloads 1400 bytes (1444-byte IP
+// packets), both known to work; the pad does not depend on these sizes.
+// Diagnostics: DRC_AUDIO_FRAMES and DRC_VPAYLOAD override them.
+constexpr size_t kAudioFramesMax = 512;
+size_t AudioFrames() {
+  static const size_t n = [] {
+    char v[16] = {};
+    size_t f = GetEnvironmentVariableA("DRC_AUDIO_FRAMES", v, sizeof(v)) ? (size_t)atoi(v) : 288;
+    return std::clamp<size_t>(f, 64, kAudioFramesMax);
+  }();
+  return n;
+}
+constexpr size_t kVstrmMaxPayloadLimit = 1694;
+size_t VstrmPayload() {
+  static const size_t n = [] {
+    char v[16] = {};
+    size_t f = GetEnvironmentVariableA("DRC_VPAYLOAD", v, sizeof(v)) ? (size_t)atoi(v) : 1400;
+    return std::clamp<size_t>(f, 256, kVstrmMaxPayloadLimit);
+  }();
+  return n;
+}
+int OldMaskEnv() {
+  // Default 8: frames stamped like libdrc relative to their arrival (the
+  // streamer sends them early and stamps them 10.7 ms before their capture
+  // tick), chunk by chunk spread like the console's (one chunk every
+  // 2.78 ms); audio stamped 15 ms ahead (see AudioThread). Bit 16: audio
+  // stamped with the current TSF (libdrc). The libdrc burst (31) limits
+  // frames to ~21 KB.
+  char v[16] = {};
+  return GetEnvironmentVariableA("DRC_OLD", v, sizeof(v)) ? (int)strtol(v, nullptr, 0) : 8;
+}
+int64_t QpcNow() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+int64_t QpcFreq() {
+  static const int64_t f = [] {
+    LARGE_INTEGER q;
+    QueryPerformanceFrequency(&q);
+    return q.QuadPart;
+  }();
+  return f;
+}
 
 int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -46,6 +88,7 @@ int32_t Le24(const uint8_t* d) { return ((d[0] << 8) | (d[1] << 16) | (d[2] << 2
 Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, Logger log)
     : ip_(ip), ap_(ap), loop_(loop), log_(std::move(log)) {
   audioWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  pacerWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   // UVC/UAC defaults (libdrc): mic sampling rate 16 kHz, everything else off.
   uvc_[12] = 16000 >> 8;
   uvc_[13] = 16000 & 0xff;
@@ -68,6 +111,7 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
 Session::~Session() {
   Stop();
   CloseHandle(audioWake_);
+  CloseHandle(pacerWake_);
 }
 
 void Session::Start(net::Ipv4 padIp) {
@@ -82,6 +126,10 @@ void Session::Start(net::Ipv4 padIp) {
     ArmWatchdog();
   });
   EnsureAudioThread();
+  if (!pacerThread_.joinable()) {
+    pacerStop_ = false;
+    pacerThread_ = std::thread(&Session::PacerThread, this);
+  }
 }
 
 void Session::Stop() {
@@ -90,6 +138,14 @@ void Session::Stop() {
   SetEvent(audioWake_);
   if (audioThread_.joinable()) audioThread_.join();
   audioStop_ = false;
+  if (replayThread_.joinable()) replayThread_.join();
+  pacerStop_ = true;
+  SetEvent(pacerWake_);
+  if (pacerThread_.joinable()) pacerThread_.join();
+  {
+    std::lock_guard l(pacerMutex_);
+    paced_.clear();
+  }
   loop_.Post([this] {
     loop_.Cancel(uvcTimer_);
     loop_.Cancel(watchdog_);
@@ -172,7 +228,7 @@ void Session::SendCmd(uint16_t seq) {
         cb(false, {});
     });
   }
-  ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, pkt.data(), pkt.size(), 5);
+  ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, pkt.data(), pkt.size(), 1);  // TID 1 like the console
 }
 
 void Session::OnCmd(const uint8_t* p, size_t n) {
@@ -181,7 +237,7 @@ void Session::OnCmd(const uint8_t* p, size_t n) {
   uint16_t size = (uint16_t)(p[4] | (p[5] << 8)), seq = (uint16_t)(p[6] | (p[7] << 8));
   if (type == CMD_REPLY) {  // always ack replies
     uint8_t ack[8] = {CMD_REPLY_ACK, 0, (uint8_t)qtype, (uint8_t)(qtype >> 8), 0, 0, (uint8_t)seq, (uint8_t)(seq >> 8)};
-    ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, ack, sizeof(ack), 5);
+    ip_.SendUdp(padIp_, PORT_CMD, PAD_CMD, ack, sizeof(ack), 1);
   }
   Reply cb;
   Bytes payload;
@@ -326,25 +382,19 @@ void Session::SetVibration(bool on) {
   if (on) SetEvent(audioWake_);
 }
 
-void Session::SetAudioActive(bool on) {
-  audioActive_ = on;
-  if (on) SetEvent(audioWake_);
-}
-
-void Session::PushAudio(const int16_t* stereo, size_t frames) {
+void Session::SetAudioSource(AudioSource source) {
   std::lock_guard l(audioMutex_);
-  if (audio_.size() > 48000 * 2 / 5) audio_.erase(audio_.begin(), audio_.begin() + frames * 2);  // cap ~200 ms
-  audio_.insert(audio_.end(), stereo, stereo + frames * 2);
+  audioSource_ = std::move(source);
 }
 
 void Session::EnsureAudioThread() {
   if (audioThread_.joinable() || !active_) return;
-  // Audio to the pad is off until the GamePad stops rejecting the video
-  // whenever astrm audio packets flow (under investigation). DRC_AUDIO=1
-  // turns it on for tests.
+  // The audio stream runs continuously while the pad is connected. (It once
+  // seemed to make the pad reject the video: that was the IDR loop, fixed in
+  // the streamer.) Diagnostics: DRC_AUDIO=0 turns it off.
   static const bool enabled = [] {
     char v[8] = {};
-    return GetEnvironmentVariableA("DRC_AUDIO", v, sizeof(v)) && v[0] == '1';
+    return !GetEnvironmentVariableA("DRC_AUDIO", v, sizeof(v)) || v[0] != '0';
   }();
   if (!enabled) return;
   audioThread_ = std::thread(&Session::AudioThread, this);
@@ -353,21 +403,24 @@ void Session::EnsureAudioThread() {
 void Session::AudioThread() {
   SetThreadDescription(GetCurrentThread(), L"drc-audio");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-  // Packets are paced on the sample count, not on a periodic timer: a 6 ms
-  // Windows timer really fires ~2 % slower, which starved the pad (crackles)
-  // while the timestamps, taken from the clock, ran ahead of the samples and
-  // threw its A/V clock off (video rejected). The timer only wakes us up.
+  // Like the console: 416 frames per packet, one every 8.667 ms, stamped with
+  // the capture time of the first sample, which is ~9.8 ms in the past (radio
+  // TSF) when the packet goes out; the stamps advance exactly with the samples.
+  // They are slewed slowly toward the TSF estimate (its offset jumps), and the
+  // sending is paced on the PC clock: TSF-paced sending once left the pad
+  // silent. The timer only wakes us up.
+  const size_t frames = AudioFrames();
+  const uint64_t period3 = frames * 3000000 / 48000;  // thirds of us: 26000 for 416 frames
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   LARGE_INTEGER due;
   due.QuadPart = -10000LL;  // 1 ms
   SetWaitableTimer(timer, &due, 1, nullptr, nullptr, FALSE);
-  LARGE_INTEGER freq, t0;
-  QueryPerformanceFrequency(&freq);
-  QueryPerformanceCounter(&t0);
-  constexpr uint32_t kPacketUs = (uint32_t)(kAudioFrames * 1000000 / 48000);  // 6000
+  uint64_t tsf0 = 0;
+  int64_t qpc0 = 0;
+  const int64_t qpcFreq = QpcFreq();
   uint64_t sent = 0;
-  std::vector<int16_t> pcm(kAudioFrames * 2);
-  audioTsAnchored_ = false;
+  std::vector<int16_t> pcm(frames * 2);
+  std::vector<uint8_t> pkt(8 + frames * 4);
   static const bool tone = [] {
     char v[8] = {};
     return GetEnvironmentVariableA("DRC_TONE", v, sizeof(v)) && v[0] == '1';
@@ -377,58 +430,76 @@ void Session::AudioThread() {
     if (GetEnvironmentVariableA("DRC_ATS", v, sizeof(v))) audioTsShift = atoi(v);
   }
   double ph = 0;
+  uint64_t ts3 = 0;  // next stamp, thirds of us
+  bool anchored = false;
   while (!audioStop_ && active_) {
     WaitForSingleObject(timer, 100);
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    uint64_t elapsedUs = (uint64_t)((now.QuadPart - t0.QuadPart) * 1000000 / freq.QuadPart);
-    uint64_t dueCount = elapsedUs / kPacketUs + 1;
-    if (dueCount > sent + 8) sent = dueCount - 1;  // stalled (>48 ms): don't burst
+    uint64_t tsfNow = ap_.TsfNow();
+    int64_t qpc = QpcNow();
+    if (!qpc0) qpc0 = qpc, tsf0 = tsfNow;
+    if (uint64_t el = tsfNow - tsf0; tsf0 && el > 10000000)
+      audioClockPpm = (int32_t)(((double)(qpc - qpc0) * 1e6 / qpcFreq - (double)el) * 1e6 / (double)el);
+    uint64_t elapsed3 = (uint64_t)((qpc - qpc0) * 1000000 / qpcFreq) * 3;
+    uint64_t dueCount = elapsed3 / period3 + 1;
+    if (dueCount > sent + 6) sent = dueCount - 1;  // stalled (>50 ms): don't burst
     while (sent < dueCount) {
       ++sent;
-      bool vib = vibrate_, aud = audioActive_;
+      bool vib = vibrate_, aud = false;
       {
         std::lock_guard l(audioMutex_);
-        if (aud && audio_.size() >= pcm.size()) {
-          std::copy(audio_.begin(), audio_.begin() + pcm.size(), pcm.begin());
-          audio_.erase(audio_.begin(), audio_.begin() + pcm.size());
-        } else {
-          std::fill(pcm.begin(), pcm.end(), 0);
-        }
+        if (audioSource_) aud = audioSource_(pcm.data(), frames);
+      }
+      if (!aud) std::fill(pcm.begin(), pcm.end(), 0);
+      else ++audioSoundPackets;
+      {
+        int peak = 0;
+        for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
+        if (peak > audioPeak) audioPeak = peak;
+        // Diagnostics: DRC_AUDIO_DUMP=path appends what is sent (s16 stereo 48 kHz raw).
+        static FILE* dump = [] {
+          char v[260] = {};
+          return GetEnvironmentVariableA("DRC_AUDIO_DUMP", v, sizeof(v)) ? fopen(v, "wb") : nullptr;
+        }();
+        if (dump) fwrite(pcm.data(), 2, pcm.size(), dump), fflush(dump);
       }
       if (tone) {  // diagnostics: DRC_TONE=1, continuous 440 Hz
-        for (size_t i = 0; i < kAudioFrames; ++i) {
+        for (size_t i = 0; i < frames; ++i) {
           int16_t v = (int16_t)(8000 * sin(ph));
           ph += 2 * 3.14159265358979 * 440 / 48000;
           pcm[2 * i] = pcm[2 * i + 1] = v;
         }
         ph = fmod(ph, 2 * 3.14159265358979);
       }
-      uint8_t pkt[8 + kAudioFrames * 4];
+      // Audio has its own sequence; the video format packets keep seq 0.
       uint16_t seq = (uint16_t)(astrmSeq_++ & 0x3ff);
       // format 1 (PCM 48 kHz) <<5 | mono 0 | vibrate <<3 | type 0 (audio) | seq hi
       pkt[0] = (uint8_t)((1 << 5) | (vib ? 0x08 : 0) | ((seq >> 8) & 3));
       pkt[1] = (uint8_t)seq;
-      uint16_t size = (uint16_t)(kAudioFrames * 4);
+      uint16_t size = (uint16_t)(frames * 4);
       pkt[2] = (uint8_t)(size >> 8);
       pkt[3] = (uint8_t)size;
-      // Exact cadence (+6000 µs per packet) anchored on the radio TSF and
-      // slewed slowly, like the video timestamps.
-      int32_t atsShift = audioTsShift;
-      uint32_t actual = (uint32_t)ap_.TsfNow() + (uint32_t)atsShift;
-      int32_t err = (int32_t)(actual - audioTs_);
-      if (!audioTsAnchored_ || err > 5000 || err < -5000) {
-        audioTsAnchored_ = true;
-        audioTs_ = actual;
+      int32_t shift = audioTsShift;
+      // Measured on the pad: stamps 9.8 ms in the past (console) -> no sound
+      // at all; stamped "now" (libdrc) -> broken, crackling sound (packets on
+      // the edge of being late). 15 ms ahead leaves margin for the radio.
+      // DRC_OLD bit 16: stamped "now" (read live).
+      const int32_t kTsLeadUs = (OldMask() & 16) ? 0 : 15000;
+      uint32_t target = (uint32_t)ap_.TsfNow() + (uint32_t)(kTsLeadUs + (shift == INT32_MIN ? 0 : shift));
+      int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
+      if (!anchored || err > 5000 || err < -5000) {
+        anchored = true;
+        ts3 = (uint64_t)target * 3;
       } else if (err > 200 || err < -200) {
-        audioTs_ += err > 0 ? 20 : (uint32_t)-20;
+        ts3 += err > 0 ? 60 : (uint64_t)-60;  // 20 us
       }
-      uint32_t ts = atsShift == INT32_MIN ? 0 : audioTs_;
-      audioTs_ += kPacketUs;
-      memcpy(pkt + 4, &ts, 4);
-      memcpy(pkt + 8, pcm.data(), size);
-      // TID 5 like everything else: the console sends all its streams on it.
-      ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt, sizeof(pkt), 5);
+      uint32_t ts = shift == INT32_MIN ? 0 : (uint32_t)(ts3 / 3);
+      ts3 += period3;
+      memcpy(pkt.data() + 4, &ts, 4);
+      memcpy(pkt.data() + 8, pcm.data(), size);
+      // TID 6 (voice), while the console uses 5 like its video: our dongle
+      // queues audio behind the video bursts (up to 26 ms measured) and the pad
+      // drops late audio (crackles); the voice queue goes first.
+      if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, pkt.data(), pkt.size(), 6);
       ++audioPackets;
     }
   }
@@ -468,66 +539,269 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
 
 uint64_t Session::TsfAtQpc(int64_t qpc) const { return ap_.TsfAtQpc(qpc); }
 
-void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr, uint32_t ts) {
-  std::lock_guard l(videoMutex_);
-  // astrm video format packet first (libdrc).
-  uint8_t fmt[8 + 24] = {0x04, 0, 0, 24, 0x00, 0x00, 0x10, 0x00};  // type=video format, ts header 0x00100000
-  {
-    // Shares the audio packets' sequence: libdrc leaves it at 0, which is fine
-    // without audio, but with audio running the pad sees the sequence jump
-    // back on every frame and rejects the video (and garbles the audio).
-    // libdrc leaves it at 0 (default); DRC_VF_SEQSHARE=1 shares the audio's.
-    static const bool share = [] {
-      char v[8] = {};
-      return GetEnvironmentVariableA("DRC_VF_SEQSHARE", v, sizeof(v)) && v[0] == '1';
-    }();
-    if (share) {
-      uint16_t seq = (uint16_t)(astrmSeq_++ & 0x3ff);
-      fmt[0] |= (uint8_t)((seq >> 8) & 3);
-      fmt[1] = (uint8_t)seq;
+int Session::OldMask() {
+  // Also read live (at most once a second) from %APPDATA%\WiiUDRCDongle\diag-old.txt,
+  // so transport variants can be compared without reconnecting the pad.
+  static std::atomic<int> mask{OldMaskEnv()};
+  static std::atomic<int64_t> checked{0};
+  int64_t now = NowMs();
+  if (now - checked.load() >= 1000) {
+    checked = now;
+    char path[MAX_PATH] = {};
+    if (GetEnvironmentVariableA("APPDATA", path, sizeof(path))) {
+      strcat_s(path, "/WiiUDRCDongle/diag-old.txt");
+      if (FILE* f = fopen(path, "rb")) {
+        char v[16] = {};
+        if (fgets(v, sizeof(v), f)) mask = (int)strtol(v, nullptr, 0);
+        fclose(f);
+      }
     }
   }
-  const uint8_t body[24] = {0, 0, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0, 0};
-  memcpy(fmt + 8, body, 24);
-  memcpy(fmt + 8, &ts, 4);
-  ip_.SendUdp(padIp_, PORT_ASTRM, PAD_ASTRM, fmt, sizeof(fmt), 5);
+  return mask;
+}
 
-  bool init = !vstrmInit_;
-  vstrmInit_ = true;
-  uint8_t pkt[16 + kVstrmMaxPayload];
-  for (size_t c = 0; c < 5; ++c) {
-    const uint8_t* data = chunks[c].data();
-    size_t left = chunks[c].size();
-    bool first = true;
-    do {
-      size_t sz = std::min(left, kVstrmMaxPayload);
-      bool last = sz == left;
-      uint16_t seq = vstrmSeq_;
-      vstrmSeq_ = (vstrmSeq_ + 1) % 1024;
-      memset(pkt, 0, 16);
-      pkt[0] = (uint8_t)(0xF0 | ((seq >> 8) & 3));  // magic F, type 0
-      pkt[1] = (uint8_t)seq;
-      pkt[2] = (uint8_t)((init ? 0x80 : 0) | (c == 0 && first ? 0x40 : 0) | (last ? 0x20 : 0) |
-                         (c == 4 && last ? 0x10 : 0) | 0x08 /* has timestamp */ | ((sz >> 8) & 7));
-      pkt[3] = (uint8_t)sz;
-      pkt[4] = (uint8_t)(ts >> 24);
-      pkt[5] = (uint8_t)(ts >> 16);
-      pkt[6] = (uint8_t)(ts >> 8);
-      pkt[7] = (uint8_t)ts;
-      int o = 8;
-      pkt[o++] = 0x83;  // force decoding
-      pkt[o++] = 0x85;  // MB rows per chunk
+void Session::Pace(PacedPacket p) {
+  {
+    std::lock_guard l(pacerMutex_);
+    auto it = std::upper_bound(paced_.begin(), paced_.end(), p.due,
+                               [](int64_t d, const PacedPacket& q) { return d < q.due; });
+    paced_.insert(it, std::move(p));
+  }
+  SetEvent(pacerWake_);
+}
+
+void Session::PacerThread() {
+  // Sends the queued video packets at their due time. Waits use the
+  // high-resolution timer (good to ~0.5 ms), plus a short spin for the rest;
+  // packets are at least 250 us apart (the console's are 0.4 to 0.8 ms apart).
+  SetThreadDescription(GetCurrentThread(), L"drc-video-pacer");
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+  const int64_t f = QpcFreq(), minGap = f / 4000, spin = f / 5000;
+  int64_t lastSent = 0;
+  while (!pacerStop_) {
+    int64_t due = -1;
+    {
+      std::lock_guard l(pacerMutex_);
+      if (!paced_.empty()) due = paced_.front().due;
+    }
+    if (due < 0) {
+      WaitForSingleObject(pacerWake_, 100);
+      continue;
+    }
+    if (!(OldMask() & 4)) due = std::max(due, lastSent + minGap);
+    int64_t now = QpcNow();
+    if (due - now > spin) {
+      LARGE_INTEGER d;
+      d.QuadPart = -(LONGLONG)((due - now - spin / 2) * 10000000 / f);
+      SetWaitableTimer(timer, &d, 0, nullptr, nullptr, FALSE);
+      HANDLE h[2] = {timer, pacerWake_};
+      WaitForMultipleObjects(2, h, FALSE, 100);
+      continue;  // re-evaluate: a packet due earlier may have come in
+    }
+    while (QpcNow() < due) YieldProcessor();
+    PacedPacket p;
+    {
+      std::lock_guard l(pacerMutex_);
+      if (paced_.empty()) continue;
+      p = std::move(paced_.front());
+      paced_.pop_front();
+    }
+    if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), 5);
+    lastSent = QpcNow();
+  }
+  CloseHandle(timer);
+}
+
+void Session::StartReplay(const std::string& path, int leadUs) {
+  if (replaying_) return;
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) {
+    Log("replay: cannot open " + path);
+    return;
+  }
+  struct Rec {
+    uint32_t t;
+    uint16_t port;
+    Bytes data;
+  };
+  std::vector<Rec> recs;
+  for (;;) {
+    uint8_t h[8];
+    if (fread(h, 1, 8, f) != 8) break;
+    Rec r;
+    memcpy(&r.t, h, 4);
+    r.port = (uint16_t)(h[4] | (h[5] << 8));
+    uint16_t len = (uint16_t)(h[6] | (h[7] << 8));
+    r.data.resize(len);
+    if (fread(r.data.data(), 1, len, f) != len) break;
+    recs.push_back(std::move(r));
+  }
+  fclose(f);
+  if (recs.empty()) return;
+  if (replayThread_.joinable()) replayThread_.join();
+  replaying_ = true;
+  Log(std::format("replay: {} packets from {}, stamps {:+} us", recs.size(), path, leadUs));
+  replayThread_ = std::thread([this, leadUs, recs = std::move(recs)] {
+    const int64_t fq = QpcFreq(), start = QpcNow() + fq / 20;
+    const size_t maxPayload = VstrmPayload();
+    // The console's stamps are ~6 ms in the past when its first packet goes out.
+    uint32_t firstTs = 0;
+    for (auto& r : recs)
+      if (r.port == PAD_VSTRM) {
+        firstTs = (uint32_t)((r.data[4] << 24) | (r.data[5] << 16) | (r.data[6] << 8) | r.data[7]);
+        break;
+      }
+    const uint32_t off = (uint32_t)ap_.TsfAtQpc(start) + (uint32_t)leadUs - firstTs;
+    for (auto& r : recs) {
+      if (!active_) break;
+      int64_t due = start + (int64_t)r.t * fq / 1000000;
+      // Do not queue far ahead: the pacer queue stays short.
+      while (active_ && due - QpcNow() > fq / 20) Sleep(5);
+      if (r.port == PAD_ASTRM) {
+        Bytes p = r.data;
+        if (p.size() >= 12) {
+          uint32_t ts;
+          memcpy(&ts, p.data() + 8, 4);
+          ts += off;
+          memcpy(p.data() + 8, &ts, 4);
+        }
+        Pace({due, PORT_ASTRM, PAD_ASTRM, std::move(p)});
+        continue;
+      }
+      const Bytes& p = r.data;
+      size_t sz = ((size_t)(p[2] & 7) << 8) | p[3];
+      if (16 + sz > p.size()) continue;
+      uint32_t ts = (uint32_t)((p[4] << 24) | (p[5] << 16) | (p[6] << 8) | p[7]) + off;
+      size_t done = 0;
+      int part = 0;
+      do {
+        size_t n = std::min(sz - done, maxPayload);
+        bool first = done == 0, last = done + n == sz;
+        Bytes q(16 + n);
+        memcpy(q.data(), p.data(), 16);
+        uint16_t seq;
+        {
+          std::lock_guard l(videoMutex_);
+          seq = vstrmSeq_;
+          vstrmSeq_ = (vstrmSeq_ + 1) % 1024;
+        }
+        q[0] = (uint8_t)((p[0] & 0xFC) | ((seq >> 8) & 3));
+        q[1] = (uint8_t)seq;
+        uint8_t fl = p[2] & 0xF8;
+        if (!first) fl &= ~0x40;           // frame begin only on the first part
+        if (!last) fl &= ~(0x20 | 0x10);   // chunk / frame end only on the last part
+        q[2] = (uint8_t)(fl | ((n >> 8) & 7));
+        q[3] = (uint8_t)n;
+        q[4] = (uint8_t)(ts >> 24);
+        q[5] = (uint8_t)(ts >> 16);
+        q[6] = (uint8_t)(ts >> 8);
+        q[7] = (uint8_t)ts;
+        memcpy(q.data() + 16, p.data() + 16 + done, n);
+        Pace({due + part * (fq / 3000), PORT_VSTRM, PAD_VSTRM, std::move(q)});
+        done += n;
+        ++part;
+      } while (done < sz);
+    }
+    // Let the queue drain, then hand the screen back to the streamer.
+    Sleep(200);
+    replaying_ = false;
+    Log("replay: done");
+    loop_.Post([this] {
+      if (onIdrRequest) onIdrRequest();
+    });
+  });
+}
+
+void Session::SendVideoFormat(uint32_t ts, int64_t dueQpc) {
+  if (replaying_) return;
+  if (OldMask() & 1) {  // libdrc's packet
+    Bytes o = {0x04, 0, 0, 24, 0x00, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0,
+               0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0, 0};
+    memcpy(o.data() + 8, &ts, 4);
+    Pace({dueQpc ? dueQpc : QpcNow(), PORT_ASTRM, PAD_ASTRM, std::move(o)});
+    return;
+  }
+  // As the console: 32 bytes, seq 0, size 0, header word 0x00080000.
+  Bytes fmt = {0x04, 0, 0, 0, 0x00, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x80, 0x3e, 0, 0, 0x80, 0x3e, 0, 0,
+               0x08, 0x52, 0, 0, 0x08, 0x52, 0, 0, 0, 0, 0, 0};
+  memcpy(fmt.data() + 8, &ts, 4);
+  Pace({dueQpc ? dueQpc : QpcNow(), PORT_ASTRM, PAD_ASTRM, std::move(fmt)});
+}
+
+void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chunks, bool idr, uint32_t ts,
+                             int64_t chunk0Qpc) {
+  const int64_t slot = QpcFreq() * 1001 / 60000 / 6;  // 2.78 ms
+  if (!chunk0Qpc) chunk0Qpc = QpcNow();
+  const bool burst = OldMask() & 4;
+  for (int c = 0; c < 5; ++c) SendVideoChunk(c, chunks[c], idr, ts, chunk0Qpc + (burst ? 0 : c * slot));
+}
+
+void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, uint32_t ts, int64_t dueQpc) {
+  if (NowMs() < blackoutUntilMs || replaying_) return;
+  const int64_t f = QpcFreq();
+  const int64_t slot = f * 1001 / 60000 / 6;  // 2.78 ms
+  const size_t maxPayload = VstrmPayload();
+  const bool oldExt = OldMask() & 2, burst = OldMask() & 4;
+  std::lock_guard l(videoMutex_);
+  if (!dueQpc) dueQpc = QpcNow();
+  // Packets never interleave between chunks or frames.
+  dueQpc = std::max(dueQpc, videoTail_ + (burst ? 0 : f / 4000));
+  if (c == 0) {
+    // The console sets the "init" flag on its IDR frames.
+    frameInit_ = oldExt ? !vstrmInit_ : idr;
+    vstrmInit_ = true;
+  }
+  const uint8_t* data = chunk.data();
+  size_t left = chunk.size();
+  const int64_t n = (int64_t)std::max<size_t>(1, (left + maxPayload - 1) / maxPayload);
+  // ~0.75 ms between packets like the console, tighter for big chunks so
+  // each chunk stays within its slot.
+  const int64_t gap = burst ? 0 : std::min<int64_t>(f * 3 / 4000, slot * 95 / 100 / n);
+  bool first = true;
+  int k = 0;
+  do {
+    size_t sz = std::min(left, maxPayload);
+    bool last = sz == left;
+    uint16_t seq = vstrmSeq_;
+    vstrmSeq_ = (vstrmSeq_ + 1) % 1024;
+    Bytes pkt(16 + sz, 0);
+    pkt[0] = (uint8_t)(0xF0 | ((seq >> 8) & 3));  // magic F, type 0
+    pkt[1] = (uint8_t)seq;
+    pkt[2] = (uint8_t)((frameInit_ ? 0x80 : 0) | (c == 0 && first ? 0x40 : 0) | (last ? 0x20 : 0) |
+                       (c == 4 && last ? 0x10 : 0) | 0x08 /* has timestamp */ | ((sz >> 8) & 7));
+    pkt[3] = (uint8_t)sz;
+    pkt[4] = (uint8_t)(ts >> 24);
+    pkt[5] = (uint8_t)(ts >> 16);
+    pkt[6] = (uint8_t)(ts >> 8);
+    pkt[7] = (uint8_t)ts;
+    int o = 8;
+    if (oldExt) {
+      pkt[o++] = 0x83;
+      pkt[o++] = 0x85;
       pkt[o++] = 6;
       if (idr) pkt[o++] = 0x80;
-      pkt[o++] = 0x82;  // frame rate: 59.94 Hz
+      pkt[o++] = 0x82;
       pkt[o++] = 0x00;
-      memcpy(pkt + 16, data, sz);
-      ip_.SendUdp(padIp_, PORT_VSTRM, PAD_VSTRM, pkt, 16 + sz, 5);
-      data += sz;
-      left -= sz;
-      first = false;
-    } while (left);
-  }
+    } else {
+      // Extended header in the console's order: IDR, frame rate 59.94 Hz,
+      // force decoding, 6 rows per chunk.
+      if (idr) pkt[o++] = 0x80;
+      pkt[o++] = 0x82;
+      pkt[o++] = 0x00;
+      pkt[o++] = 0x83;
+      pkt[o++] = 0x85;
+      pkt[o++] = 6;
+    }
+    if (sz) memcpy(pkt.data() + 16, data, sz);
+    videoTail_ = dueQpc + k * gap;
+    Pace({videoTail_, PORT_VSTRM, PAD_VSTRM, std::move(pkt)});
+    data += sz;
+    left -= sz;
+    first = false;
+    ++k;
+  } while (left);
 }
 
 void Session::OnVstrm(const uint8_t* p, size_t n) {

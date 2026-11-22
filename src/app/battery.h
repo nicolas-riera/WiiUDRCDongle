@@ -1,0 +1,87 @@
+#pragma once
+// GamePad battery: charge state, percentage and learned autonomy.
+//
+// The pad reports a 3-bit level (on battery only; 0 on external power) and a
+// raw byte that follows the battery voltage, inflated while charging. The
+// tracker smooths the raw reading into a percentage that only goes down while
+// on battery, learns how fast the user's pad drains and charges from its own
+// sessions, and estimates the time left. Learning and history are kept in
+// %APPDATA%\WiiUDRCDongle\battery.ini and battery.csv.
+// Not thread-safe: call from one thread (the app's UI thread).
+#include <cstdint>
+#include <filesystem>
+#include <vector>
+
+namespace app {
+
+enum class PowerState : uint8_t { Unknown, Battery, Charging, Full };
+
+struct BatteryView {
+  PowerState state = PowerState::Unknown;
+  int pct = -1;            // on battery (and 100 when full); -1 while charging or unknown
+  int minutesLeft = -1;    // on battery, once the drain rate is learned
+  int minutesToFull = -1;  // while charging, once the charge rate is learned
+};
+
+struct BatteryPoint {
+  int64_t t;  // unix seconds
+  int pct;    // -1 while charging
+  PowerState state;
+};
+
+struct BatteryStats {
+  double learnedHours = 0;    // time on battery the drain rate was learned from
+  int fullMinutes = -1;       // autonomy of a full charge, -1 = not learned
+  int chargeMinutes = -1;     // full charge from empty, -1 = not learned
+};
+
+class BatteryTracker {
+ public:
+  explicit BatteryTracker(std::filesystem::path dir);
+
+  // Call on every change and periodically (every few seconds) while connected.
+  BatteryView Update(uint8_t level, uint8_t raw, uint8_t power);
+  // The pad left (turned off, out of range or empty).
+  void Disconnected();
+  // Forget everything learned, and the history.
+  void Reset();
+
+  std::vector<BatteryPoint> History(int64_t since) const;
+  BatteryStats Stats() const;
+
+ private:
+  struct Learned {
+    double drainMin = 0, drainPct = 0;  // accumulated time on battery / percentage used
+    double chargePctPerH = 0;           // 0 = unknown
+    int chargeSessions = 0;
+    double rawFull = 0, rawEmpty = 0;   // 0 = default calibration
+  };
+  int PctFromRaw(int level) const;
+  void CloseSession(int64_t endT);
+  void Record(int64_t now, bool force);
+  void Load();
+  void Save() const;
+  double DrainPerMin(double* totalMin) const;
+
+  std::filesystem::path ini_, csv_;
+  Learned learned_;
+  std::vector<BatteryPoint> history_;
+
+  PowerState state_ = PowerState::Unknown;
+  uint8_t level_ = 1;
+  double rawEma_ = 0;
+  uint64_t rawTick_ = 0;
+  int pct_ = -1;              // displayed percentage on battery
+  int64_t lastT_ = 0;         // last update while connected (unix s)
+  PowerState lastState_ = PowerState::Unknown;  // persisted, for restarts
+  int lastPct_ = -1;
+  int64_t sessT_ = 0;         // battery session: learning start (after warm-up)
+  int sessPct_ = -1;
+  int64_t sessBegin_ = 0;     // battery session: unplug / connect time
+  bool sessFromFull_ = false, fullLearned_ = false;
+  int64_t chargeT_ = 0;       // charge session start
+  int chargePct_ = -1;        // percentage when the charge started (-1 unknown)
+  int64_t lastRecord_ = 0;
+};
+
+}  // namespace app

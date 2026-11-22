@@ -43,6 +43,7 @@ class AccessPoint {
   void Stop();
   bool running() const { return running_; }
   const MacAddr& bssid() const { return bssid_; }
+  const ApSettings& settings() const { return settings_; }
 
   // Data plane (thread-safe). `tid` selects the WMM queue (5 = video, 6 = voice).
   bool Send(const MacAddr& dst, uint16_t ethertype, const uint8_t* payload, size_t len, uint8_t tid = 0);

@@ -57,9 +57,14 @@ target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)
 add_executable(WiiUDRCDongle WIN32
   src/app/main.cpp
   src/app/controller.cpp
+  src/app/battery.cpp
   src/app/settings.cpp
   src/app/tray.cpp
   src/app/settings_window.cpp
+  src/app/monitor_windows.cpp
+  src/win/screen_capture.cpp
+  src/win/touch_inject.cpp
+  src/win/audio_loopback.cpp
 )
 target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD

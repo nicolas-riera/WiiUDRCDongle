@@ -30,6 +30,8 @@ void Settings::Load() {
   brightness = std::clamp(GetInt(L"brightness", 4), 1, 5);
   homeCombo = (uint32_t)GetInt(L"homeCombo", 0);
   sounds = GetInt(L"sounds", 1) != 0;
+  sensorBar = GetInt(L"sensorBar", 0) != 0;
+  startMode = std::clamp(GetInt(L"startMode", 0), 0, 4);
   wchar_t buf[MAX_PATH] = {};
   GetPrivateProfileStringW(L"app", L"cemuDir", L"", buf, MAX_PATH, Ini().c_str());
   cemuDir = buf;
@@ -43,6 +45,8 @@ void Settings::Save() const {
   PutStr(L"brightness", std::to_wstring(brightness));
   PutStr(L"homeCombo", std::to_wstring(homeCombo));
   PutStr(L"sounds", sounds ? L"1" : L"0");
+  PutStr(L"sensorBar", sensorBar ? L"1" : L"0");
+  PutStr(L"startMode", std::to_wstring(startMode));
   PutStr(L"cemuDir", cemuDir);
 }
 

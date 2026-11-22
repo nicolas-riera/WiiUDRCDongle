@@ -13,9 +13,10 @@ namespace app {
 using namespace ui;
 
 namespace {
-constexpr float kW = 780, kH = 640;
+constexpr float kW = 780, kH = 750;
 enum Id {
-  kPair = 1, kCancelPair, kEditCombo, kCancelCombo, kResetCombo, kInstall, kUninstall, kAutostart, kSounds, kToggle
+  kPair = 1, kCancelPair, kEditCombo, kCancelCombo, kResetCombo, kInstall, kUninstall, kAutostart, kSounds, kToggle,
+  kPreview, kDiag, kUsbIp
 };
 
 D2D1_COLOR_F DongleColor(DongleState s) {
@@ -180,6 +181,15 @@ void SettingsWindow::Click(int id) {
       break;
     case kSounds: ctl_.SetSounds(!ctl_.settings().sounds); break;
     case kToggle: ctl_.SetEnabled(!ctl_.settings().enabled); break;
+    case kUsbIp: ctl_.InstallUsbIp(); break;
+    case kPreview:
+      if (!preview_) preview_ = std::make_unique<PreviewWindow>(ctl_);
+      preview_->Show();
+      return;
+    case kDiag:
+      if (!diag_) diag_ = std::make_unique<DiagWindow>(ctl_);
+      diag_->Show();
+      return;
   }
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -270,8 +280,11 @@ void SettingsWindow::Layout(Canvas& c) {
     if (s.pad == PadState::Connected) {
       line1 = L"Connecté — " + s.padMac;
       line2 = std::format(L"Signal : {}    Batterie : {}", s.rssi ? std::format(L"{} %", s.signalPct) : L"—",
-                          s.batteryPct >= 0 ? std::format(L"{} %{}", s.batteryPct, s.charging ? L" (en charge)" : L"")
-                                            : (s.charging ? L"en charge" : L"—"));
+                          s.charging ? std::wstring(L"en charge")
+                          : s.batteryFull ? std::wstring(L"chargée (100 %)")
+                          : s.batteryPct >= 0 ? std::format(L"{} %{}", s.batteryPct,
+                                                            s.batteryMinutes >= 0 ? std::format(L", environ {} h {:02}", s.batteryMinutes / 60, s.batteryMinutes % 60) : L"")
+                                              : std::wstring(L"—"));
     } else {
       line1 = PadText(s.pad);
       line2 = s.pad == PadState::NotPaired ? L"Appaire ton GamePad pour commencer."
@@ -282,8 +295,10 @@ void SettingsWindow::Layout(Canvas& c) {
     c.Text(line2, {40, y + 80, kW - 260, y + 110}, 15, pal::kTextDim);
     buttons_.push_back({{kW - 240, y + 56, kW - 40, y + 100}, kPair, L"Appairer un GamePad",
                         s.dongle == DongleState::Ready, true});
-    c.Text(L"L'appairage dissocie le GamePad de la Wii U à laquelle il était lié.", {40, y + 124, kW - 40, y + 156},
+    c.Text(L"L'appairage dissocie le GamePad de la Wii U à laquelle il était lié.", {40, y + 124, kW - 290, y + 156},
            13, pal::kTextDim);
+    buttons_.push_back({{kW - 270, y + 118, kW - 160, y + 154}, kPreview, L"Aperçu"});
+    buttons_.push_back({{kW - 150, y + 118, kW - 40, y + 154}, kDiag, L"Diagnostics"});
   }
   y += 186;
 
@@ -328,6 +343,21 @@ void SettingsWindow::Layout(Canvas& c) {
     ry += 56;
   }
   y += 146;
+
+  // ---- Virtual controller (USB/IP)
+  card = {20, y, kW - 20, y + 96};
+  c.Card(card, 14);
+  c.Text(L"Manette virtuelle (USB/IP)", {40, y + 12, 500, y + 42}, 19, pal::kText, Align::Left, true);
+  std::wstring u1 = s.usbipInstalled ? L"usbip-win2 " + s.usbipVersion + L" installé"
+                                     : L"usbip-win2 n'est pas installé : il est nécessaire au mode manette.";
+  std::wstring u2 = !s.vpadError.empty() ? L"Erreur : " + s.vpadError
+                    : s.vpadPlugged      ? L"Switch Pro Controller branchée (mode manette actif)"
+                                         : L"Switch Pro Controller branchée seulement en mode manette";
+  c.Text(u1, {40, y + 42, kW - 240, y + 66}, 14, s.usbipInstalled ? pal::kText : pal::kRed);
+  c.Text(u2, {40, y + 66, kW - 240, y + 88}, 13, pal::kTextDim);
+  buttons_.push_back({{kW - 200, y + 34, kW - 40, y + 70}, kUsbIp, s.usbipInstalled ? L"Réinstaller" : L"Installer",
+                      true, !s.usbipInstalled});
+  y += 112;
 
   // ---- Options + footer
   buttons_.push_back({{30, y, 300, y + 30}, kAutostart, L"Lancer avec Windows", true, false, true, st.autostart});

@@ -2,11 +2,13 @@
 // The PC settings window (Direct2D, custom drawn): dongle and GamePad status,
 // pairing, home-menu combination, dongle driver, app options.
 #include "app/controller.h"
+#include "app/monitor_windows.h"
 #include "ui/assets.h"
 #include "ui/gfx.h"
 
 #include <windows.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,8 @@ class SettingsWindow {
   bool tracking_ = false;
   float dpi_ = 96;
   int driverState_ = 0;  // usb::DriverState
+  std::unique_ptr<PreviewWindow> preview_;
+  std::unique_ptr<DiagWindow> diag_;
 };
 
 }  // namespace app

@@ -354,6 +354,7 @@ bool Wifi::WriteData(const std::vector<uint8_t>& buf) {
   std::lock_guard l(txMutex_);
   DWORD e = usb_->Write(epData_, buf.data(), (uint32_t)buf.size(), 1000);
   if (e) Log(std::format("émission : erreur USB {}", e));
+  else usbTxBytes += buf.size();
   return e == 0;
 }
 
@@ -441,6 +442,7 @@ void Wifi::RxThread() {
     uint32_t got = 0;
     DWORD e = usb_->GetResult(&slots[head].ov, &got, false);
     if (e == 0 && got) {
+      usbRxBytes += got;
       ParseTransfer(slots[head].buf.data(), got);
     } else if (e && e != ERROR_OPERATION_ABORTED) {
       Log(std::format("réception : erreur USB {}", e));
@@ -497,10 +499,12 @@ void Wifi::ParseTransfer(const uint8_t* p, size_t n) {
               int64_t& sent = txSentUs_[Get32(q + 8) & 0xff];
               if (sent) {
                 uint64_t us = (uint64_t)std::max<int64_t>(0, now - sent);
-                ++txLat_.count;
-                txLat_.sumUs += us;
-                txLat_.maxUs = std::max(txLat_.maxUs, us);
-                if (!(st & 0x8)) ++txLat_.notAcked;
+                for (TxLatency* t : {&txLat_, &txLatAll_}) {
+                  ++t->count;
+                  t->sumUs += us;
+                  t->maxUs = std::max(t->maxUs, us);
+                  if (!(st & 0x8)) ++t->notAcked;
+                }
                 sent = 0;
               }
             }
@@ -556,6 +560,12 @@ void Wifi::HandleData(const uint8_t* p, size_t n) {
 }  // namespace aic
 
 namespace aic {
+
+bool Wifi::SetFixedRate(uint8_t staIdx, uint16_t rateCfg) {
+  // struct me_rc_set_rate_req { u8 sta_idx; u16 fixed_rate_cfg; } (natural alignment).
+  uint8_t req[4] = {staIdx, 0, (uint8_t)rateCfg, (uint8_t)(rateCfg >> 8)};
+  return Request(0x1410, TASK_ME, req, sizeof(req), 0);
+}
 
 bool Wifi::RateInfo(uint8_t staIdx, std::string* rate, int* successPct) {
   // ME_RC_STATS_REQ / CFM (firmware rate control). Layout of the confirmation

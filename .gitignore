@@ -9,3 +9,6 @@
 
 # Vendor installer pulled from the dongle's ZeroCD (proprietary, 3 MB)
 /vendor/
+
+# Python caches
+__pycache__/
