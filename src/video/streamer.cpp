@@ -1,5 +1,6 @@
 #include "video/streamer.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -85,8 +86,18 @@ void Streamer::Run() {
   bool inited = false;
   int sinceIdr = 1 << 20, idrFails = 0, frameNo = 0, lastReset = -1000, pauseTicks = 0;
   int resetShift = 0, failStart = 0, lastKick = -100000;
+  // Budget factor that keeps each frame within its period. Encoding takes
+  // ~0.4 ms per KB: runs of 42 KB frames (fast motion) took 16-19 ms each,
+  // every frame started later than the one before, and once they were 5-11 ms
+  // late the pad asked for IDRs and refused frames (flight recordings
+  // 23:45:30 and 23:45:52, 2026-11-22): the ~1 s freezes and the pad errors.
+  // Only lowered while frames overrun; static pictures, refinement and single
+  // page changes keep the full budget.
+  double onTimeScale = 1.0;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
+  static constexpr int kIdrBytes[] = {5000, 5000, 5000, 5000};
+  static constexpr double kScale[] = {1.0, 0.7, 0.6, 0.6};
   static const int idrGap = [] {  // diagnostics: DRC_IDR_GAP (frames)
     char v[8] = {};
     return GetEnvironmentVariableA("DRC_IDR_GAP", v, sizeof(v)) ? atoi(v) : 15;
@@ -153,8 +164,6 @@ void Streamer::Run() {
         // pad could not take is what made it ask in the first place).
         // (Smaller IDRs did not help: even 1.1 KB/chunk ones were refused
         // mid-session, and they made the startup look like 144p.)
-        static constexpr int kIdrBytes[] = {5000, 5000, 5000, 5000};
-        static constexpr double kScale[] = {1.0, 0.7, 0.6, 0.6};
         if (inited && sinceIdr < 120) {
           if (!idrFails) failStart = frameNo;
           idrFails = std::min(idrFails + 1, 3);
@@ -187,13 +196,11 @@ void Streamer::Run() {
           pauseTicks = 60;  // 1 s without video, like before a connection
         }
         encp->SetIdrChunkBytes(kIdrBytes[idrFails]);
-        encp->SetBudgetScale(kScale[idrFails]);
         idrChunkBytes = kIdrBytes[idrFails];
       } else if (idrFails && sinceIdr == 600) {
         // 10 s without a request: full budgets again.
         idrFails = 0;
         encp->SetIdrChunkBytes(kIdrBytes0);
-        encp->SetBudgetScale(1.0);
         idrChunkBytes = kIdrBytes0;
       }
       ++sinceIdr;
@@ -225,9 +232,16 @@ void Streamer::Run() {
         fb += data.size();
         if (data.size() > maxChunkBytes) maxChunkBytes = data.size();
       };
+      encp->SetBudgetScale(kScale[idrFails] * onTimeScale);
       int64_t t0 = QpcNow();
       if (encp->Encode(current.data(), idr, sink)) {
         int64_t done = QpcNow();
+        if (!idr) {
+          const int64_t elapsedUs = (done - tick) * 1000000 / freq;
+          if (elapsedUs > 15000) onTimeScale = std::max(0.4, onTimeScale * 0.85);
+          else if (elapsedUs < 12500) onTimeScale = std::min(1.0, onTimeScale + 0.01);
+          onTimeScalePct = (int)(onTimeScale * 100 + 0.5);
+        }
         lastEncodeUs = (done - t0) * 1000000 / freq;
         if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
         // How late the last chunk was handed over vs. its slot (diagnostics).
