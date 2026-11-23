@@ -71,6 +71,7 @@ class Session {
   void SetDisplay(bool on, Reply cb = nullptr);
   void SetMicrophone(bool on);           // via UVC/UAC state
   void SetCamera(bool on);
+  void DiagUvc(int index, int value);   // diagnostics: one byte of the UVC/UAC state
   void SetVibration(bool on);            // through the astrm vibrate flag
   void SetTvRemoteIds(const std::array<uint8_t, 5>& id1, const std::array<uint8_t, 5>& id2);
   void IrCommand(const Bytes& payload, Reply cb);     // IRCOM (service 5, method 0x11)

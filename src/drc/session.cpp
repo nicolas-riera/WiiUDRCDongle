@@ -417,6 +417,13 @@ void Session::SetCamera(bool on) {
     uvc_[15] = on ? 1 : 0;
   });
 }
+void Session::DiagUvc(int index, int value) {
+  if (index < 0 || index >= (int)uvc_.size()) return;
+  loop_.Post([this, index, value] {
+    uvc_[index] = (uint8_t)value;
+    Log(std::format("diagnostics: UVC/UAC byte {} = 0x{:02x}", index, value));
+  });
+}
 void Session::SetTvRemoteIds(const std::array<uint8_t, 5>& id1, const std::array<uint8_t, 5>& id2) {
   Bytes p(id1.begin(), id1.end());
   p.insert(p.end(), id2.begin(), id2.end());
@@ -977,6 +984,14 @@ void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, ui
 void Session::OnVstrm(const uint8_t* p, size_t n) {
   // Camera from the pad: same vstrm framing. Reassemble one frame and hand the
   // concatenated payload over (decoding comes with the camera support).
+  {
+    static std::atomic<int> seen{0};
+    if (seen++ < 3) {
+      std::string h;
+      for (size_t i = 0; i < std::min<size_t>(n, 24); ++i) h += std::format("{:02x} ", p[i]);
+      Log(std::format("camera: packet {} bytes: {}", n, h));
+    }
+  }
   if (n < 16) return;
   uint16_t seq = (uint16_t)(((p[0] & 3) << 8) | p[1]);
   bool begin = p[2] & 0x40, end = p[2] & 0x10;

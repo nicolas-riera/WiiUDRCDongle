@@ -620,6 +620,22 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             float x = num() / video::kWidth, y = num() / video::kHeight;
             shell_->OnTouch(true, x, y);
             shell_->OnTouch(false, x, y);
+          } else if (c == "uvc" && diagShell_.size() >= 2 && dongle_) {  // uvc INDEX HEXVALUE
+            int idx = atoi(diagShell_[0].c_str()), val = (int)strtol(diagShell_[1].c_str(), nullptr, 16);
+            diagShell_.erase(diagShell_.begin(), diagShell_.begin() + 2);
+            dongle_->session().DiagUvc(idx, val);
+          } else if ((c == "cam1" || c == "cam0") && dongle_) {  // camera on / off, frames dumped to cam.bin
+            static FILE* camDump = nullptr;
+            if (c == "cam1" && !camDump) {
+              camDump = _wfopen((Settings::Dir() / L"cam.bin").c_str(), L"wb");
+              dongle_->session().onCameraFrame = [this](const std::vector<uint8_t>& f, bool idr) {
+                static int n = 0;
+                if (n++ < 5) Log(std::format("camera: frame {} bytes, idr {}", f.size(), idr));
+                uint32_t len = (uint32_t)f.size() | (idr ? 0x80000000u : 0);
+                if (camDump) fwrite(&len, 4, 1, camDump), fwrite(f.data(), 1, f.size(), camDump), fflush(camDump);
+              };
+            }
+            dongle_->session().SetCamera(c == "cam1");
           } else if (c == "snap" && !diagShell_.empty()) {
             std::string n = diagShell_.front();
             diagShell_.pop_front();
