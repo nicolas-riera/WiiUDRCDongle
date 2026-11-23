@@ -209,6 +209,9 @@ void Streamer::Run() {
   // Send phase moved while the pad refuses frames (see the stall handling).
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
   bool sweeping = false;  // the send phase moves (stall)
+  int64_t reqPhaseUs = 0;  // the pad's vsync in our period (from its IDR requests)
+  int64_t phaseTargetUs = 0;
+  int sweepStep = 0;
   uint64_t stallIdrs = 0;
   bool stallDumped = false;
   while (!stop_) {
@@ -285,30 +288,62 @@ void Streamer::Run() {
     const int64_t grid = std::min(next, tick);
     if (uint64_t rc = session_.idrRequests; rc != lastReqCount) {
       lastReqCount = rc;
+      // Where the pad's vsync falls in our period (its requests go out at
+      // its vsyncs): receive TSF vs this tick's grid TSF, modulo a period.
+      if (uint64_t rt = session_.lastIdrReqTsf; rt) {
+        const int64_t d = (int64_t)(rt - session_.TsfAtQpc(grid)) % 16683;
+        reqPhaseUs = d < 0 ? d + 16683 : d;
+      }
       if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
       lastReq = tick;
     }
-    // The pad refusing every frame, IDRs included (it asks at each of its
-    // own vsyncs; after a radio blip, or always after its video was turned
-    // off and on): it then only takes frames sent at some phase of the
-    // period, a narrow window that differs each time. Moving the send phase
-    // (chunk 0 and the stamps together) by 1.5 ms (every 0.6 s then, 0.3 s now) brought it
-    // back each time, 0.5-1.7 s after the right step (2026-11-23 19:10:38
-    // after 352 s stuck, 19:12:04, 19:12:58), where only a reconnection did
-    // before (and that shows the pad's connection error). Back to the normal
-    // phase once it has decoded for 3 s (it follows phase changes then).
-    // Each stall starts at +1.5 ms (where it most often came back: 8 of 12
-    // stalls, 2026-11-23 19:14-19:25), not where the last one ended; no step
-    // while a diagnostics cut drops the frames anyway.
-    // (Nor while the radio queue is long: frames are late then, whatever
-    // the phase.)
-    if (stallStart && tick - stallStart > freq / 4 && tick - lastPhaseStep > freq * 3 / 10 && tick - lastReq < freq / 10 &&
-        !session_.DiagCutting() && session_.TxDelayUs() < 3000) {
-      lastPhaseStep = tick;
-      phaseUs = sweeping ? (phaseUs + 1500) % 15000 : 1500;
-      ++phaseSteps;
-      sweeping = true;
-      session_.LogLine(std::format("video: pad refusing frames, send phase moved to +{:.1f} ms", phaseUs / 1000.0));
+    // The pad refusing every frame, IDRs included (after a radio blip, or
+    // always after its video was turned off and on): it then only takes a
+    // frame whose first chunk goes out between ~1.5 ms before its vsync and
+    // ~0.3 ms after (it decodes whatever the timing otherwise). Its vsync
+    // drifts against our grid (~30 ppm: its own display clock), so that
+    // window wanders around our period: moving the send phase (chunk 0 and
+    // the stamps together) brought it back where only a reconnection did
+    // before (with the pad's connection error). The pad sends its requests
+    // at its vsyncs: their receive TSF gives the window directly (2026-11-23
+    // 20:03-20:08, 26 stalls: always won with chunk 0 at vsync -1.5..+0.3 ms,
+    // vsync drifting +4.2 -> +14.1 ms in our period). So: chunk 0 at vsync
+    // -0.6 ms once it refused for 50 ms, then 0.75 ms steps around it if it
+    // still refuses. Back to the normal phase once it has decoded for 3 s
+    // (it follows phase changes then). No change while a diagnostics cut
+    // drops the frames anyway, nor while the radio queue is long (frames
+    // are late then, whatever the phase).
+    if (stallStart && tick - lastReq < freq / 10 && !session_.DiagCutting() && session_.TxDelayUs() < 3000) {
+      const int64_t baseUs = knobs.c0 >= 0 ? std::min(knobs.c0, 12000) : chunk0Delay * 1000000 / freq;
+      auto wrap = [](int64_t us) { return ((us % 16683) + 16683) % 16683; };
+      if (!sweeping && tick - stallStart > freq / 20) {
+        sweeping = true;
+        sweepStep = 0;
+        lastPhaseStep = tick;
+        phaseTargetUs = wrap(reqPhaseUs - 600 - baseUs);
+        phaseUs = phaseTargetUs;
+        ++phaseSteps;
+        session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms",
+                                     reqPhaseUs / 1000.0, phaseUs / 1000.0));
+      } else if (const int64_t fresh = wrap(reqPhaseUs - 600 - baseUs),
+                 moved = std::abs(wrap(fresh - phaseTargetUs + 8341) - 8341);
+                 sweeping && moved > 400 && tick - lastPhaseStep > freq / 10) {
+        // Its vsync moved (its display restarted: turned back on): aim again.
+        lastPhaseStep = tick;
+        sweepStep = 0;
+        phaseTargetUs = phaseUs = fresh;
+        ++phaseSteps;
+        session_.LogLine(std::format("video: pad vsync moved to +{:.2f} ms: send phase +{:.2f} ms", reqPhaseUs / 1000.0,
+                                     phaseUs / 1000.0));
+      } else if (sweeping && tick - lastPhaseStep > freq * 3 / 10) {
+        lastPhaseStep = tick;
+        ++sweepStep;  // +0.75, -0.75, +1.5, -1.5, ... ms around the target
+        const int64_t off = (int64_t)((sweepStep + 1) / 2) * 750 * (sweepStep % 2 ? 1 : -1);
+        phaseUs = wrap(phaseTargetUs + off);
+        ++phaseSteps;
+        session_.LogLine(std::format("video: pad still refusing frames (vsync at +{:.2f} ms), send phase +{:.2f} ms",
+                                     reqPhaseUs / 1000.0, phaseUs / 1000.0));
+      }
     }
     if (!stallStart && phaseUs && phaseRestoreAt && tick >= phaseRestoreAt) {
       phaseUs = 0;
@@ -338,9 +373,10 @@ void Streamer::Run() {
       std::string path = session_.DumpRecent("stall");
       if (!path.empty()) session_.LogLine("video: recording written to " + path);
     } else if (stallStart && tick - lastReq > freq / 2) {
-      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent{}",
+      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent{}, pad vsync at +{:.2f} ms",
                                    (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs,
-                                   phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : ""));
+                                   phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : "",
+                                   reqPhaseUs / 1000.0));
       stallStart = 0;
       earlyKicks = 0;
       sweeping = false;

@@ -105,9 +105,10 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
     Record(PAD_CMD, PORT_CMD, p, n);
     loop_.Post([this, b = Bytes(p, p + n)] { OnCmd(b.data(), b.size()); });
   });
-  ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
+  ip_.BindUdp(PORT_MSG, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t tsf) {
     if (n == 4 && memcmp(p, "\1\0\0\0", 4) == 0) {
       Record(50110, PORT_MSG, p, n);
+      lastIdrReqTsf = tsf;
       ++idrRequests;
       loop_.Post([this] {
         if (onIdrRequest) onIdrRequest();
