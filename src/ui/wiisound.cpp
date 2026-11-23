@@ -59,6 +59,53 @@ double EnvRate(int r) {
 
 // =================================================================== Archive
 
+// DSP-ADPCM: 8-byte frames of 14 samples; `coefs` 16 big-endian s16, `hist`
+// the two history samples.
+static void DecodeDspAdpcm(const uint8_t* coefs, const uint8_t* hist, const uint8_t* samples, uint32_t frames,
+                           int16_t* out) {
+  int16_t coef[16];
+  for (int i = 0; i < 16; ++i) coef[i] = (int16_t)U16(coefs + 2 * i);
+  int hist1 = (int16_t)U16(hist), hist2 = (int16_t)U16(hist + 2);
+  uint32_t n = 0;
+  for (const uint8_t* fr = samples; n < frames; fr += 8) {
+    int ps = fr[0], scale = 1 << (ps & 15), ci = (ps >> 4) & 7;
+    for (int k = 0; k < 14 && n < frames; ++k) {
+      int nib = (k & 1) ? (fr[1 + k / 2] & 15) : (fr[1 + k / 2] >> 4);
+      if (nib >= 8) nib -= 16;
+      int s = ((nib * scale) << 11) + coef[ci * 2] * hist1 + coef[ci * 2 + 1] * hist2;
+      s = std::clamp((s + 1024) >> 11, -32768, 32767);
+      hist2 = hist1;
+      hist1 = s;
+      out[n++] = (int16_t)s;
+    }
+  }
+}
+
+// A standalone .dsp file (Nintendo DSP-ADPCM, 96-byte big-endian header,
+// mono), played by name like the archive's sounds.
+bool Archive::AddDsp(const std::string& name, const std::filesystem::path& path) {
+  std::ifstream f(path, std::ios::binary);
+  std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (d.size() < 0x60) return false;
+  uint32_t frames = U32(d.data()), rate = U32(d.data() + 8);
+  if (U16(d.data() + 0xe) != 0 || rate < 8000 || rate > 96000 || frames == 0 ||
+      0x60 + (size_t)(frames + 13) / 14 * 8 > d.size())
+    return false;
+  auto w = std::make_unique<Wave>();
+  w->rate = (int)rate;
+  w->pcm.resize(frames);
+  DecodeDspAdpcm(d.data() + 0x1c, d.data() + 0x40, d.data() + 0x60, frames, w->pcm.data());
+  std::lock_guard l(mutex_);
+  dsps_[name] = std::move(w);
+  return true;
+}
+
+const Wave* Archive::FindDsp(const std::string& name) {
+  std::lock_guard l(mutex_);
+  auto it = dsps_.find(name);
+  return it == dsps_.end() ? nullptr : it->second.get();
+}
+
 bool Archive::Load(const std::filesystem::path& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return false;
@@ -301,24 +348,9 @@ std::unique_ptr<Wave> Archive::DecodeWave(uint32_t warItem, uint32_t index) {
     for (uint32_t i = 0; i < frames; ++i) out->pcm[i] = (int16_t)U16(samples + 2 * i);
   } else if (encoding == 0) {  // PCM8
     for (uint32_t i = 0; i < frames; ++i) out->pcm[i] = (int16_t)((int8_t)samples[i] * 256);
-  } else if (encoding == 2) {  // DSP-ADPCM: 8-byte frames of 14 samples
+  } else if (encoding == 2) {  // DSP-ADPCM
     const uint8_t* adpcm = w + ch + S32(w + ch + 12);
-    int16_t coef[16];
-    for (int i = 0; i < 16; ++i) coef[i] = (int16_t)U16(adpcm + 2 * i);
-    int hist1 = (int16_t)U16(adpcm + 34), hist2 = (int16_t)U16(adpcm + 36);
-    uint32_t n = 0;
-    for (const uint8_t* fr = samples; n < frames; fr += 8) {
-      int ps = fr[0], scale = 1 << (ps & 15), ci = (ps >> 4) & 7;
-      for (int k = 0; k < 14 && n < frames; ++k) {
-        int nib = (k & 1) ? (fr[1 + k / 2] & 15) : (fr[1 + k / 2] >> 4);
-        if (nib >= 8) nib -= 16;
-        int s = ((nib * scale) << 11) + coef[ci * 2] * hist1 + coef[ci * 2 + 1] * hist2;
-        s = std::clamp((s + 1024) >> 11, -32768, 32767);
-        hist2 = hist1;
-        hist1 = s;
-        out->pcm[n++] = (int16_t)s;
-      }
-    }
+    DecodeDspAdpcm(adpcm, adpcm + 34, samples, frames, out->pcm.data());
   } else {
     return nullptr;
   }
@@ -416,6 +448,16 @@ bool Player::TakeRequests() {
         std::lock_guard l(mutex_);
         tracks_.push_back(std::move(t));
       }
+      continue;
+    }
+    if (const Wave* w = archive_.FindDsp(name)) {  // a standalone sample
+      auto v = std::make_unique<Voice>();
+      v->wave = w;
+      v->step = (double)w->rate / kRate;
+      v->gl = v->gr = 0.6f;
+      v->env = 0;
+      std::lock_guard l(mutex_);
+      voices_.push_back(std::move(v));
       continue;
     }
     Archive::SoundRef s;

@@ -120,6 +120,13 @@ bool AccessPoint::Start(const ApSettings& s) {
   return true;
 }
 
+uint8_t AccessPoint::StationIndex() {
+  std::lock_guard l(staMutex_);
+  for (auto& [mac, st] : stations_)
+    if (st.staIdx != 0xFF) return st.staIdx;
+  return 0xFF;
+}
+
 void AccessPoint::KickStations() {
   loop_.Post([this] {
     std::vector<MacAddr> macs;

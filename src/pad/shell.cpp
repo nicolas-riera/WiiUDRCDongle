@@ -229,6 +229,7 @@ void Shell::ReleaseTarget() {
   screenThumbs_.clear();
   zoomBg_.Reset();
   blurFx_.Reset();
+  liveBlurFx_.Reset();
   dot_[0].Reset(), dot_[1].Reset();
   userPic_.Reset();
   userPicPath_.clear();  // (reloaded with the next target)
@@ -251,10 +252,23 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
   lastActivity_ = NowMs();
   displayOff_ = false;
   wakeBarUntil_ = 0;
+  const Mode wasRunning = running_;  // what ran before the pad left
   dupStreaming_ = picking_ = false;
   if (running_ != Mode::Menu) {
     running_ = Mode::Menu;
     if (host_.runningChanged) host_.runningChanged(Mode::Menu);
+  }
+  // Back soon after leaving (a forced reconnection takes ~130 ms, a radio
+  // drop a few seconds): what ran runs again, the same screen duplicated
+  // (not the screen picker), the same mode on screen.
+  if (!fresh && wasRunning == Mode::Controller) {
+    SetRunning(Mode::Controller);
+  } else if (!fresh && wasRunning == Mode::Duplicate && !dupNameRaw_.empty() && host_.listScreens) {
+    screens_ = host_.listScreens();
+    int index = -1;
+    for (int i = 0; i < (int)screens_.size(); ++i)
+      if (screens_[i].name == dupNameRaw_ && (index < 0 || i == dupIndex_)) index = i;
+    if (index >= 0) StartDuplicate(index);
   }
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
   SetMode(fresh ? start : resume);
@@ -288,6 +302,8 @@ void Shell::Disconnected() {
   transPending_ = false;
   zoomAt_ = 0;
   menuOutAt_ = 0;
+  switchAt_ = 0;
+  switchSnap_.Reset();
   sleepPendingAt_ = 0;
   confirm_.reset();
   // No pad: nothing of the pad's picture is kept (rebuilt at the next connection).
@@ -353,6 +369,8 @@ void Shell::Sleep() {
   sleeping = true;
   sleepAt_ = NowMs();
   pressed_ = -1;
+  aodFrom_ = backlightNow_;
+  aodLevel_ = backlightNow_;  // (no command until the first step down)
   ApplyBacklight();
   if (host_.sleepChanged) host_.sleepChanged(true);
   Render();
@@ -413,7 +431,7 @@ bool Shell::OverlayAnimating() const {
   bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
                         (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
-                        (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60));
+                        (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60) || switchAt_);
 }
 
 // Camera / mic popups and corner dots (Android-like), over everything.
@@ -540,8 +558,15 @@ void Shell::SetStatus(const Status& s) {
   }
   if (s.batteryAlert == 0) battAlertAt_ = 0;
   bool plugged = s.charging || s.batteryFull;
+  const bool unplugged = Plugged() && !plugged;
   if (plugged != Plugged()) lastActivity_ = NowMs();  // (plugged / unplugged: handled)
   status_ = s;
+  // Taken off the charger (or the charging stand): the pad is picked up,
+  // it wakes from sleep (not while the PC is locked).
+  if (unplugged && connected_ && asleep_ && !pcLocked_) {
+    UserActivity();
+    return;
+  }
   if (!same) Render();  // (the controller mode shows the battery too)
 }
 
@@ -563,7 +588,13 @@ void Shell::GoHome() {
   graph_ = false;
   confirm_.reset();
   powerMenu_ = false;
-  if (mode_ != Mode::Menu) host_.sound(Sfx::Cancel);
+  // In the home menu over a running mode, the combination closes it again
+  // (as "Resume" does).
+  if (mode_ == Mode::Menu && running_ != Mode::Menu && !Popup()) {
+    Activate(kRunResume);
+    return;
+  }
+  if (mode_ != Mode::Menu) host_.sound(running_ != Mode::Menu ? Sfx::HomeOpen : Sfx::Cancel);
   bool fromScreen = mode_ == Mode::Duplicate && dupStreaming_ && !picking_;
   if (mode_ == Mode::Controller || fromScreen) menuInAt_ = NowMs();
   zoomAt_ = 0;
@@ -969,7 +1000,9 @@ void Shell::OnTouch(bool down, float x, float y) {
       // Slider: dragging across the brightness steps.
       if (mode_ == Mode::Settings && hit >= kBright1 && hit < kBright1 + 5 && pressed_ >= kBright1 && pressed_ < kBright1 + 5) {
         pressed_ = focus_ = hit;
+        touchActivation = true;
         Activate(hit);
+        touchActivation = false;
         return;
       }
       pressed_ = -1;
@@ -980,8 +1013,13 @@ void Shell::OnTouch(bool down, float x, float y) {
     touchDown_ = false;
     int p = pressed_;
     pressed_ = -1;
-    if (p >= 0 && p == hit) Activate(p);
-    else Render();
+    if (p >= 0 && p == hit) {
+      touchActivation = true;  // (the touch sound already played: the "_OFF" sounds)
+      Activate(p);
+      touchActivation = false;
+    } else {
+      Render();
+    }
   }
 }
 
@@ -993,15 +1031,16 @@ void Shell::Activate(int id) {
       Toast(L"Ce mode arrive bientôt");
       return;
     }
-    host_.sound(Sfx::DecideApp);
     auto t = tileNow_.find(id);
     D2D1_RECT_F from = t != tileNow_.end() ? t->second : MenuTile(id, running_);
     SetMode(m);
+    // Opening the screen picker is a menu click; launching is the screen choice.
+    host_.sound(mode_ == Mode::Duplicate && picking_ ? Sfx::Decide : Sfx::DecideApp);
     if (mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_)) StartZoom(from);
   } else if (id == kRunResume) {
     // What runs is already behind: the menu just fades away (over the live
     // duplicated screen), or cross-fades into the controller mode.
-    host_.sound(Sfx::DecideApp);
+    host_.sound(Sfx::HomeClose);
     bool screen = running_ == Mode::Duplicate && dupStreaming_;
     SetMode(running_);
     if (screen) {
@@ -1017,7 +1056,7 @@ void Shell::Activate(int id) {
     host_.sound(Sfx::Decide);
     ChangeScreen();
   } else if (id == kRunQuit) {
-    host_.sound(Sfx::Cancel);
+    host_.sound(Sfx::Quit);
     // The duplicated screen behind fades into the floating icons (not white).
     if (running_ == Mode::Duplicate && screenUnder_) {
       ReleaseBackground();
@@ -1100,10 +1139,36 @@ void Shell::Activate(int id) {
     PopupOpened();
     focus_ = kConfirmNo;
   } else if (id >= kScreen0 && id < kScreen0 + (int)screens_.size()) {
+    const int index = id - kScreen0;
+    if (dupStreaming_ && running_ == Mode::Duplicate) {
+      // Changing the duplicated screen: the picker closes as "Resume" does;
+      // the same screen again just shows it, another one fades through
+      // black (the old screen never shows after the choice) into the new
+      // one once its first frame is there.
+      const bool same = index == dupIndex_ && screens_[index].name == dupNameRaw_;
+      host_.sound(same ? Sfx::HomeClose : Sfx::DecideApp);
+      Snapshot(switchSnap_);  // the picker as it was
+      switchSame_ = same;
+      switchAt_ = NowMs();
+      switchInAt_ = 0;
+      switchFrame_ = false;
+      transPending_ = false;
+      transAt_ = 0;
+      zoomAt_ = 0;
+      if (same) {
+        if (host_.setThumbsLive) host_.setThumbsLive(false);
+        picking_ = false;
+        SetRunning(Mode::Duplicate);
+      } else {
+        StartDuplicate(index);
+      }
+      Render();
+      return;
+    }
     host_.sound(Sfx::DecideApp);
-    D2D1_RECT_F card = ScreenCard(id - kScreen0, (int)screens_.size());
+    D2D1_RECT_F card = ScreenCard(index, (int)screens_.size());
     float cx = (card.left + card.right) / 2;
-    StartDuplicate(id - kScreen0);
+    StartDuplicate(index);
     StartZoom({cx - 96, card.top + 10, cx + 96, card.top + 118});  // from its thumbnail
   } else if (id == kPwrPadOff) {
     host_.sound(Sfx::Decide);
@@ -1201,8 +1266,11 @@ void Shell::StartDuplicate(int index) {
   picking_ = false;
   dupStreaming_ = true;
   dupName_.clear();
+  dupIndex_ = index;
+  dupNameRaw_.clear();
   if (index < (int)screens_.size()) {
     const auto& sc = screens_[index];
+    dupNameRaw_ = sc.name;
     dupName_ = sc.name.empty() || sc.name == L"Écran" ? std::format(L"Écran {}", index + 1) : sc.name;
   }
   coveredScreen_ = false;
@@ -1262,11 +1330,25 @@ void Shell::ApplyBacklight() {
   // except under a popup or while the status bar shows after waking.
   bool popup = capture_ || powerMenu_ || confirm_;
   if (asleep_ && !popup) {
-    if (aod_) host_.setBacklight(3);
+    if (aod_) {
+      // Into the always-on display the backlight steps down to 3 one level
+      // at a time with the blur-out (5, 4, 3), not at once. (DrawAod calls
+      // this every frame meanwhile; a level is sent only when it changes.)
+      constexpr int kDimMs = 1800;
+      const int64_t t = NowMs() - sleepAt_;
+      int level = 3;
+      if (t >= 0 && t < kDimMs) level = (int)std::lround(aodFrom_ + (3 - aodFrom_) * (t / (float)kDimMs));
+      if (level != aodLevel_) {
+        aodLevel_ = level;
+        host_.setBacklight(level);
+      }
+    }
     return;
   }
+  aodLevel_ = 0;
   bool fading = transPending_ || transAt_;  // (the screen fades into the controller mode first)
-  host_.setBacklight(mode_ == Mode::Controller && !popup && !wakeBarUntil_ && !zoomAt_ && !fading ? 1 : brightness_);
+  backlightNow_ = mode_ == Mode::Controller && !popup && !wakeBarUntil_ && !zoomAt_ && !fading ? 1 : brightness_;
+  host_.setBacklight(backlightNow_);
 }
 
 void Shell::EndSleep() {
@@ -1697,9 +1779,11 @@ void Shell::DrawScene(Canvas& c) {
     // the pad only through these frames meanwhile.
     float out = menuOutAt_ ? (NowMs() - menuOutAt_) / (float)kMenuOutMs : 1.f;
     if (out >= 1) menuOutAt_ = 0;
-    if (out < 1) {  // resumed: the home menu fades away (and grows a little)
+    if (switchAt_) {
+      DrawScreenSwitch(c);
+    } else if (out < 1) {  // resumed: the home menu fades away (and grows a little)
       float e = EaseOut(out);
-      DrawLiveScreen(c);
+      DrawLiveScreen(c, true, 1 - e);
       c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * (1 - e)));
       float s = 1 + 0.03f * e;
       rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {kW / 2, kH / 2}));
@@ -1723,7 +1807,7 @@ void Shell::DrawScene(Canvas& c) {
     float in = menuInAt_ ? EaseOut((NowMs() - menuInAt_) / 300.f) : 1.f;
     if (in >= 1) menuInAt_ = 0;
     if (dupStreaming_ && running_ == Mode::Duplicate) {
-      DrawLiveScreen(c);
+      DrawLiveScreen(c, true, in);  // lightly blurred: the menu's text stays readable
       c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * in));
     } else {
       DrawBackground(c);
@@ -1791,21 +1875,73 @@ void Shell::PopZoom() {
   rt_->PopAxisAlignedClip();
 }
 
-// The duplicated screen, from its latest captured frame.
-void Shell::DrawLiveScreen(Canvas& c, bool clear) {
+// The latest captured frame into screenUnder_; true if there was a new one.
+bool Shell::FetchLiveScreen() {
   std::vector<uint8_t> i420, bgra;
-  if (host_.lastScreen && host_.lastScreen(i420, screenUnderSeq_) && i420.size() == video::kI420Size) {
-    video::I420ToBgra(i420.data(), bgra);
-    if (screenUnder_)
-      screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
-    else
-      rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
-                        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
-                        screenUnder_.GetAddressOf());
+  if (!host_.lastScreen || !host_.lastScreen(i420, screenUnderSeq_) || i420.size() != video::kI420Size) return false;
+  video::I420ToBgra(i420.data(), bgra);
+  if (screenUnder_)
+    screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
+  else
+    rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
+                      D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+                      screenUnder_.GetAddressOf());
+  return true;
+}
+
+// Another screen picked while duplicating: the picker (snapshot) fades away
+// and grows a little like the home menu on "Resume". Same screen: the live
+// screen is under it. Another one: black is under it (the old screen is gone,
+// its capture stopped), and the new screen fades in from black on its first
+// frame (the host drops the old screen's frames when the capture changes).
+void Shell::DrawScreenSwitch(Canvas& c) {
+  constexpr int kOutMs = 240, kInMs = 280, kWaitMs = 2500;
+  const int64_t now = NowMs(), t = now - switchAt_;
+  if (switchSame_) {
+    DrawLiveScreen(c);
+  } else {
+    c.Clear(pal::kBlack);
+    if (FetchLiveScreen()) switchFrame_ = true;
+    if (t >= kOutMs && (switchFrame_ || t > kOutMs + kWaitMs)) {
+      if (!switchInAt_) switchInAt_ = now;
+      float k = std::min(1.f, (now - switchInAt_) / (float)kInMs);
+      if (switchFrame_ && screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH}, EaseOut(k));
+      if (k >= 1) switchAt_ = 0;
+    }
   }
+  if (t < kOutMs && switchSnap_) {
+    float e = EaseOut(t / (float)kOutMs), s = 1 + 0.03f * e;
+    rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {kW / 2, kH / 2}));
+    c.Bitmap(switchSnap_.Get(), {0, 0, kW, kH}, 1 - e);
+    rt_->SetTransform(D2D1::IdentityMatrix());
+  } else if (switchSame_) {
+    switchAt_ = 0;
+  }
+  if (!switchAt_) switchSnap_.Reset();
+  curSeen_ = false;
+}
+
+// The duplicated screen, from its latest captured frame.
+void Shell::DrawLiveScreen(Canvas& c, bool clear, float blur) {
+  FetchLiveScreen();
   if (clear) c.Clear(pal::kBlack);
   else c.Fill({0, 0, kW, kH}, pal::kBlack);
-  if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
+  if (!screenUnder_) return;
+  if (blur > 0.02f) {
+    ComPtr<ID2D1DeviceContext> dc;
+    rt_.As(&dc);
+    if (dc && !liveBlurFx_) dc->CreateEffect(CLSID_D2D1GaussianBlur, liveBlurFx_.GetAddressOf());
+    if (dc && liveBlurFx_) {
+      liveBlurFx_->SetInput(0, screenUnder_.Get());
+      liveBlurFx_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 4.f * blur);
+      liveBlurFx_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+      liveBlurFx_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED);
+      dc->DrawImage(liveBlurFx_.Get());
+      liveBlurFx_->SetInput(0, nullptr);
+      return;
+    }
+  }
+  c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
 }
 
 // Soft dots drifting slowly upwards. Straight up on purpose: the GamePad
@@ -2448,6 +2584,7 @@ void Shell::DrawAod(Canvas& c) {
   const int64_t now = NowMs();
   aodDrawn_ = now;
   const float t = (now - sleepAt_) / 1000.f;
+  if (t < 2.f) ApplyBacklight();  // (steps the backlight down into the AOD)
   if (running_ == Mode::Menu && !bgPack_.empty()) {
     // Nothing runs: the floating icons stay behind, very dark.
     DrawBackground(c);

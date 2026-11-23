@@ -41,6 +41,9 @@ class Archive {
  public:
   bool Load(const std::filesystem::path& bfsar);
   bool loaded() const { return !data_.empty(); }
+  // A standalone .dsp sample (DSP-ADPCM), then played by `name`.
+  bool AddDsp(const std::string& name, const std::filesystem::path& path);
+  const Wave* FindDsp(const std::string& name);
 
   struct SoundRef {
     uint32_t seqOffset = 0;     // start offset in the sequence data
@@ -74,6 +77,7 @@ class Archive {
   std::vector<size_t> soundInfo_, bankInfo_, warInfo_, fileInfo_;
   std::map<uint32_t, std::pair<size_t, size_t>> groupFiles_;  // file id -> (offset, size)
   std::map<int, Bank> banks_;
+  std::map<std::string, std::unique_ptr<Wave>> dsps_;
   std::mutex mutex_;
 };
 

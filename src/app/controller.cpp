@@ -35,7 +35,8 @@ constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or lev
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
-constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5;
+constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
+                   kTimerDisplayKick = 6, kTimerDiagShell = 7;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
@@ -174,7 +175,12 @@ void Controller::Start(const ui::WiiAssets& assets) {
       dongle_->session().SetDisplay(on, [this, on](bool ok, const auto& r) {
         Log(std::format("GamePad: display {} -> {} ({} bytes)", on ? "on" : "off", ok ? "ok" : "failed", r.size()));
       });
-      if (on) dongle_->video().RequestIdr();  // the decoder restarts from a key frame
+      // Back on, the pad's decoder never takes a frame again (it asks for
+      // key frames and refuses them all until a reconnection; 2026-11-23
+      // 18:17:07, 18:17:25): reconnect it right away (~130 ms, the mode
+      // resumes), instead of after 1.5 s of refusals and an error.
+      // (Once the display command had time to land.)
+      if (on) SetTimer(hwnd_, kTimerDisplayKick, 150, nullptr);
     }
   };
   h.saveBrightness = [this](int level) {
@@ -266,6 +272,13 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (!screenCap_) screenCap_ = std::make_unique<win::ScreenCapture>([this](const std::string& s) { Log(s); });
     Log("duplication : " + usb::Narrow(monitors_[i].name));
     duplicating_ = true;
+    // The previous screen's frames go (a screen change fades from black into
+    // the new screen's first frame, never back to the old one).
+    screenCap_->Stop();
+    {
+      std::lock_guard l(frameMutex_);
+      lastScreen_.clear();
+    }
     SetVirtualPad(true);
     if (!emuPad_) {  // (the emulator plays on the PC: no PC sound rerouting)
       pcAudio_->Start();
@@ -345,6 +358,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   };
   RefreshUsbIp();
   soundsPath_ = assets.menuSounds;  // (loaded when a pad connects)
+  homeSoundPaths_ = assets.homeSounds;
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
   shell_->SetSensorBar(settings_.sensorBar);
@@ -540,7 +554,49 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             shell_->DebugDuplicate(idx);
           }
         }
+        // Diagnostics: diag-shell.txt, pad input played one step every 400 ms:
+        // home, a, b, up, down, left, right, tap X Y (pad pixels), snap NAME
+        // (the pad's picture to NAME.png in the app folder), wait.
+        if (shell_) {
+          auto path = Settings::Dir() / L"diag-shell.txt";
+          if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+            char tok[64];
+            while (fscanf(f, "%63s", tok) == 1) diagShell_.push_back(tok);
+            fclose(f);
+            DeleteFileW(path.c_str());
+            SetTimer(hwnd_, kTimerDiagShell, 400, nullptr);
+          }
+        }
         if (shell_) shell_->Tick();  // clock
+      } else if (w == kTimerDiagShell) {
+        if (diagShell_.empty() || !shell_) {
+          KillTimer(hwnd_, kTimerDiagShell);
+        } else {
+          std::string c = diagShell_.front();
+          diagShell_.pop_front();
+          auto num = [&] {
+            float v = 0;
+            if (!diagShell_.empty()) v = (float)atof(diagShell_.front().c_str()), diagShell_.pop_front();
+            return v;
+          };
+          Log("diagnostics: pad input " + c);
+          if (c == "home") shell_->GoHome();
+          else if (c == "a") shell_->OnButtons(drc::BTN_A, 0);
+          else if (c == "b") shell_->OnButtons(drc::BTN_B, 0);
+          else if (c == "up") shell_->OnButtons(drc::BTN_UP, 0);
+          else if (c == "down") shell_->OnButtons(drc::BTN_DOWN, 0);
+          else if (c == "left") shell_->OnButtons(drc::BTN_LEFT, 0);
+          else if (c == "right") shell_->OnButtons(drc::BTN_RIGHT, 0);
+          else if (c == "tap") {
+            float x = num() / video::kWidth, y = num() / video::kHeight;
+            shell_->OnTouch(true, x, y);
+            shell_->OnTouch(false, x, y);
+          } else if (c == "snap" && !diagShell_.empty()) {
+            std::string n = diagShell_.front();
+            diagShell_.pop_front();
+            shell_->SaveSnapshot((Settings::Dir() / (Widen(n) + L".png")).wstring());
+          }
+        }
       } else if (w == kTimerAnim) {
         // Diagnostics (--anim): keep the picture moving without touching the pad.
         static int f = 0;
@@ -620,6 +676,13 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             shell_->SetDebugLabel(std::format(L"{} · A+V +{} ms", stepIdx, st.lead / 1000));
             Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
           }
+        }
+      } else if (w == kTimerDisplayKick) {
+        KillTimer(hwnd_, kTimerDisplayKick);
+        if (dongle_ && dongle_->session().active() && !displayOff_) {
+          Log("GamePad: display back on, reconnecting it (its decoder stays stuck after the LCD was off)");
+          dongle_->video().lastKickMs_ = GetTickCount64();  // (turned on again if it leaves for good)
+          dongle_->session().KickPad();
         }
       } else if (w == kTimerWake) {
         // The pad may only listen now and then while off: a burst every 500 ms
@@ -878,6 +941,7 @@ void Controller::OnPadConnected() {
     prevHeld_ = 0;
     prevTouch_ = false;
     comboLatched_ = false;
+    freshInput_ = true;
   }
   if (emuPad_) {
     status_.padMac = L"émulateur";
@@ -1063,6 +1127,7 @@ void Controller::LoadSounds() {
     Log("Wii U sounds: could not load the sound archive");
     return;
   }
+  for (const auto& f : homeSoundPaths_) a->AddDsp(f.stem().string(), f);  // SE_HBM_*
   auto p = std::make_unique<snd::Player>(*a);
   std::lock_guard sl(soundMutex_);
   sounds_ = std::move(a);
@@ -1181,7 +1246,8 @@ void Controller::RefreshPadStatus(bool periodic) {
     auto lat = dongle_->wifi().TakeTxLatency();
     std::string rate;
     int prob = -1;
-    if (!dongle_->wifi().RateInfo(0, &rate, &prob)) rate = "?";
+    uint8_t sta = dongle_->ap().StationIndex();  // (a new index at every association)
+    if (sta == 0xFF || !dongle_->wifi().RateInfo(sta, &rate, &prob)) rate = "?";
     Log(std::format("radio : débit {} (réussite {} %), délai d'émission moyen {} µs max {} µs sur {} paquets, {} sans ack",
                     rate, prob, lat.count ? lat.sumUs / lat.count : 0, lat.maxUs, lat.count, lat.notAcked));
   }
@@ -1231,6 +1297,12 @@ void Controller::OnInput(const drc::InputState& s) {
     } else {
       // POWER held: 1 s opens the power menu, 3 s turns the pad off (the
       // pad also cuts its power by itself after a much longer press).
+      // The press that turned the pad on may still be held when it connects:
+      // ignored (its release went to sleep: the screen came up dimmed).
+      if (freshInput_) {
+        freshInput_ = false;
+        if (s.power & drc::PWR_BUTTON) powerSince_ = GetTickCount64(), powerStage_ = 3;
+      }
       if (s.power & drc::PWR_BUTTON) {
         ULONGLONG now = GetTickCount64();
         if (!powerSince_) powerSince_ = now, powerStage_ = 0;
@@ -1274,7 +1346,14 @@ void Controller::OnInput(const drc::InputState& s) {
             post = true;
           }
           if (padAsleep_ && !motionArmed_ && stillSince_ && now - stillSince_ > 2000) motionArmed_ = true;
-          if (moved && now - lastMotionPost_ > 1000 && (!padAsleep_ || motionArmed_)) {
+          // Waking needs the pad really picked up or turned: a clear tilt held
+          // for ~0.15 s (a score that rises on each strongly moved sample and
+          // drains otherwise), not one jolt or a nudge on the table.
+          wakeScore_ = d > mag * 0.3f ? wakeScore_ + 1.0f : std::max(0.0f, wakeScore_ - 0.5f);
+          if (!padAsleep_ || !motionArmed_) wakeScore_ = 0;
+          bool wake = padAsleep_ ? motionArmed_ && wakeScore_ >= 25 : moved;
+          if (wake && now - lastMotionPost_ > 1000) {
+            wakeScore_ = 0;
             lastMotionPost_ = now;
             inEvents_.push_back({kActivityRequest, held, false, 0, 0, false});
             post = true;
@@ -1490,7 +1569,7 @@ DiagSnapshot Controller::Diag(bool rate) {
     d.power = power_;
     if (rate) {
       std::string r;
-      if (w.RateInfo(0, &r, &d.rateSuccess)) d.rate = Wide(r);
+      if (uint8_t sta = dongle_->ap().StationIndex(); sta != 0xFF && w.RateInfo(sta, &r, &d.rateSuccess)) d.rate = Wide(r);
     }
   }
   auto& v = dongle_->video();
@@ -1700,9 +1779,21 @@ void Controller::PlaySfx(pad::Sfx s) {
     case pad::Sfx::ToggleOff: name = "SE_CMN_CHECKOFF_BTN"; break;
     case pad::Sfx::Slider: name = "SE_MEN_RADIO_BTN"; break;
     case pad::Sfx::Popup: name = "SE_MEN_APPEAR_WINDOW"; break;
+    case pad::Sfx::HomeOpen: name = "SE_HBM_APPER"; break;
+    case pad::Sfx::HomeClose: name = "SE_HBM_DISAPPEAR"; break;
+    case pad::Sfx::Quit: name = "SE_CMN_FINISH"; break;
   }
-  if (name) player_->Play(name);
-  if (name) Log(std::format("sfx: {}", name));  // diagnostics (touch investigation)
+  // Activated by touch: the "_OFF" variant (no select click: the touch sound
+  // already played when the finger came down).
+  std::string full = name ? name : "";
+  if (name && shell_ && shell_->touchActivation) {
+    static const char* kWithOff[] = {"SE_CMN_DECIDE",  "SE_MEN_DECIDE_APP",   "SE_CMN_CANCEL",   "SE_CMN_CHECK_BTN",
+                                     "SE_CMN_CHECKOFF_BTN", "SE_MEN_RADIO_BTN", "SE_CMN_FINISH", "SE_HBM_DISAPPEAR"};
+    for (const char* n : kWithOff)
+      if (full == n) full += "_OFF";
+  }
+  if (name) player_->Play(full);
+  if (name) Log(std::format("sfx: {}", full));  // diagnostics (touch investigation)
 }
 
 void Controller::SetStatusMsg(const std::wstring& m) {

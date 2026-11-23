@@ -205,6 +205,7 @@ void Streamer::Run() {
   // last one of a run.
   uint64_t lastReqCount = session_.idrRequests;
   int64_t stallStart = 0, lastReq = 0;
+  int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
   uint64_t stallIdrs = 0;
   bool stallDumped = false;
   while (!stop_) {
@@ -290,10 +291,15 @@ void Streamer::Run() {
     // make it reconnect, which always clears that state (~130 ms, then ~1 s
     // to decode again). Not in a connection's first 20 s (startup loop: a
     // reconnection every 10 s, then the pad turned itself off, 2026-11-23
-    // 13:09:34, 13:17:58), at most every 10 s.
-    if (knobs.kick && stallStart && tick - stallStart > freq * 3 / 2 && frameNo > 1200 &&
-        GetTickCount64() - lastKickMs_ > 10000) {
+    // 13:09:34, 13:17:58), at most every 10 s. In those first 20 s only after
+    // 4 s of refusals (the pad's own startup refusal lasts < 0.3 s; after the
+    // dongle restarted under a pad still on, it refused everything for 17 s,
+    // 2026-11-23 18:00:04), twice at most until it decodes.
+    const bool kickEarly = frameNo <= 1200;
+    if (knobs.kick && stallStart && tick - stallStart > (kickEarly ? freq * 4 : freq * 3 / 2) &&
+        (!kickEarly || earlyKicks < 2) && GetTickCount64() - lastKickMs_ > 10000) {
       lastKickMs_ = GetTickCount64();
+      if (kickEarly) ++earlyKicks;
       ++padKicks;
       session_.LogLine("video: the pad takes no IDR, making it reconnect");
       session_.KickPad();
@@ -307,6 +313,7 @@ void Streamer::Run() {
       session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent",
                                    (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs));
       stallStart = 0;
+      earlyKicks = 0;
       if (knobs.dumps) {
         std::string path = session_.DumpRecent("recover");
         if (!path.empty()) session_.LogLine("video: recording written to " + path);
@@ -538,7 +545,14 @@ void Streamer::Run() {
       // Frame sizes follow the radio's speed (per-frame TX delay ~0.5 ms
       // with aggregation, ~1.9 ms before it), so a frame leaves within its
       // period whatever the link does.
-      const double linkScale = std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.25, 1.0);
+      // Far from the dongle the radio slows down before the TX delay shows
+      // it, then packets take up to 0.3 s and the pad stalls (kitchen test
+      // 2026-11-23 18:13: -60..-64 dBm, ~13 Mbit/s of refinement): below
+      // -55 dBm the frames shrink with the signal (-60: 70 %, -65: 40 %).
+      const int rssi = session_.StationRssi();
+      const double signalScale = rssi < 0 && rssi < -55 ? std::clamp(1.0 - (-55 - rssi) * 0.06, 0.4, 1.0) : 1.0;
+      const double linkScale =
+          std::min(signalScale, std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.25, 1.0));
       linkScalePct = (int)(linkScale * 100 + 0.5);
       encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
       const double frameCap = knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0;

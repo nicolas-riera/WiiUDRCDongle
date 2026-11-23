@@ -60,6 +60,9 @@ class AccessPoint {
   uint64_t TsfAtQpc(int64_t qpc) const;
   // Smoothed RSSI (dBm) of frames from associated stations, 0 if none yet.
   int StationRssi() const { return rssiX16_.load() / 16; }
+  // Firmware station index of the (first) associated station, 0xFF if none.
+  // It changes at every association (0, 1, 2...).
+  uint8_t StationIndex();
   // Deauthenticates every station (they reconnect by themselves).
   void KickStations();
 

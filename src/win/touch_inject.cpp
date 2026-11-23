@@ -15,6 +15,12 @@ bool TouchInjector::Inject(POINTER_FLAGS flags, POINT pt) {
   POINTER_TOUCH_INFO& t = info.touchInfo;
   t.pointerInfo.pointerType = PT_TOUCH;
   t.pointerInfo.pointerId = 0;
+  // The synthetic pointer takes its position relative to the virtual
+  // screen's top-left corner, not in screen coordinates: with a monitor
+  // above the primary one (virtual top < 0), screen coordinates landed that
+  // many pixels too high, and negative ones (on that monitor) went nowhere.
+  pt.x -= GetSystemMetrics(SM_XVIRTUALSCREEN);
+  pt.y -= GetSystemMetrics(SM_YVIRTUALSCREEN);
   t.pointerInfo.ptPixelLocation = pt;
   t.pointerInfo.pointerFlags = flags;
   t.touchFlags = TOUCH_FLAG_NONE;

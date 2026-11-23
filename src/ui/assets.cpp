@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <cstring>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -102,6 +103,55 @@ WiiAssets FindInCemu(const fs::path& hint) {
   return a;
 }
 
+// The HOME Menu's (hbm) opening / closing sounds: standalone .dsp files in
+// its Hbm.pack (an uncompressed SARC archive), extracted into `own`.
+const char* kHomeSounds[] = {"SE_HBM_APPER", "SE_HBM_DISAPPEAR", "SE_HBM_DISAPPEAR_OFF"};
+
+uint32_t Be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+uint16_t Be16(const uint8_t* p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+bool ExtractHomeSounds(const fs::path& mlc, const fs::path& own) {
+  std::error_code ec;
+  fs::path pack;
+  for (auto& e : fs::directory_iterator(mlc / "sys" / "title" / "00050030", ec)) {
+    fs::path p = e.path() / "content" / "Common" / "Package" / "Hbm.pack";
+    if (Exists(p)) {
+      pack = p;
+      break;
+    }
+  }
+  if (pack.empty()) return false;
+  std::ifstream f(pack, std::ios::binary);
+  std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  // SARC (big-endian): header 20 B, SFAT (12 B + 16 B per node), SFNT (8 B + names).
+  if (d.size() < 40 || memcmp(d.data(), "SARC", 4) != 0 || Be16(d.data() + 6) != 0xfeff) return false;
+  const size_t dataOff = Be32(d.data() + 12), sfat = 20;
+  if (memcmp(d.data() + sfat, "SFAT", 4) != 0) return false;
+  const size_t nodes = Be16(d.data() + sfat + 6), sfnt = sfat + 12 + nodes * 16;
+  if (sfnt + 8 > d.size() || dataOff > d.size()) return false;
+  int written = 0;
+  for (size_t i = 0; i < nodes; ++i) {
+    const uint8_t* n = d.data() + sfat + 12 + i * 16;
+    uint32_t attr = Be32(n + 4), start = Be32(n + 8), end = Be32(n + 12);
+    size_t nameOff = sfnt + 8 + (attr & 0xffff) * 4;
+    if (!(attr >> 24) || nameOff >= dataOff || end < start || dataOff + end > d.size()) continue;
+    std::string name((const char*)d.data() + nameOff, strnlen((const char*)d.data() + nameOff, dataOff - nameOff));
+    for (const char* want : kHomeSounds) {
+      if (name != std::string("Common/Sound/Hbm/") + want + ".dsp") continue;
+      fs::path to = own / (std::string(want) + ".dsp"), tmp = to;
+      tmp += L".part";
+      {
+        std::ofstream o(tmp, std::ios::binary);
+        o.write((const char*)d.data() + dataOff + start, end - start);
+        if (!o) continue;
+      }
+      fs::rename(tmp, to, ec);
+      if (!ec) ++written;
+    }
+  }
+  return written == (int)std::size(kHomeSounds);
+}
+
 // Copies `from` to `to` (through a temporary file: never half a file).
 bool Import(const fs::path& from, const fs::path& to) {
   if (from.empty()) return false;
@@ -119,7 +169,12 @@ bool Import(const fs::path& from, const fs::path& to) {
 WiiAssets FindWiiAssets(const fs::path& hint) {
   const fs::path own = KnownFolder(FOLDERID_RoamingAppData) / "WiiUDRCDongle" / "wiiu";
   const fs::path font = own / "CafeStd.ttf", sounds = own / "cafe_barista_men.bfsar", pack = own / "Men2.pack";
-  if (!Exists(font) || !Exists(sounds) || !Exists(pack)) {
+  auto homeSoundsThere = [&] {
+    for (const char* n : kHomeSounds)
+      if (!Exists(own / (std::string(n) + ".dsp"))) return false;
+    return true;
+  };
+  if (!Exists(font) || !Exists(sounds) || !Exists(pack) || !homeSoundsThere()) {
     WiiAssets cemu = FindInCemu(hint);
     if (cemu.found()) {
       std::error_code ec;
@@ -127,12 +182,15 @@ WiiAssets FindWiiAssets(const fs::path& hint) {
       if (!Exists(font)) Import(cemu.fontStd, font);
       if (!Exists(sounds)) Import(cemu.menuSounds, sounds);
       if (!Exists(pack)) Import(cemu.menuPack, pack);
+      if (!homeSoundsThere()) ExtractHomeSounds(cemu.mlc, own);
     }
   }
   WiiAssets a;
   if (Exists(font)) a.fontStd = font;
   if (Exists(sounds)) a.menuSounds = sounds;
   if (Exists(pack)) a.menuPack = pack;
+  for (const char* n : kHomeSounds)
+    if (fs::path p = own / (std::string(n) + ".dsp"); Exists(p)) a.homeSounds.push_back(p);
   if (a.found()) a.mlc = own;
   return a;
 }

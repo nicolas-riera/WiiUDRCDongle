@@ -281,9 +281,14 @@ void ScreenCapture::Repeat() { repeat_ = true; }
 bool ScreenCapture::MapToScreen(float x, float y, POINT* pt) const {
   float px = x * kW - dstX_, py = y * kH - dstY_;
   if (px < 0 || py < 0 || px >= dstW_ || py >= dstH_) return false;
-  int rw = mon_.rect.right - mon_.rect.left, rh = mon_.rect.bottom - mon_.rect.top;
-  pt->x = mon_.rect.left + (LONG)(px / dstW_ * rw);
-  pt->y = mon_.rect.top + (LONG)(py / dstH_ * rh);
+  // Where the monitor is now (the screens may have been rearranged since the
+  // duplication started).
+  RECT rc = mon_.rect;
+  MONITORINFO mi{sizeof(mi)};
+  if (GetMonitorInfoW(mon_.handle, &mi)) rc = mi.rcMonitor;
+  int rw = rc.right - rc.left, rh = rc.bottom - rc.top;
+  pt->x = rc.left + (LONG)(px / dstW_ * rw);
+  pt->y = rc.top + (LONG)(py / dstH_ * rh);
   return true;
 }
 

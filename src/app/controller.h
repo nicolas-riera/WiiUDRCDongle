@@ -187,6 +187,8 @@ class Controller {
   // Wii U menu sounds: loaded while a GamePad is connected only. The audio
   // threads pull under soundMutex_.
   std::filesystem::path soundsPath_;
+  std::vector<std::filesystem::path> homeSoundPaths_;
+  std::deque<std::string> diagShell_;  // diagnostics: pad input steps (diag-shell.txt)
   std::unique_ptr<snd::Archive> sounds_;
   std::unique_ptr<snd::Player> player_;
   std::mutex soundMutex_;
@@ -208,6 +210,7 @@ class Controller {
   // Motion (RX thread): wakes the sleeping pad once it has been still a moment.
   float accRef_[3]{};
   bool accInit_ = false, motionArmed_ = false;
+  float wakeScore_ = 0;
   ULONGLONG stillSince_ = 0, lastMotionPost_ = 0;
   void MaybeWakeAtStart();
   bool emu_ = false;
@@ -242,6 +245,7 @@ class Controller {
   bool prevTouch_ = false;
   int touchOff_ = 0, touchOn_ = 0;
   ULONGLONG powerSince_ = 0;  // POWER held since (RX thread)
+  bool freshInput_ = false;    // next input report is the connection's first (inMutex_)
   int powerStage_ = 0;  // reports without contact since the last touch
   float prevTx_ = 0, prevTy_ = 0;
   std::atomic<uint32_t> combo_{0};

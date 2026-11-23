@@ -237,6 +237,7 @@ public:
   void LogLine(const std::string& s) { Log(s); }
   int TxInFlight() const { return ap_.TxInFlight(); }
   int TxDelayUs() const { return ap_.TxDelayUs(); }
+  int StationRssi() const { return ap_.StationRssi(); }
   void NoteVideoStall() {
     uint64_t n = ap_.DataSinceKey();
     Log(std::format("video: pad refuses frames, {} data frames (0x{:x}) sent to it since its key", n, n));

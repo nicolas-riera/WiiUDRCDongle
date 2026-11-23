@@ -21,6 +21,8 @@ namespace pad {
 enum class Mode { Menu, Controller, Duplicate, Extend, Space, Settings };
 enum class PowerAction { PadOff, PcShutdown, PcRestart, PcSleep, PcHibernate, PcRestartNoWake };
 enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup,
+                 HomeOpen, HomeClose,  // the home menu opening over a running mode, closing back to it
+                 Quit,                 // a mode quit (as closing a Wii U system app)
                  BatteryLow, BatteryCritical };
 
 struct Status {
@@ -62,6 +64,10 @@ class Shell {
   // True while the duplicated PC screen is what the pad shows (no popup over
   // it): captured frames may go to the pad only then (read by other threads).
   std::atomic<bool> screenShown{false};
+  // True while an item activated by lifting the finger runs (UI thread): its
+  // sounds are the Wii U's touch variants ("_OFF": without the select click,
+  // which the touch already played).
+  bool touchActivation = false;
   // True while a popup (power menu, confirmation...) is up: the pad's
   // buttons and sticks then go to it, not to the virtual controller.
   std::atomic<bool> popupShown{false};
@@ -227,7 +233,17 @@ class Shell {
   Mode running_ = Mode::Menu;   // what runs (Menu = nothing)
   void SetRunning(Mode r);
   void ChangeScreen();
-  void DrawLiveScreen(ui::Canvas& c, bool clear = true);
+  // `blur` 0..1: light Gaussian blur (behind the home menu / screen picker).
+  void DrawLiveScreen(ui::Canvas& c, bool clear = true, float blur = 0);
+  ui::ComPtr<ID2D1Effect> liveBlurFx_;
+  bool FetchLiveScreen();
+  // Changing the duplicated screen (picker closing, fade through black).
+  int dupIndex_ = -1;
+  std::wstring dupNameRaw_;
+  int64_t switchAt_ = 0, switchInAt_ = 0;
+  bool switchSame_ = false, switchFrame_ = false;
+  ui::ComPtr<ID2D1Bitmap> switchSnap_;
+  void DrawScreenSwitch(ui::Canvas& c);
   // Home menu layout glide (a running mode takes the top, the others below).
   std::map<int, D2D1_RECT_F> tileFrom_, tileNow_;
   int64_t layoutAt_ = 0;
@@ -316,6 +332,8 @@ class Shell {
   bool OverlayAnimating() const;  // indicator popup or battery alert on screen
   bool asleep_ = false;
   bool aod_ = true;
+  int backlightNow_ = 4;          // level last set while awake
+  int aodFrom_ = 4, aodLevel_ = 0;  // backlight stepping down into the AOD (0 = not sent)
   bool displayOff_ = false;    // LCD turned off by command (sleep without AOD)
   bool pcLocked_ = false;
   int autoSleepMin_ = 3, autoOffMin_ = 30;
