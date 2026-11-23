@@ -84,27 +84,51 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
   }
   return float4((acc / wsum).rgb, 1);
 }
+// RGB (854x480) -> I420 laid out as one 854x720 R8 picture: rows 0-479 Y,
+// then U (427x240 = 120 rows of 854) and V. BT.601 limited range, chroma the
+// average of each 2x2 block (sited between the luma samples, as the encoder
+// assumes).
+Texture2D<float4> rgb : register(t0);
+float4 yuv(float4 pos : SV_Position) : SV_Target {
+  int2 p = int2(pos.xy);
+  if (p.y < 480) {
+    float3 c = saturate(rgb.Load(int3(p, 0)).rgb);
+    return (16 + dot(c, float3(65.481, 128.553, 24.966))) / 255;
+  }
+  int i = (p.y - 480) * 854 + p.x;
+  bool isV = i >= 427 * 240;
+  if (isV) i -= 427 * 240;
+  int2 q = int2(i % 427, i / 427) * 2;
+  float3 c = saturate(rgb.Load(int3(q, 0)).rgb) + saturate(rgb.Load(int3(q + int2(1, 0), 0)).rgb) +
+             saturate(rgb.Load(int3(q + int2(0, 1), 0)).rgb) + saturate(rgb.Load(int3(q + int2(1, 1), 0)).rgb);
+  c *= 0.25;
+  float v = isV ? dot(c, float3(112, -93.786, -18.214)) : dot(c, float3(-37.797, -74.203, 112));
+  return (128 + v) / 255;
+}
 )";
 
 struct GpuScaler {
   ComPtr<ID3D11VertexShader> vs;
-  ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11PixelShader> ps, psYuv;
   ComPtr<ID3D11Buffer> cb[2];
-  ComPtr<ID3D11Texture2D> mid, out, staging;
-  ComPtr<ID3D11ShaderResourceView> srcView, midView;
-  ComPtr<ID3D11RenderTargetView> midRtv, outRtv;
+  ComPtr<ID3D11Texture2D> mid, out, yuv, staging;
+  ComPtr<ID3D11ShaderResourceView> srcView, midView, outView;
+  ComPtr<ID3D11RenderTargetView> midRtv, outRtv, yuvRtv;
   RECT dst{};
 
   bool Init(ID3D11Device* dev, ID3D11Texture2D* src, UINT W, UINT H, RECT d) {
     dst = d;
     const int dw = d.right - d.left, dh = d.bottom - d.top;
-    ComPtr<ID3DBlob> vsb, psb;
+    ComPtr<ID3DBlob> vsb, psb, yb;
     if (FAILED(D3DCompile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "scale", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vsb, nullptr)) ||
         FAILED(D3DCompile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "scale", nullptr, nullptr, "ps", "ps_4_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psb, nullptr)))
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psb, nullptr)) ||
+        FAILED(D3DCompile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "scale", nullptr, nullptr, "yuv", "ps_4_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &yb, nullptr)))
       return false;
     if (FAILED(dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs)) ||
-        FAILED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps)))
+        FAILED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps)) ||
+        FAILED(dev->CreatePixelShader(yb->GetBufferPointer(), yb->GetBufferSize(), nullptr, &psYuv)))
       return false;
     struct Params {
       float scale;
@@ -118,20 +142,26 @@ struct GpuScaler {
     }
     D3D11_TEXTURE2D_DESC md{(UINT)dw, H, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                             D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    D3D11_TEXTURE2D_DESC od{kW, kH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
-    D3D11_TEXTURE2D_DESC sd = od;
+    D3D11_TEXTURE2D_DESC od = md;  // (float: no rounding before the YUV conversion)
+    od.Width = kW;
+    od.Height = kH;
+    D3D11_TEXTURE2D_DESC yd{kW, kH * 3 / 2, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    D3D11_TEXTURE2D_DESC sd = yd;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.BindFlags = 0;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     return SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &mid)) && SUCCEEDED(dev->CreateTexture2D(&od, nullptr, &out)) &&
-           SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &staging)) &&
+           SUCCEEDED(dev->CreateTexture2D(&yd, nullptr, &yuv)) && SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &staging)) &&
+           SUCCEEDED(dev->CreateShaderResourceView(out.Get(), nullptr, &outView)) &&
+           SUCCEEDED(dev->CreateRenderTargetView(yuv.Get(), nullptr, &yuvRtv)) &&
            SUCCEEDED(dev->CreateShaderResourceView(src, nullptr, &srcView)) &&
            SUCCEEDED(dev->CreateShaderResourceView(mid.Get(), nullptr, &midView)) &&
            SUCCEEDED(dev->CreateRenderTargetView(mid.Get(), nullptr, &midRtv)) &&
            SUCCEEDED(dev->CreateRenderTargetView(out.Get(), nullptr, &outRtv));
   }
 
-  // Scales the source into `staging` (854x480 BGRA, black around the picture).
+  // Scales the source and converts it into `staging` (854x480 I420 as one
+  // 854x720 R8 picture, black around the picture).
   void Run(ID3D11DeviceContext* ctx, UINT H) {
     ID3D11ShaderResourceView* none = nullptr;
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -158,9 +188,16 @@ struct GpuScaler {
     ctx->PSSetConstantBuffers(0, 1, cb[1].GetAddressOf());
     ctx->PSSetShaderResources(0, 1, midView.GetAddressOf());
     ctx->Draw(3, 0);
+    // YUV pass: out -> yuv.
+    ctx->OMSetRenderTargets(1, yuvRtv.GetAddressOf(), nullptr);
+    vp = {0, 0, (float)kW, (float)(kH * 3 / 2), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->PSSetShader(psYuv.Get(), nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, outView.GetAddressOf());
+    ctx->Draw(3, 0);
     ctx->PSSetShaderResources(0, 1, &none);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
-    ctx->CopyResource(staging.Get(), out.Get());
+    ctx->CopyResource(staging.Get(), yuv.Get());
   }
 };
 }  // namespace
@@ -306,10 +343,11 @@ void ScreenCapture::Run() {
                                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
           &d2);
 
-    // GPU scaling to 854x480 BGRA, then BGRA -> I420 on the CPU with 2x2
-    // averaged chroma (video::BgraToI420). The video processor's own NV12
-    // output left red/blue fringes on every edge (chroma sited/sampled off the
-    // luma, 2026-11-23); it stays as a fallback.
+    // Video processor: only for rotated screens or if the Lanczos scaler
+    // (GpuScaler, scaling and I420 conversion on the GPU) cannot be set up.
+    // It scales to 854x480 BGRA, converted on the CPU with 2x2 averaged
+    // chroma (video::BgraToI420): its own NV12 output left red/blue fringes on
+    // every edge (chroma sited/sampled off the luma, 2026-11-23).
     ComPtr<ID3D11VideoDevice> vdev;
     ComPtr<ID3D11VideoContext> vctx;
     dev.As(&vdev);
@@ -418,7 +456,8 @@ void ScreenCapture::Run() {
       LARGE_INTEGER t0;
       QueryPerformanceCounter(&t0);
       if (GetTickCount64() - costLog >= 30000) {
-        // Diagnostics: desktop update -> picture handed to the streamer.
+        // Diagnostics: desktop update -> picture handed to the streamer (mostly
+      // waiting for the GPU: the passes take 0.2-0.9 ms).
         if (costN)
           Log(std::format("screen capture: {} pictures in 30 s, processing avg {} us max {} us", costN,
                           costSum / costN, costMax));
@@ -501,8 +540,9 @@ void ScreenCapture::Run() {
         scaler.Run(ctx.Get(), H);
         D3D11_MAPPED_SUBRESOURCE sm;
         if (FAILED(ctx->Map(scaler.staging.Get(), 0, D3D11_MAP_READ, 0, &sm))) continue;
-        std::vector<uint8_t> i420;
-        video::BgraToI420((const uint8_t*)sm.pData, (int)sm.RowPitch, i420);
+        std::vector<uint8_t> i420((size_t)kW * kH * 3 / 2);
+        for (int y = 0; y < kH * 3 / 2; ++y)
+          memcpy(&i420[(size_t)y * kW], (const uint8_t*)sm.pData + (size_t)y * sm.RowPitch, kW);
         ctx->Unmap(scaler.staging.Get(), 0);
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
