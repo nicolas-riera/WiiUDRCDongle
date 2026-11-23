@@ -39,7 +39,7 @@ constexpr UINT kMsgStick = WM_APP + 15;      // left stick moved (battery graph 
 constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
-                   kTimerDiagShell = 7;
+                   kTimerDiagShell = 7, kTimerPrivacy = 8;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
@@ -520,14 +520,21 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           dongle_->video().HoldWindow(0, 200);
         }
       }
-      SetPrivacy(cam, rec);
+      // The camera indicator's animation once the video pause of the switch
+      // is over (it played during the freeze and was missed).
+      if (cam != camInUse_) SetTimer(hwnd_, kTimerPrivacy, 250, nullptr);
+      else SetPrivacy(cam, rec);
       break;
     }
     case kMsgVolume:
       ApplyPcAudioRoute();
       break;
     case kMsgCamKey:
-      if (dongle_ && dongle_->session().active()) dongle_->session().RequestCameraKeyFrame();
+      if (dongle_ && dongle_->session().active()) {
+        // (Its camera stream restarts: the pad may restart its decoder too.)
+        dongle_->session().RequestCameraKeyFrame();
+        dongle_->video().HoldWindow(0, 200);
+      }
       break;
     case kMsgStick:
       stickPosted_ = false;
@@ -611,6 +618,9 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           }
         }
         if (shell_) shell_->Tick();  // clock
+      } else if (w == kTimerPrivacy) {
+        KillTimer(hwnd_, kTimerPrivacy);
+        SetPrivacy(cam_ && cam_->inUse(), mic_ && mic_->inUse());
       } else if (w == kTimerDiagShell) {
         if (diagShell_.empty() || !shell_) {
           KillTimer(hwnd_, kTimerDiagShell);

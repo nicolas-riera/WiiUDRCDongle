@@ -100,6 +100,12 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
       0x00, 0x01, 0x00, 0x02, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
       0x40, 0x40, 0x03, 0x00, 0x2d, 0x00, 0x00, 0x01, 0x80, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00};
   std::copy(std::begin(kConsoleUvc), std::end(kConsoleUvc), uvc_.begin());
+  // Byte 16 (the camera's mode: 1 while the console's camera runs) set once
+  // for good: each change of it resets the pad's display (a black frame,
+  // sometimes a band of green garbage; the console's Mii Maker shows black
+  // at that moment). The camera then starts and stops with byte 17 alone
+  // (step by step, 2026-11-23 23:06).
+  uvc_[16] = 1;
   ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     Record(PAD_CMD, PORT_CMD, p, n);
@@ -444,46 +450,53 @@ void Session::SetMicrophone(bool on) {
 // pad's codec away from its decoder, whose reference picture is then lost
 // (the frames after showed a green garbage band, then it asked for an IDR
 // ~200 ms later); the caller sends IDRs right after.
-// Camera on / off as the console does it (capture of Mii Maker taking a
-// photo, 2026-11-23 22:50): on, it reads then sets the pad's service 4
-// value 8 (0x00020fbc; the pad says 0x000207de before the first time), then
-// UVC/UAC byte 16 0 -> 1, and once the pad has answered (~60 ms) byte 17
-// 1 -> 0; off, 16 1 -> 0 then 17 0 -> 1. Bytes 14, 15, 36 and 37 stay as
-// they are (switching those too, and 16 to 2, reset the pad's display: a
-// black flash, then a freeze of its software now and then).
+// Camera on / off (capture of the console's Mii Maker taking a photo,
+// 2026-11-23 22:50): on, it reads then sets the pad's service 4 value 8
+// (0x00020fbc; the pad says 0x000207de before the first time: the camera's
+// bitrate, its frames are twice as big after), then UVC/UAC byte 16 0 -> 1,
+// and once the pad has answered byte 17 1 -> 0; off, the reverse. Byte 16
+// stays at 1 here (see the constructor): byte 17 alone switches it. Bytes
+// 14, 15, 36, 37 stay as the console has them.
 void Session::SetCamera(bool on) {
   loop_.Post([this, on] {
-    if ((uvc_[16] != 0) == on) return;
+    if ((uvc_[17] == 0) == on) return;
     {
       std::lock_guard l(videoMutex_);
       camLastSeq_ = -1;  // (a new camera stream)
     }
-    auto first = [this, on] {
-      uvc_[16] = on ? 1 : 0;
-      camStep2_ = on ? 0 : 1;
-      if (!active_) {
-        uvc_[17] = (uint8_t)camStep2_;
-        camStep2_ = -1;
-        return;
-      }
+    auto apply = [this, on] {
+      uvc_[17] = on ? 0 : 1;
+      camStep2_ = -1;  // (a key frame request under way: superseded)
+      if (!active_) return;
       loop_.Cancel(uvcTimer_);
       SendUvcUac();
     };
     if (on && active_) {
-      Generic(4, 0x09, {}, [this, first](bool, const Bytes& r) {
+      Generic(4, 0x09, {}, [this, apply](bool, const Bytes& r) {
         std::string h;
         for (uint8_t c : r) h += std::format("{:02x} ", c);
         Log("camera: pad value 4/8 was " + h);
-        Generic(4, 0x08, {0x00, 0x02, 0x0f, 0xbc}, [first](bool, const Bytes&) { first(); });
+        Generic(4, 0x08, {0x00, 0x02, 0x0f, 0xbc}, [apply](bool, const Bytes&) { apply(); });
       });
     } else {
-      first();
+      apply();
     }
   });
 }
-// (No key frame request: the console makes none, and the one we had, byte
-// 17 back to 1 for a moment, is half of switching the camera off.)
-void Session::RequestCameraKeyFrame() {}
+// A key frame from the pad's camera (after a lost frame: the next ones refer
+// to it): its stream stopped (byte 17 to 1) and, once the pad has answered,
+// started again, which starts on one. The console never needs it (no loss
+// on its side); at most every 3 s.
+void Session::RequestCameraKeyFrame() {
+  loop_.Post([this] {
+    if (!active_ || uvc_[17] != 0 || camStep2_ >= 0 || NowMs() - lastCamKeyReq_ < 3000) return;
+    lastCamKeyReq_ = NowMs();
+    uvc_[17] = 1;
+    camStep2_ = 0;
+    loop_.Cancel(uvcTimer_);
+    SendUvcUac();
+  });
+}
 void Session::DiagUvc(int index, int value) {
   if (index < 0 || index >= (int)uvc_.size()) return;
   loop_.Post([this, index, value] {
