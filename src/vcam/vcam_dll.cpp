@@ -98,13 +98,18 @@ class Shm {
   void Requested() {
     if (m_view) InterlockedExchange64(&m_view->lastRequestTick, (LONG64)GetTickCount64());
   }
+  // The frame counter (odd while a frame is written), -1 without the section.
+  LONG Seq() const {
+    if (!m_view || m_view->magic != vcam::kMagic) return -1;
+    return InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&m_view->seq), 0, 0);
+  }
   void AddConsumer(int delta) {
     if (!m_view) return;
     volatile LONG* c = reinterpret_cast<volatile LONG*>(&m_view->consumers);
     if (InterlockedAdd(c, delta) < 0) InterlockedExchange(c, 0);
   }
   // Copies the latest fresh frame into `tmp` (kMaxFrameBytes); true if one exists.
-  bool Read(std::vector<uint8_t>& tmp, int& w, int& h) {
+  bool Read(std::vector<uint8_t>& tmp, int& w, int& h, LONG* readSeq = nullptr) {
     if (!m_view || m_view->magic != vcam::kMagic) return false;
     volatile LONG* seq = reinterpret_cast<volatile LONG*>(&m_view->seq);
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -117,6 +122,7 @@ class Shm {
         return false;
       memcpy(tmp.data(), m_view->data, size_t(w) * h * 3 / 2);
       if (InterlockedCompareExchange(seq, 0, 0) != s1) continue;
+      if (readSeq) *readSeq = s1;
       LARGE_INTEGER now, freq;
       QueryPerformanceCounter(&now);
       QueryPerformanceFrequency(&freq);
@@ -319,36 +325,53 @@ class Stream final : public IMFMediaStream2 {
     m_thread.join();
   }
   void Worker() {
+    // Each picture goes out as soon as the app has written it, at the pad's
+    // own pace (29.97 Hz, with the radio's jitter): a separate 30 Hz clock
+    // picking "the latest one" doubled some pictures and skipped others.
+    // Without pictures (the app gone), the placeholder at 30 Hz.
     MFStartup(MF_VERSION, MFSTARTUP_LITE);
-    LONGLONG next = MFGetSystemTime();
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LONG lastSeq = -1;
+    LONGLONG lastOut = 0;
     unsigned tick = 0;
     while (!m_quit) {
-      LONGLONG now = MFGetSystemTime();
-      if (now < next) {
-        Sleep(DWORD(std::max<LONGLONG>(1, (next - now) / 10000)));
-        continue;
+      if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -20000;  // 2 ms
+        SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+        WaitForSingleObject(timer, 20);
+      } else {
+        Sleep(1);
       }
-      next += kFrameDuration;
-      if (now - next > 5 * kFrameDuration) next = now + kFrameDuration;
+      const LONGLONG now = MFGetSystemTime();
+      const LONG seq = m_shm->Seq();
+      const bool fresh = seq >= 0 && !(seq & 1) && seq != lastSeq;
+      // (The app repeats its last picture every 100 ms while it has no new
+      // one; past 3 frame times without any, it is gone: placeholder, 10 a second.)
+      if (!fresh && now - lastOut < 3 * kFrameDuration) continue;
       ComPtr<IUnknown> token;
       {
         std::lock_guard<std::mutex> l(m_lock);
-        if (m_tokens.empty() || !m_queue) continue;
+        if (m_tokens.empty() || !m_queue) continue;  // (the picture waits for the app's next request)
         token = std::move(m_tokens.front());
         m_tokens.pop_front();
       }
       ComPtr<IMFSample> sample;
       ComPtr<IMFMediaBuffer> buf;
-      if (FAILED(MFCreateSample(&sample)) || FAILED(MFCreateMemoryBuffer(kOutFrameBytes, &buf)))
-        continue;
+      if (FAILED(MFCreateSample(&sample)) || FAILED(MFCreateMemoryBuffer(kOutFrameBytes, &buf))) continue;
       BYTE* p = nullptr;
       if (FAILED(buf->Lock(&p, nullptr, nullptr))) continue;
       int w = 0, h = 0;
-      if (m_shm->Read(m_tmp, w, h))
+      LONG got = -1;
+      if (m_shm->Read(m_tmp, w, h, &got)) {
         ScaleNv12(m_tmp.data(), w, h, p);
-      else
+        lastSeq = got;
+      } else {
         FillPlaceholder(p, tick);
+        lastSeq = seq;
+      }
       ++tick;
+      lastOut = now;
       buf->Unlock();
       buf->SetCurrentLength(kOutFrameBytes);
       sample->AddBuffer(buf.Get());
@@ -359,6 +382,7 @@ class Stream final : public IMFMediaStream2 {
       std::lock_guard<std::mutex> l(m_lock);
       if (m_queue) m_queue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample.Get());
     }
+    if (timer) CloseHandle(timer);
     MFShutdown();
   }
 
