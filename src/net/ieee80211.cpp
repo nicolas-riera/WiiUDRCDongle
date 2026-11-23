@@ -52,7 +52,12 @@ std::vector<uint8_t> HtCapIe() {
   uint16_t capInfo = 0x000c;  // SM power save disabled (hostapd default)
   f.push_back((uint8_t)capInfo);
   f.push_back((uint8_t)(capInfo >> 8));
-  f.push_back(0x17);  // A-MPDU: 64 KiB, 8 µs spacing
+  // A-MPDU parameters as the console: 16 KiB at most, 8 µs spacing (0x19).
+  // With 64 KiB (0x17) the pad sent its camera in aggregates 4 times bigger
+  // than to the console; hundreds of its packets came out of order (resent)
+  // and every minute or so it stopped sending anything for ~2.5 s, input
+  // included ("signal disturbed"), 2026-11-23 23:23 (console capture 22:50).
+  f.push_back(0x19);
   uint8_t mcs[16] = {0xff};  // MCS 0-7
   mcs[12] = 0x01;            // TX MCS set defined
   f.insert(f.end(), mcs, mcs + 16);
