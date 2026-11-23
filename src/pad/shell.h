@@ -210,12 +210,22 @@ class Shell {
   Mode running_ = Mode::Menu;   // what runs (Menu = nothing)
   void SetRunning(Mode r);
   void ChangeScreen();
-  void DrawLiveScreen(ui::Canvas& c);
+  void DrawLiveScreen(ui::Canvas& c, bool clear = true);
   // Home menu layout glide (a running mode takes the top, the others below).
   std::map<int, D2D1_RECT_F> tileFrom_, tileNow_;
   int64_t layoutAt_ = 0;
   int layoutKey_ = -1;
-  uint64_t menuRender_ = 0;  // render that last drew the home menu
+  bool menuWasDrawn_ = false, menuPrev_ = false;  // the previous frame showed the home menu
+  // A mode starting / resuming: its screen grows out of the button pressed,
+  // over the menu as it was.
+  ui::ComPtr<ID2D1Bitmap> zoomBg_;
+  D2D1_RECT_F zoomFrom_{};
+  int64_t zoomAt_ = 0;
+  void StartZoom(D2D1_RECT_F from);
+  bool PushZoom();  // maps the full screen into the growing rectangle
+  void PopZoom();
+  // The home menu coming over a running mode: fades and settles in.
+  int64_t menuInAt_ = 0;
   D2D1_RECT_F TileRect(int id, D2D1_RECT_F target);
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
