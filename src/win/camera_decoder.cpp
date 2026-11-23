@@ -117,6 +117,7 @@ struct CameraDecoder::Impl {
   bool ready = false, failed = false, mfStarted = false;
   uint32_t frameNum = 0, idrId = 0;
   bool haveIdr = false;
+  int failures = 0;
   int64_t pts = 0;
 
   void Log(const std::string& s) {
@@ -170,19 +171,19 @@ struct CameraDecoder::Impl {
 CameraDecoder::CameraDecoder(Logger log) : m_(std::make_unique<Impl>()) { m_->log = std::move(log); }
 CameraDecoder::~CameraDecoder() = default;
 
-bool CameraDecoder::Decode(const std::vector<uint8_t>& frame, bool idr, std::vector<uint8_t>& nv12, int& width,
-                           int& height) {
-  if (!m_->Init()) return false;
+CameraDecoder::Result CameraDecoder::Decode(const std::vector<uint8_t>& frame, bool idr, std::vector<uint8_t>& nv12,
+                                            int& width, int& height) {
+  if (!m_->Init()) return kFailed;
   if (idr) {
     m_->haveIdr = true;
     m_->frameNum = 0;
     ++m_->idrId;
   }
-  if (!m_->haveIdr) return false;  // (P frames before the first IDR: nothing to refer to)
+  if (!m_->haveIdr) return kNoPicture;  // (P frames before the first IDR: nothing to refer to)
   std::vector<uint8_t> au = WrapPadCameraFrame(frame, idr, m_->frameNum++, m_->idrId);
 
   ComPtr<IMFMediaBuffer> buf;
-  if (FAILED(MFCreateMemoryBuffer((DWORD)au.size(), &buf))) return false;
+  if (FAILED(MFCreateMemoryBuffer((DWORD)au.size(), &buf))) return kFailed;
   BYTE* p = nullptr;
   buf->Lock(&p, nullptr, nullptr);
   memcpy(p, au.data(), au.size());
@@ -195,13 +196,24 @@ bool CameraDecoder::Decode(const std::vector<uint8_t>& frame, bool idr, std::vec
   in->SetSampleDuration(333667);
   m_->pts += 333667;
   if (idr) in->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+
+  bool got = false;
   HRESULT hr = m_->mft->ProcessInput(0, in.Get(), 0);
   if (hr == MF_E_NOTACCEPTING) {
-    // (Output pending: drained below, then this frame is dropped.)
-  } else if (FAILED(hr)) {
-    return false;
+    // Output pending: take it, then give the frame again (dropping it would
+    // leave the next ones without their reference).
+    got = Drain(nv12, width, height);
+    hr = m_->mft->ProcessInput(0, in.Get(), 0);
   }
+  if (FAILED(hr)) {
+    if (m_->failures++ < 5) m_->Log(std::format("camera: decoder refused a frame (0x{:08x})", (uint32_t)hr));
+    return got ? kPicture : kFailed;
+  }
+  got |= Drain(nv12, width, height);
+  return got ? kPicture : kNoPicture;
+}
 
+bool CameraDecoder::Drain(std::vector<uint8_t>& nv12, int& width, int& height) {
   bool got = false;
   for (int guard = 0; guard < 4; ++guard) {
     MFT_OUTPUT_STREAM_INFO si{};
@@ -216,7 +228,7 @@ bool CameraDecoder::Decode(const std::vector<uint8_t>& frame, bool idr, std::vec
       ob.pSample = out.Get();
     }
     DWORD status = 0;
-    hr = m_->mft->ProcessOutput(0, 1, &ob, &status);
+    HRESULT hr = m_->mft->ProcessOutput(0, 1, &ob, &status);
     if (ob.pEvents) ob.pEvents->Release();
     if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
       m_->SetOutput();

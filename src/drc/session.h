@@ -286,6 +286,13 @@ private:
   int camFirst_ = -1, camLastSeq_ = -1;
   int64_t lastCamKeyReq_ = 0;
   uint8_t camFrameNum_ = 0;
+  // Diagnostics: silences in what the pad sends (input, mic, camera), logged
+  // when they end, to tell a radio drop (all three) from the pad pausing its
+  // microphone and camera (input going on).
+  enum Uplink { kUpInput, kUpMic, kUpCamera, kUpCount };
+  void NoteUplink(Uplink which);
+  std::atomic<int64_t> upLast_[kUpCount] = {};
+  std::atomic<int64_t> upInputMaxGap_{0};  // longest input gap since the last mic / camera silence ended
 };
 
 }  // namespace drc

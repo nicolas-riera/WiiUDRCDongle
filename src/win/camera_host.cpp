@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <format>
 
 #include "win/camera_decoder.h"
@@ -38,8 +40,12 @@ void CameraHost::PushFrame(const uint8_t* nv12, int width, int height) {
 void CameraHost::PushPadFrame(std::vector<uint8_t> frame, bool idr) {
   {
     std::lock_guard l(mutex_);
-    // Decoding late: drop what waits, back to the next IDR if needed.
-    if (padFrames_.size() > 8) padFrames_.clear();
+    // Decoding late: drop what waits, and wait for the next key frame (the
+    // following frames refer to the dropped ones).
+    if (padFrames_.size() > 8) {
+      padFrames_.clear();
+      lost_ = true;
+    }
     padFrames_.push_back({std::move(frame), idr});
   }
   cv_.notify_all();
@@ -54,15 +60,24 @@ void CameraHost::Run() {
   bool started = false;
   uint64_t absentSince = 0, lastTry = 0, lastPoll = 0;
   CameraDecoder dec(log_);
-  std::vector<uint8_t> nv12;
+  std::vector<uint8_t> nv12, held;  // held: the last good picture
+  int heldW = 0, heldH = 0;
+  uint64_t lastPushed = 0;
   bool waitIdr = false;
   uint64_t waitSince = 0, askedAt = 0;
+  // Statistics, logged every 30 s while an app uses the camera.
+  uint64_t statsAt = GetTickCount64();
+  int nFrames = 0, nShown = 0, nKeys = 0, nSkipped = 0, nFailed = 0, nHeld = 0;
+  // Flicker: frame-to-frame change of the mean brightness (and the U / V
+  // balance: white balance swings).
+  int lastY = -1, nJumps = 0, maxJump = 0, minY = 255, maxY = 0, lastU = -1, lastV = -1, maxUvJump = 0;
   for (;;) {
     bool present;
     std::deque<PadFrame> frames;
     {
       std::unique_lock l(mutex_);
-      cv_.wait_for(l, std::chrono::milliseconds(500), [&] { return stop_ || !padFrames_.empty(); });
+      cv_.wait_for(l, std::chrono::milliseconds(started ? 100 : 500),
+                   [&] { return stop_ || !padFrames_.empty(); });
       if (stop_) break;
       present = wantPresent_;
       frames.swap(padFrames_);
@@ -81,12 +96,76 @@ void CameraHost::Run() {
       else if (onNeedKeyFrame) onNeedKeyFrame();
     }
     for (auto& f : frames) {
-      if (f.idr && log_) log_(std::format("camera: key frame ({} bytes)", f.data.size()));
-      if (waitIdr && !f.idr) continue;
-      waitIdr = false;
+      ++nFrames;
+      if (f.idr) {
+        ++nKeys;
+        if (log_) log_(std::format("camera: key frame ({} bytes)", f.data.size()));
+      }
+      if (waitIdr && !f.idr) {
+        ++nSkipped;
+        continue;
+      }
+      if (f.idr) waitIdr = false;
       int w = 0, h = 0;
-      if (dec.Decode(f.data, f.idr, nv12, w, h) && started) cam.PushFrame(nv12.data(), w, h);
+      switch (dec.Decode(f.data, f.idr, nv12, w, h)) {
+        case CameraDecoder::kPicture:
+          ++nShown;
+          if (w > 0 && h > 0) {
+            uint64_t sy = 0, su = 0, sv = 0;
+            int ny = 0, nc = 0;
+            for (int y = 0; y < h; y += 8)
+              for (int x = 0; x < w; x += 8) sy += nv12[(size_t)y * w + x], ++ny;
+            const uint8_t* uv = nv12.data() + (size_t)w * h;
+            for (int y = 0; y < h / 2; y += 8)
+              for (int x = 0; x < w; x += 16) su += uv[(size_t)y * w + x], sv += uv[(size_t)y * w + x + 1], ++nc;
+            const int my = (int)(sy / ny), mu = (int)(su / nc), mv = (int)(sv / nc);
+            if (lastY >= 0) {
+              const int d = std::abs(my - lastY);
+              if (d >= 6) ++nJumps;
+              maxJump = std::max(maxJump, d);
+              maxUvJump = std::max({maxUvJump, std::abs(mu - lastU), std::abs(mv - lastV)});
+            }
+            lastY = my, lastU = mu, lastV = mv;
+            minY = std::min(minY, my), maxY = std::max(maxY, my);
+          }
+          held.swap(nv12);
+          heldW = w, heldH = h;
+          if (started) cam.PushFrame(held.data(), w, h);
+          lastPushed = GetTickCount64();
+          break;
+        case CameraDecoder::kNoPicture:
+          break;
+        case CameraDecoder::kFailed:
+          // The decoder dropped it: what follows refers to it.
+          ++nFailed;
+          if (!f.idr && !waitIdr) {
+            waitIdr = true;
+            waitSince = askedAt = GetTickCount64();
+            if (onNeedKeyFrame) onNeedKeyFrame();
+          }
+          break;
+      }
     }
+    // The pad pauses its camera now and then (and nothing comes while waiting
+    // for a key frame): the webcam shows the last picture meanwhile rather
+    // than its "no signal" pattern, as long as the pad is there.
+    if (started && present && !held.empty() && GetTickCount64() - lastPushed >= 100) {
+      cam.PushFrame(held.data(), heldW, heldH);
+      lastPushed = GetTickCount64();
+      ++nHeld;
+    }
+    if (nowMs - statsAt >= 30000) {
+      if (inUse_ && log_ && nFrames)
+        log_(std::format("camera: {} frames in 30 s, {} shown, {} key frames, {} skipped waiting for one, {} decoder "
+                         "failures, last picture repeated {} times; brightness {}..{}, {} jumps of 6+ (max {}), "
+                         "colour step max {} (U {} V {})",
+                         nFrames, nShown, nKeys, nSkipped, nFailed, nHeld, minY, maxY, nJumps, maxJump, maxUvJump, lastU,
+                         lastV));
+      statsAt = nowMs;
+      nFrames = nShown = nKeys = nSkipped = nFailed = nHeld = 0;
+      nJumps = maxJump = maxUvJump = 0, minY = 255, maxY = 0;
+    }
+    if (!present) held.clear();
     const uint64_t now = GetTickCount64();
     if (present) absentSince = 0;
     else if (!absentSince) absentSince = now;

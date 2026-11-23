@@ -20,12 +20,18 @@ class CameraDecoder {
   explicit CameraDecoder(Logger log);
   ~CameraDecoder();
 
-  // One frame from the pad. True with a decoded picture in `nv12` (stride = width).
-  bool Decode(const std::vector<uint8_t>& frame, bool idr, std::vector<uint8_t>& nv12, int& width, int& height);
+  enum Result {
+    kPicture,    // a decoded picture in `nv12` (stride = width)
+    kNoPicture,  // taken, no picture out yet (or nothing to decode it against)
+    kFailed,     // the decoder did not take it: later P frames lack their reference
+  };
+  // One frame from the pad.
+  Result Decode(const std::vector<uint8_t>& frame, bool idr, std::vector<uint8_t>& nv12, int& width, int& height);
 
   static constexpr int kWidth = 640, kHeight = 480;
 
  private:
+  bool Drain(std::vector<uint8_t>& nv12, int& width, int& height);
   struct Impl;
   std::unique_ptr<Impl> m_;
 };

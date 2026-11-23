@@ -130,6 +130,7 @@ void Session::Start(net::Ipv4 padIp) {
   active_ = true;
   vstrmInit_ = false;
   lastInputTick_ = NowMs();
+  for (auto& u : upLast_) u = 0;
   loop_.Post([this] {
     SendTime();
     FetchDeviceInfo();
@@ -190,6 +191,7 @@ void Session::OnInputPacket(const uint8_t* p, size_t n) {
     std::lock_guard l(inputRawMutex_);
     lastInputRaw_.assign(p, p + n);
   }
+  NoteUplink(kUpInput);
   InputState s;
   if (!ParseInput(p, n, device_.touch, s)) return;
   lastInputTick_ = NowMs();
@@ -230,6 +232,9 @@ void Session::SendCmd(uint16_t seq) {
         std::lock_guard l2(cmdMutex_);
         auto it2 = cmds_.find(seq);
         if (it2 == cmds_.end()) return;
+        if (it2->second.queryType == Q_UVCUAC || it2->second.retries >= 2)
+          Log(std::format("cmd: query type {} seq {} unanswered for 1 s (state {}), retry {}", it2->second.queryType, seq,
+                          it2->second.state, it2->second.retries + 1));
         if (++it2->second.retries >= kCmdMaxRetries) {
           cb = std::move(it2->second.cb);
           cmds_.erase(it2);
@@ -627,6 +632,7 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
   // Format 6 (what the pad sends for the console's UVC/UAC state): 16 kHz
   // mono s16, 256 samples every 16 ms, stamp 0.
   if (format == 6) {
+    NoteUplink(kUpMic);
     if (onMic) onMic((const int16_t*)(p + 8), size / 2, 16000, true);
     return;
   }
@@ -1022,6 +1028,25 @@ void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, ui
   } while (left);
 }
 
+void Session::NoteUplink(Uplink which) {
+  const int64_t now = NowMs();
+  const int64_t last = upLast_[which].exchange(now);
+  if (!last) return;
+  const int64_t gap = now - last;
+  if (which == kUpInput) {
+    if (gap > upInputMaxGap_) upInputMaxGap_ = gap;
+    if (gap >= 150) Log(std::format("pad uplink: no input for {} ms", gap));
+    return;
+  }
+  // (The mic and camera stop for good when switched off: a silence over 10 s is that.)
+  if (gap < 200 || gap > 10000) return;
+  const int64_t other = upLast_[which == kUpMic ? kUpCamera : kUpMic];
+  Log(std::format("pad uplink: {} silent for {} ms (input meanwhile: longest gap {} ms; {} {})",
+                  which == kUpMic ? "microphone" : "camera", gap, upInputMaxGap_.exchange(0),
+                  which == kUpMic ? "camera last heard" : "microphone last heard",
+                  other ? std::format("{} ms ago", now - other) : std::string("never")));
+}
+
 void Session::OnVstrm(const uint8_t* p, size_t n) {
   // Camera from the pad: same vstrm framing. Reassemble one frame and hand the
   // concatenated payload over (decoding comes with the camera support).
@@ -1034,6 +1059,7 @@ void Session::OnVstrm(const uint8_t* p, size_t n) {
     }
   }
   if (n < 16) return;
+  NoteUplink(kUpCamera);
   uint16_t seq = (uint16_t)(((p[0] & 3) << 8) | p[1]);
   bool begin = p[2] & 0x40, end = p[2] & 0x10;
   size_t sz = ((size_t)(p[2] & 7) << 8) | p[3];
