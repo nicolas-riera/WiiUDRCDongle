@@ -156,6 +156,7 @@ std::wstring Dur(int minutes) {
 }
 
 constexpr int kAnimMs = 450;  // charging animation step
+constexpr int kPopOutMs = 200, kSleepFadeMs = 650;
 constexpr int kTransMs = 220, kPopupMs = 200, kBgFadeMs = 700, kZoomMs = 340, kMenuOutMs = 280;
 
 // Wii U look: dark grey ink, translucent white panels over the floating
@@ -288,7 +289,21 @@ void Shell::Snapshot(ComPtr<ID2D1Bitmap>& into) {
 }
 
 void Shell::Sleep() {
-  if (asleep_ || (capture_ && !pcLocked_)) return;
+  if (asleep_ || (capture_ && !pcLocked_) || sleepPendingAt_) return;
+  if (Popup() && connected_) {
+    // The popups (power menu...) fade away first, then the screen goes to
+    // sleep without them (Tick).
+    BeginPopupClose();
+    if (powerMenu_) focus_ = powerReturnFocus_;
+    graph_ = false;
+    confirm_.reset();
+    powerMenu_ = false;
+    capture_ = false;
+    sleepPendingAt_ = NowMs() + kPopOutMs + 20;
+    ApplyBacklight();
+    Render();
+    return;
+  }
   // What was on screen blurs away into the always-on display.
   sleepSnap_.Reset();
   if (ShowingScreen()) {
@@ -365,7 +380,6 @@ void Shell::SetPrivacy(bool camera, bool mic) {
 
 namespace {
 constexpr int kIndGrowMs = 260, kIndHoldMs = 2000, kIndShrinkMs = 420, kIndFadeMs = 300, kAlertMs = 4500;
-constexpr int kPopOutMs = 200, kSleepFadeMs = 650;
 }
 
 bool Shell::OverlayAnimating() const {
@@ -981,6 +995,11 @@ void Shell::Activate(int id) {
     ChangeScreen();
   } else if (id == kRunQuit) {
     host_.sound(Sfx::Cancel);
+    // The duplicated screen behind fades into the floating icons (not white).
+    if (running_ == Mode::Duplicate && screenUnder_) {
+      ReleaseBackground();
+      bgFrom_ = screenUnder_;
+    }
     int tile = (int)running_ - 1;
     SetRunning(Mode::Menu);
     focus_ = tile;
@@ -1129,7 +1148,7 @@ void Shell::Activate(int id) {
 }
 
 void Shell::Back() {
-  if (Popup()) BeginPopupClose();
+  if (Popup()) BeginPopupClose(/*topOnly=*/true);
   if (confirm_ || graph_) {
     confirm_.reset();
     graph_ = false;
@@ -1203,7 +1222,7 @@ void Shell::ShowPowerMenu() {
   lastActivity_ = NowMs();
   confirm_.reset();
   graph_ = false;
-  if (!powerMenu_) powerReturnFocus_ = focus_, PopupOpened();
+  if (!powerMenu_) powerReturnFocus_ = focus_, PopupOpened(), powerAt_ = popupAt_;
   powerMenu_ = true;
   focus_ = kPwrPadOff;
   host_.sound(Sfx::Popup);
@@ -1260,8 +1279,8 @@ void Shell::PopupOpened() { popupAt_ = NowMs(); }
 
 // Popup card: scales up from 94 % (or slides up: the power menu, from its
 // button) and fades in; the dim behind fades too.
-void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide) {
-  float a = EaseOut((NowMs() - popupAt_) / (float)kPopupMs);
+void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide, int64_t at) {
+  float a = EaseOut((NowMs() - (at < 0 ? popupAt_ : at)) / (float)kPopupMs);
   if (dimAlpha) *dimAlpha *= a;
   float k = 0.94f + 0.06f * a;
   D2D1_POINT_2F ctr{(card.left + card.right) / 2, (card.top + card.bottom) / 2};
@@ -1282,35 +1301,37 @@ void Shell::Dim(Canvas& c, float alpha) {
 
 // The popups about to close are drawn once, alone (no dim, no status bar),
 // into a layer that fades out over the live screen (Draw).
-void Shell::BeginPopupClose() {
+void Shell::BeginPopupClose(bool topOnly) {
   if (!Popup() || !rt_ || !connected_) return;
+  topOnly = topOnly && powerMenu_ && (confirm_ || graph_);
   ComPtr<ID2D1BitmapRenderTarget> brt;
   if (FAILED(rt_->CreateCompatibleRenderTarget(brt.GetAddressOf()))) return;
   brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
   ComPtr<ID2D1RenderTarget> main = rt_;
   rt_ = brt;
   auto cur = std::make_tuple(curTarget_, curTargetRadius_, curSeen_);
-  int64_t opened = popupAt_;
-  popupAt_ = 0;  // (fully open)
+  int64_t opened = popupAt_, powerOpened = powerAt_;
+  popupAt_ = powerAt_ = 0;  // (fully open)
   layerOnly_ = true;
   brt->BeginDraw();
   brt->Clear(D2D1::ColorF(0, 0));
   {
     Canvas c(brt.Get());
     if (graph_) DrawBatteryGraph(c);
-    if (powerMenu_) DrawPowerMenu(c);
+    if (powerMenu_ && !topOnly) DrawPowerMenu(c);
     if (confirm_) DrawConfirm(c);
     if (capture_) DrawCapture(c);
   }
   bool ok = SUCCEEDED(brt->EndDraw());
   layerOnly_ = false;
-  popupAt_ = opened;
+  popupAt_ = opened, powerAt_ = powerOpened;
   std::tie(curTarget_, curTargetRadius_, curSeen_) = cur;
   rt_ = main;
   popOut_.Reset();
   if (ok && SUCCEEDED(brt->GetBitmap(popOut_.GetAddressOf()))) {
     popOutAt_ = NowMs();
     popOutSlide_ = powerMenu_ && !confirm_;
+    popOutDim_ = topOnly ? 0.45f : 0.f;
   }
   transPending_ = false;
 }
@@ -1365,6 +1386,11 @@ void Shell::Tick() {
     if (host_.powerAction) host_.powerAction(PowerAction::PadOff);
     return;
   }
+  if (sleepPendingAt_ && now >= sleepPendingAt_) {
+    sleepPendingAt_ = 0;
+    Sleep();
+    return;
+  }
   if (sleepMs && !asleep_ && !capture_ && AutoSleepScreen() && now - lastActivity_ >= sleepMs) {
     Sleep();
     return;
@@ -1413,6 +1439,7 @@ void Shell::ScheduleWake() {
   if (autoSleepMin_ && !asleep_ && AutoSleepScreen()) next = std::min(next, lastActivity_ + autoSleepMin_ * 60000LL);
   if (autoOffMin_ && !Plugged()) next = std::min(next, lastActivity_ + autoOffMin_ * 60000LL);
   if (asleep_) next = std::min(next, now + 1000);  // clock
+  if (sleepPendingAt_) next = std::min(next, sleepPendingAt_);
   if (next != INT64_MAX) host_.wakeIn((int)std::max<int64_t>(10, next - now));
 }
 
@@ -1550,6 +1577,9 @@ void Shell::Draw(Canvas& c) {
       if (!Popup()) {
         c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * (1 - e)));
         if (barWanted_) DrawStatusBarAt(c);  // (not dimmed)
+      } else if (popOutDim_ > 0) {  // its dim over the popup staying
+        c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, popOutDim_ * (1 - e)));
+        if (barWanted_) DrawStatusBarAt(c);
       }
       D2D1_POINT_2F ctr{kW / 2, kH / 2};
       rt_->SetTransform(popOutSlide_ ? D2D1::Matrix3x2F::Translation(0, 30 * e)
@@ -1816,16 +1846,24 @@ void Shell::StepAnim() {
 void Shell::DrawBackground(Canvas& c) {
   const int64_t now = NowMs();
   bgDrawn_ = true;
-  c.VGradient({0, 0, kW, kH}, pal::Rgb(0xf8f9f9), pal::Rgb(0xedeff0));
-  if (bgPack_.empty()) {
+  // Fading in over what was behind before (the duplicated screen just quit,
+  // as it was shown: dimmed), else from white.
+  auto base = [&] {
+    if (bgFrom_) {
+      c.Bitmap(bgFrom_.Get(), {0, 0, kW, kH});
+      c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f));
+    } else {
+      c.VGradient({0, 0, kW, kH}, pal::Rgb(0xf8f9f9), pal::Rgb(0xedeff0));
+    }
+  };
+  if (bgPack_.empty() || (bg_ && bg_->failed())) {
+    bgFrom_.Reset();
+    base();
     DrawParticles(c);
     return;
   }
+  base();
   if (!bg_) bg_ = std::make_unique<FloatBackground>();
-  if (bg_->failed()) {
-    DrawParticles(c);
-    return;
-  }
   if (!bg_->ready()) {
     bg_->Start(bgPack_);
     return;
@@ -1849,17 +1887,21 @@ void Shell::DrawBackground(Canvas& c) {
                       bgBitmap_.GetAddressOf());
   else
     bgBitmap_->CopyFromMemory(nullptr, bgPixels_.data(), stride);
-  if (bgBitmap_) c.Bitmap(bgBitmap_.Get(), {0, 0, kW, kH}, EaseOut((now - bgReadyAt_) / (float)kBgFadeMs));
+  float in = EaseOut((now - bgReadyAt_) / (float)kBgFadeMs);
+  if (bgBitmap_) c.Bitmap(bgBitmap_.Get(), {0, 0, kW, kH}, in);
+  if (in >= 1) bgFrom_.Reset();
 }
 
 void Shell::ReleaseBackground() {
   bgLast_ = 0;
+  bgFrom_.Reset();
   if (!bg_ && !bgBitmap_) return;
   bg_.reset();
   bgBitmap_.Reset();
   std::vector<uint8_t>().swap(bgPixels_);
   bgReadyAt_ = 0;
   bgLast_ = 0;
+  bgFrom_.Reset();
 }
 
 // Wii U selection frame: cyan, softly glowing and pulsing; glides to the new
@@ -2326,11 +2368,11 @@ void Shell::DrawBatteryGraph(Canvas& c) {
 
 void Shell::DrawPowerMenu(Canvas& c) {
   D2D1_RECT_F card = PowerCard();
-  if (!confirm_) {
-    Dim(c, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
-    DrawStatusBar(c);  // not dimmed
-    PushPopupAnim(card, nullptr, true);
-  }
+  // Under a confirmation it stays as it is (its dim too); the confirmation
+  // dims it a little more.
+  Dim(c, 0.45f * EaseOut((NowMs() - powerAt_) / (float)kPopupMs));
+  DrawStatusBar(c);  // not dimmed
+  if (!confirm_) PushPopupAnim(card, nullptr, true, powerAt_);
   Glass(c, card, 18, false, 0.94f);
   c.Text(L"GamePad", {card.left + 20, card.top + 10, card.right - 20, card.top + 36}, 13, pal::kTextDim, Align::Left, true);
   float sep = PowerRow(2).top - 30;

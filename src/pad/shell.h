@@ -342,14 +342,19 @@ class Shell {
   void BeginTransition() { transPending_ = true, transMs_ = 0, transForward_ = false; }
   // Popups scale and fade in.
   int64_t popupAt_ = 0;
+  int64_t powerAt_ = 0;  // the power menu's own opening (a confirmation opens over it)
+  int64_t sleepPendingAt_ = 0;  // sleep once the popups have faded away
+  float popOutDim_ = 0;  // closing over another popup: its own dim fades too
+  ui::ComPtr<ID2D1Bitmap> bgFrom_;  // the floating icons fade in over this (the quit duplicated screen)
   void PopupOpened();
-  void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide = false);
+  void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide = false, int64_t at = -1);
   // Closing popups fade (and slide) out: drawn once into a layer.
   ui::ComPtr<ID2D1Bitmap> popOut_;
   int64_t popOutAt_ = 0;
   bool popOutSlide_ = false;
   bool layerOnly_ = false;  // drawing that layer: no dim, no status bar
-  void BeginPopupClose();
+  // `topOnly`: only the confirmation / graph closes (the power menu stays).
+  void BeginPopupClose(bool topOnly = false);
   void Dim(ui::Canvas& c, float alpha);
   void PopPopupAnim();
   int64_t toastAt_ = 0;
