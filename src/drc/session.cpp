@@ -262,12 +262,12 @@ void Session::OnCmd(const uint8_t* p, size_t n) {
   if (cb) cb(true, payload);
 }
 
-void Session::Generic(uint8_t service, uint8_t method, const Bytes& payload, Reply cb) {
+void Session::Generic(uint8_t service, uint8_t method, const Bytes& payload, Reply cb, uint8_t flags) {
   Bytes g(12, 0);
   g[0] = 0x7e;
   g[1] = 0x01;
   g[3] = 0x08;  // final fragment
-  g[5] = 0x40;  // query flag
+  g[5] = flags;  // 0x40: query
   g[6] = service;
   g[7] = method;
   g[10] = (uint8_t)(payload.size() >> 8);
@@ -373,7 +373,12 @@ void Session::FetchDeviceInfo() {
 
 void Session::SetBrightness(int level) { Generic(5, 0x14, {(uint8_t)std::clamp(level, 1, 5)}); }
 void Session::SetSensorBar(bool on) { Generic(5, 0x01, {(uint8_t)(on ? 1 : 0)}); }
-void Session::PowerOff() { Generic(4, 0x01, {0x06}); }
+// As the console does (last command of a session it ends, decrypted capture
+// 2026-11-22): service 4 method 0x1a with flags 0x42. The pad then keeps
+// listening for the wake frame and the HOME button turns it back on.
+// (Service 4 method 0x01 payload 6, used before, is a deeper off: no wake on
+// WLAN, HOME only blinks the power LED red, only the power button works.)
+void Session::PowerOff() { Generic(4, 0x1a, {}, nullptr, 0x42); }
 void Session::SetDisplay(bool on, Reply cb) {
   Generic(5, 0x08, {(uint8_t)(on ? 1 : 0)}, std::move(cb));
   Generic(5, 0x0a, {(uint8_t)(on ? 1 : 0)});

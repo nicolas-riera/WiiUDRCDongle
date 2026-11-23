@@ -61,7 +61,7 @@ class Session {
   std::function<void()> onTimeout;  // no input for a while
 
   // ---- commands
-  void Generic(uint8_t service, uint8_t method, const Bytes& payload, Reply cb = nullptr);
+  void Generic(uint8_t service, uint8_t method, const Bytes& payload, Reply cb = nullptr, uint8_t flags = 0x40);
   void SetBrightness(int level);         // 1..5
   void SetSensorBar(bool on);
   void PowerOff();
