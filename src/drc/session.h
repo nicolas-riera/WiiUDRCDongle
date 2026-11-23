@@ -121,7 +121,7 @@ class Session {
   uint64_t TsfAtQpc(int64_t qpc) const;  // radio TSF estimate (µs)
   const DeviceInfo& device() const { return device_; }
   std::atomic<uint64_t> idrRequests{0}, audioPackets{0};  // diagnostics
-  std::atomic<uint64_t> cameraFramesLost{0};  // camera frames with a packet missing
+  std::atomic<uint64_t> cameraFramesLost{0}, cameraPacketsLate{0};  // camera frames with a packet missing
   // The pad's camera frames (diagnostics: its clock vs ours): the capture
   // stamp of the last one (pad TSF, low 32 bits), its receive TSF, a count.
   std::atomic<uint32_t> camFrameTs{0};
@@ -289,8 +289,15 @@ private:
   int64_t videoTail_ = 0;  // due time (QPC) of the last vstrm packet queued
   std::atomic<bool> replaying_{false};
   std::thread replayThread_;
-  std::map<uint16_t, Bytes> camPackets_;
-  int camFirst_ = -1, camLastSeq_ = -1;
+  // Camera reassembly, tolerant of packets arriving out of order.
+  struct CamPkt {
+    Bytes data;
+    bool begin, end, idr;
+    int64_t at;  // NowMs on arrival
+  };
+  std::map<uint16_t, CamPkt> camPkts_;
+  int camNext_ = -1, camHigh_ = -1;  // seq of the next frame's first packet; highest seq seen
+  void ResetCamera() { camPkts_.clear(), camNext_ = camHigh_ = -1; }
   int64_t lastCamKeyReq_ = 0;
   int camStep2_ = -1;  // byte 17's value to send once the pad answered the first step of a camera switch
   uint8_t camFrameNum_ = 0;

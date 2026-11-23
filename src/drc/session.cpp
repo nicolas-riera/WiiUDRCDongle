@@ -487,7 +487,7 @@ void Session::SetCamera(bool on) {
     if ((uvc_[17] == 0) == on) return;
     {
       std::lock_guard l(videoMutex_);
-      camLastSeq_ = -1;  // (a new camera stream)
+      ResetCamera();  // (a new camera stream)
     }
     auto apply = [this, on] {
       uvc_[17] = on ? 0 : 1;
@@ -1126,42 +1126,69 @@ void Session::OnVstrm(const uint8_t* p, size_t n, uint64_t tsf) {
   bool idr = false;
   for (int i = 8; i < 16; ++i)
     if (p[i] == 0x80) idr = true;
-  // A frame missing a packet, or a frame missing altogether (its first
-  // packet's seq not following the last frame's end), breaks the pad's P
-  // frame chain: the next ones decode against a picture we don't have.
+  // Frames are put together from their packets by seq, whatever order they
+  // come in (with aggregation a packet can come after the next ones: a frame
+  // was counted lost when its last packet came before a middle one). A
+  // packet still missing 60 ms after later ones came is lost: the frame is
+  // dropped, and the next ones decode against a picture we don't have.
   bool lost = false;
+  std::vector<std::pair<Bytes, bool>> out;
   {
     std::lock_guard l(videoMutex_);
+    const int64_t now = NowMs();
+    auto ahead = [](int from, int to) { return (to - from + 1024) % 1024; };  // distance from -> to
     if (begin) {
       camFrameTs = (uint32_t)p[4] << 24 | (uint32_t)p[5] << 16 | (uint32_t)p[6] << 8 | p[7];
       camFrameRxTsf = tsf;
       ++camFrames;
-      if (camLastSeq_ >= 0 && seq != (camLastSeq_ + 1) % 1024 && !idr) lost = true;
-      camPackets_.clear();
-      camFirst_ = seq;
     }
-    if (camFirst_ >= 0) {
-      camPackets_[seq] = Bytes(p + 16, p + 16 + sz);
-      if (end) {
-        Bytes frame;
-        bool complete = true;
-        for (int s = camFirst_;; s = (s + 1) % 1024) {
-          auto it = camPackets_.find((uint16_t)s);
-          if (it == camPackets_.end()) {
-            complete = false;
-            break;
-          }
-          frame.insert(frame.end(), it->second.begin(), it->second.end());
-          if (s == seq) break;
+    if (camHigh_ >= 0 && ahead(camHigh_, seq) >= 512) ++cameraPacketsLate;  // (behind the highest seen)
+    else camHigh_ = seq;
+    if (camPkts_.size() > 400) ResetCamera();
+    camPkts_[seq] = {Bytes(p + 16, p + 16 + sz), begin, end, idr, now};
+    if (camNext_ < 0 && begin) camNext_ = seq;
+    while (camNext_ >= 0) {
+      // The frame starting at camNext_, if all there.
+      Bytes frame;
+      int s = camNext_, last = -1;
+      bool frameIdr = false;
+      for (int k = 0; k < 64; ++k, s = (s + 1) % 1024) {
+        auto it = camPkts_.find((uint16_t)s);
+        if (it == camPkts_.end() || (k == 0 && !it->second.begin) || (k > 0 && it->second.begin)) break;
+        if (k == 0) frameIdr = it->second.idr;
+        frame.insert(frame.end(), it->second.data.begin(), it->second.data.end());
+        if (it->second.end) {
+          last = s;
+          break;
         }
-        camFirst_ = -1;
-        camLastSeq_ = seq;
-        if (!complete) lost = true;
-        else if (!lost && onCameraFrame) onCameraFrame(frame, idr);
-        else if (lost && idr && onCameraFrame) onCameraFrame(frame, idr), lost = false;
       }
+      if (last >= 0) {
+        for (int t = camNext_;; t = (t + 1) % 1024) {
+          camPkts_.erase((uint16_t)t);
+          if (t == last) break;
+        }
+        out.emplace_back(std::move(frame), frameIdr);
+        camNext_ = (last + 1) % 1024;
+        continue;
+      }
+      // Incomplete: wait, unless a packet came 60 ms ago and the hole is still
+      // there. Then skip to the next frame's first packet.
+      int64_t oldest = now;
+      for (auto& [q, pk] : camPkts_) oldest = std::min(oldest, pk.at);
+      if (now - oldest < 60) break;
+      int best = -1, bestD = 1024;
+      for (auto& [q, pk] : camPkts_) {
+        const int d = ahead(camNext_, q);
+        if (pk.begin && d > 0 && d < bestD) best = q, bestD = d;
+      }
+      if (best < 0) break;
+      for (int t = camNext_; t != best; t = (t + 1) % 1024) camPkts_.erase((uint16_t)t);
+      camNext_ = best;
+      lost = true;
     }
   }
+  if (onCameraFrame)
+    for (auto& [f, i] : out) onCameraFrame(f, i);
   if (lost) {
     ++cameraFramesLost;
     if (onCameraFrameLost) onCameraFrameLost();

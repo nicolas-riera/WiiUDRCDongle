@@ -1337,8 +1337,10 @@ void Controller::RefreshPadStatus(bool periodic) {
     lastTxHist_ = hist;
     uint64_t bytes = v.bytesSent - lastStreamBytes_;
     lastStreamBytes_ = v.bytesSent;
-    if (const uint64_t lost = dongle_->session().cameraFramesLost.exchange(0); lost)
-      Log(std::format("camera: {} frames lost on the way (a packet missing)", lost));
+    if (const uint64_t lost = dongle_->session().cameraFramesLost.exchange(0),
+                       late = dongle_->session().cameraPacketsLate.exchange(0);
+        lost || late)
+      Log(std::format("camera: {} frames lost on the way (a packet missing), {} packets came out of order", lost, late));
     Log(std::format("flux : débit {} kbit/s, image max {} o, tranche max {} o", bytes * 8 / 5000,
                     v.maxFrameBytes.exchange(0), v.maxChunkBytes.exchange(0)));
     Log(std::format("flux : {} envoyées, {} encodées, {} IDR ({} ignorées), {} demandes IDR, encodage max {} µs, "
