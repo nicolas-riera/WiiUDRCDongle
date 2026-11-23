@@ -400,9 +400,7 @@ bool Player::TakeRequests() {
         // Battery low: two soft notes going down a fourth.
         {"@BATTERY_LOW", "SE_SET_ATTENTION_DRC", {0x81, 12, 76, 124, 9, 0x80, 4, 71, 116, 18, 0xff}},
         // Battery critical: three notes going down, twice.
-        {"@BATTERY_CRITICAL", "SE_SET_ATTENTION_DRC",
-         {0x81, 12, 79, 127, 6, 0x80, 2, 75, 122, 6, 0x80, 2, 71, 118, 12, 0x80, 16, 79, 120, 6, 0x80, 2, 75, 114, 6, 0x80, 2,
-          71, 110, 16, 0xff}},
+        {"@BATTERY_CRITICAL", "SE_SET_ATTENTION_DRC", {0x81, 12, 79, 127, 6, 0x80, 2, 75, 122, 6, 0x80, 2, 71, 118, 16, 0xff}},
     };
     if (!name.empty() && name[0] == '@') {
       for (auto& c : kCustom) {

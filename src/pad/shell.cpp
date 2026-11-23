@@ -268,7 +268,7 @@ bool Shell::OverlayAnimating() const {
   auto busy = [&](const Indicator& i) {
     return i.at && (i.on ? now - i.at < kIndGrowMs + kIndHoldMs + kIndShrinkMs : now - i.at < kIndFadeMs);
   };
-  bool barMoving = barOffset_ > -kBarH - 1 && barOffset_ < 0;
+  bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
                         (dotOffAt_ && now - dotOffAt_ < kIndFadeMs));
 }
@@ -297,7 +297,7 @@ void Shell::DrawIndicators(Canvas& c) {
     if (!d.ind.at || !d.ind.on) continue;
     const float t = (float)(now - d.ind.at);
     if (t >= kSettleMs) continue;
-    float tw = c.TextWidth(d.text, 15) + 70;
+    float tw = c.TextWidth(d.text, 15) + 50;
     D2D1_RECT_F pill = d.top ? D2D1_RECT_F{d.origin.x - tw / 2, 8, d.origin.x + tw / 2, 42}
                              : D2D1_RECT_F{d.origin.x - tw / 2, kH - 42, d.origin.x + tw / 2, kH - 8};
     D2D1_RECT_F seed = d.top ? D2D1_RECT_F{d.origin.x - 5, 3, d.origin.x + 5, 13}
@@ -326,9 +326,9 @@ void Shell::DrawIndicators(Canvas& c) {
     bool isPill = r.right - r.left > 20;
     if (isPill) {
       c.Fill(r, pal::Rgb(0x1e1e1e, 0.86f), rad);
-      c.Circle({r.left + rad + 4, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
+      c.Circle({r.left + rad, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
       if (textA > 0)
-        c.Text(d.text, {r.left + 2 * rad + 8, r.top, r.right - 18, r.bottom}, 15, pal::Rgb(0xffffff, textA));
+        c.Text(d.text, {r.left + 2 * rad + 2, r.top, r.right - 10, r.bottom}, 15, pal::Rgb(0xffffff, textA));
     } else {
       c.Fill(r, green, rad);
     }
@@ -1172,23 +1172,30 @@ static void DrawToast(Canvas& c, const std::wstring& text, int64_t shownAt, int6
 void Shell::Draw(Canvas& c) {
   curSeen_ = false;
   barWanted_ = false;
+  // Status bar slide (time based): down when a scene starts drawing it, up
+  // when it stops.
+  auto barPos = [this] {
+    const float hidden = -kBarH - 1, target = barShown_ ? 0.f : hidden;
+    float t = barChangeAt_ ? std::clamp((NowMs() - barChangeAt_) / (float)kBarSlideMs, 0.f, 1.f) : 1.f;
+    return barFrom_ + (target - barFrom_) * EaseOut(t);
+  };
+  barOffset_ = barPos();
   DrawScene(c);
-  // Status bar slide: towards shown when the scene drew it, else out (drawn
-  // here while it leaves).
-  {
-    float target = barWanted_ ? 0.f : -kBarH - 1;
-    float k = 1 - std::exp(-std::max(animDt_, 0.001f) * 16);
-    barOffset_ += (target - barOffset_) * k;
-    if (std::abs(target - barOffset_) < 0.4f) barOffset_ = target;
-    if (!barWanted_) DrawStatusBarAt(c);
+  if (barWanted_ != barShown_) {
+    barFrom_ = barOffset_;
+    barShown_ = barWanted_;
+    barChangeAt_ = NowMs();
   }
   DrawCursor(c);
   // Transition: the previous frame fades out over this one.
+  bool trans = false;
   if (transAt_) {
     float k = (NowMs() - transAt_) / (float)kTransMs;
     if (k >= 1 || !snap_) transAt_ = 0;
-    else c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k));
+    else c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k)), trans = true;
   }
+  // Leaving, or arriving during a cross-fade: drawn over it, so the slide shows.
+  if (!barWanted_ || trans) DrawStatusBarAt(c);
   if (!asleep_) DrawBatteryAlert(c);
   DrawIndicators(c);
   if (fadeAt_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, std::clamp((NowMs() - fadeAt_) / (float)fadeMs_, 0.f, 1.f)));

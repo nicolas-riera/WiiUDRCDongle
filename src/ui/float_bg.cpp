@@ -25,9 +25,12 @@ namespace ui {
 namespace {
 
 // ---- Look / framing constants (tune here) ----
-constexpr float kFovYDeg = 58.0f;          // vertical field of view
-constexpr float kFillX = 0.30f;            // fraction of the loop's X extent that fits the frame width (<1 = zoom in, icons overflow the edges)
-constexpr float kCamOffset[3] = {0.0f, 20.0f, 520.0f};  // camera position from the carousels' axis midpoint (world units)
+// Camera of the Wii U Menu (men.rpx LoungeCamera preset 0) and its depth of field (Env/env.bagldof).
+constexpr float kFovYDeg = 15.0f;
+constexpr float kCamTargetY = 438.9f;
+constexpr float kCamPitchDeg = 19.2f;
+constexpr float kCamDist = 1560.0f;
+constexpr float kDofStart = 1460.0f, kDofEnd = 2280.0f;
 // Background: soft multi-colour light field = base colour + gaussian blotches (centre x,y in 0..1 of the frame, radius in frame heights)
 constexpr float kBgBase[3] = {0.915f, 0.933f, 0.937f};
 constexpr float kBlobPos[3][3] = {{0.12f, 0.22f, 0.55f}, {0.45f, 0.85f, 0.50f}, {0.98f, 0.45f, 0.45f}};  // x, y, radius
@@ -41,8 +44,6 @@ constexpr float kIrisBlue[3] = {0.80f, 0.90f, 1.0f};      // pearl/glass reflect
 constexpr float kIrisPeach[3] = {1.0f, 0.86f, 0.76f};
 constexpr float kRimStrength = 0.16f;                      // strength of the iridescent edge tint
 constexpr float kSpecStrength = 0.35f;                     // soft white highlight
-constexpr float kFogNearFrac = 0.20f;      // fog starts at this fraction of the scene depth range (0 = nearest point)
-constexpr float kFogFarFrac = 0.80f;       // fully faded at this fraction
 constexpr float kFogMax = 0.40f;           // max fog amount
 constexpr float kWrapDiffuse = 0.45f;      // wrapped lambert, softens the terminator
 constexpr float kBlurNearPx = 2.5f;        // blur radius (px, ~2 sigma) for the nearest icons
@@ -325,21 +326,39 @@ bool FloatBackground::Impl::Init(const std::filesystem::path& pack, const std::a
             if (d) d[0] = bw[i][12], d[1] = bw[i][13], d[2] = bw[i][14];
         }
     }
+    (void)c1, (void)c2;
+    // The Wii U Menu's own GamePad camera (men.rpx, "LoungeCamera" preset 0):
+    // looks at (0, 438.9, 0) from 1560 units, pitched 19.2 degrees, fovy 15. Static: only panned by the menu's
+    // scrolling, which the background does not do.
     const float aspect = (float)kWidth / kHeight;
     const float tanY = std::tan(kFovYDeg * 3.14159265f / 360.0f);
-    camPos[0] = 0.5f * (c1[0] + c2[0]) + kCamOffset[0];
-    camPos[1] = 0.5f * (c1[1] + c2[1]) + kCamOffset[1];
-    camPos[2] = 0.5f * (c1[2] + c2[2]) + kCamOffset[2];
-    view = Mat{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -camPos[0], -camPos[1], -camPos[2], 1};
-    const float zn = 20.0f, zf = 4 * depthExtent;
+    const float pitch = kCamPitchDeg * 3.14159265f / 180.0f;
+    const float at[3] = {0, kCamTargetY, 0};
+    // eye = target + D * (Rx(pitch) * +Z), above the target looking down (the
+    // other sign leaves the lower half of the frame empty)
+    camPos[0] = at[0];
+    camPos[1] = at[1] + kCamDist * std::sin(pitch);
+    camPos[2] = at[2] + kCamDist * std::cos(pitch);
+    float f[3] = {at[0] - camPos[0], at[1] - camPos[1], at[2] - camPos[2]};
+    float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    for (float& v : f) v /= fl;
+    float sx[3] = {-f[2], 0, f[0]};  // f x up(0,1,0)
+    float sl = std::sqrt(sx[0] * sx[0] + sx[2] * sx[2]);
+    sx[0] /= sl, sx[2] /= sl;
+    float u[3] = {sx[1] * f[2] - sx[2] * f[1], sx[2] * f[0] - sx[0] * f[2], sx[0] * f[1] - sx[1] * f[0]};
+    auto dot = [&](const float* a) { return a[0] * camPos[0] + a[1] * camPos[1] + a[2] * camPos[2]; };
+    view = Mat{sx[0], u[0], -f[0], 0, sx[1], u[1], -f[1], 0, sx[2], u[2], -f[2], 0, -dot(sx), -dot(u), dot(f), 1};
+    const float zn = 10.0f, zf = 20000.0f;
     proj = Mat{};
     proj[0] = 1.0f / (tanY * aspect);
     proj[5] = 1.0f / tanY;
     proj[10] = -zf / (zf - zn);  // D3D depth 0..1, right-handed
     proj[11] = -1;
     proj[14] = -zn * zf / (zf - zn);
-    fogNear = kFogNearFrac * depthExtent;
-    fogRange = std::max(1e-3f, (kFogFarFrac - kFogNearFrac) * depthExtent);
+    // Fog and blur over the menu's depth of field range (env.bagldof).
+    fogNear = kDofStart;
+    fogRange = kDofEnd - kDofStart;
+    (void)depthExtent;
     return true;
 }
 

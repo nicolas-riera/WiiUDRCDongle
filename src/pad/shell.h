@@ -250,6 +250,10 @@ class Shell {
   // Status bar: slides down when it appears, up when it goes.
   float barOffset_ = -41;   // 0 shown, -41 hidden
   bool barWanted_ = false;  // drawn by the current frame's scene
+  bool barShown_ = false;   // slide target
+  float barFrom_ = -41;     // offset when the slide started
+  int64_t barChangeAt_ = 0;
+  static constexpr int kBarSlideMs = 280;
   void DrawStatusBarAt(ui::Canvas& c);
   void DrawStatusBarContent(ui::Canvas& c);
   int battAlert_ = 0;  // shown alert level (1 low, 2 critical)
