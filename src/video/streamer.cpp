@@ -229,6 +229,18 @@ void Streamer::Run() {
   // 22:13-22:15).
   uint64_t lastCamFrames = 0;
   int64_t camStampPhaseUs = -1, camRxPhaseUs = -1, camLogAt = 0;
+  // While the pad's camera runs, the pad's display follows the camera's
+  // clock, not our frames: its vsync stays ~1.7 ms after the camera frames'
+  // capture stamps, and both drifted +33.5 ppm against our grid (2.07 ->
+  // 8.78 ms in 200 s, 2026-11-23 22:20-22:24); every minute or so the pad
+  // reset its display (refused frames, its camera restarted, sometimes its
+  // radio went silent 2 s: "signal disturbed"). So our grid follows the
+  // camera then: its period is trimmed (PI loop on the stamps' phase) so
+  // that the pad's vsync stays where our frames want it (chunk 0 ~0.6 ms
+  // before it, as the stall recovery aims; vsync at +3.6..3.8 ms with phase 0).
+  double trimPpm = 0, trimI = 0, gridFrac = 0;
+  int64_t camCtlAt = 0;
+  constexpr int64_t kCamToVsyncUs = 1700, kVsyncAtPhase0Us = 3600;  // (chunk 0 at 3.0 ms, 0.6 ms before)
   int64_t phaseTargetUs = 0;
   int sweepStep = 0;
   uint64_t stallIdrs = 0;
@@ -322,12 +334,22 @@ void Streamer::Run() {
       const uint64_t gridTsf = session_.TsfAtQpc(grid);
       camStampPhaseUs = inPeriod((int32_t)(session_.camFrameTs.load() - (uint32_t)gridTsf));
       camRxPhaseUs = inPeriod((int64_t)(session_.camFrameRxTsf.load() - gridTsf));
+      {
+        // (Error centred on 0: positive, the pad's vsync is later than wanted
+        // in our period; a longer period of ours moves it back.)
+        const int64_t want = kVsyncAtPhase0Us - kCamToVsyncUs + phaseUs;
+        int64_t e = inPeriod(camStampPhaseUs - want + 8341) - 8341;
+        const double dt = camCtlAt ? (double)(tick - camCtlAt) / freq : 0;
+        if (dt > 0 && dt < 0.5) trimI = std::clamp(trimI + 0.01 * (double)e * dt, -150.0, 150.0);
+        trimPpm = stallStart ? trimI : std::clamp(trimI + 0.2 * (double)e, -200.0, 200.0);
+        camCtlAt = tick;
+      }
       if (tick - camLogAt > freq * 5) {
         camLogAt = tick;
         session_.LogLine(std::format("video: pad camera frames stamped at +{:.2f} ms in our period, received at +{:.2f} ms "
-                                     "(pad vsync last seen at +{:.2f} ms), send phase +{:.2f} ms",
+                                     "(pad vsync last seen at +{:.2f} ms), send phase +{:.2f} ms, period trimmed {:+.1f} ppm",
                                      camStampPhaseUs / 1000.0, camRxPhaseUs / 1000.0, reqPhaseUs / 1000.0,
-                                     phaseUs / 1000.0));
+                                     phaseUs / 1000.0, trimPpm));
       }
     }
     // The pad refusing every frame, IDRs included (after a radio blip, or
@@ -742,7 +764,18 @@ void Streamer::Run() {
     }
 
   wait:
-    next += period;
+    // (The camera gone for 3 s: back to our own clock; the pad follows us then.)
+    if (camCtlAt && QpcNow() - camCtlAt > freq * 3) {
+      camCtlAt = 0;
+      trimI = trimPpm = 0;
+      session_.LogLine("video: pad camera stopped, frame period back to our clock");
+    }
+    gridFrac += (double)period * trimPpm * 1e-6;
+    {
+      const int64_t adj = (int64_t)gridFrac;
+      gridFrac -= (double)adj;
+      next += period + adj;
+    }
     int64_t now = QpcNow();
     // Late: catch up on the grid (the next tick at once) rather than shift
     // it. A shifted grid loses a tick, and the stamps re-anchor one period

@@ -60,7 +60,7 @@ void CameraHost::Run() {
   bool started = false;
   uint64_t absentSince = 0, lastTry = 0, lastPoll = 0;
   CameraDecoder dec(log_);
-  std::vector<uint8_t> nv12, held;  // held: the last good picture
+  std::vector<uint8_t> nv12, held, black;  // held: the last good picture
   int heldW = 0, heldH = 0;
   uint64_t lastPushed = 0;
   bool waitIdr = false;
@@ -190,10 +190,20 @@ void CameraHost::Run() {
     // The pad pauses its camera now and then (and nothing comes while waiting
     // for a key frame): the webcam shows the last picture meanwhile rather
     // than its "no signal" pattern, as long as the pad is there.
-    if (started && present && !held.empty() && GetTickCount64() - lastPushed >= 100) {
-      cam.PushFrame(held.data(), heldW, heldH);
+    // Before the pad's first picture (an app just opened the camera): black,
+    // not the webcam's "no signal" pattern.
+    if (started && present && GetTickCount64() - lastPushed >= 100) {
+      if (!held.empty()) {
+        cam.PushFrame(held.data(), heldW, heldH);
+        ++nHeld;
+      } else {
+        if (black.empty()) {
+          black.assign((size_t)CameraDecoder::kWidth * CameraDecoder::kHeight * 3 / 2, 128);
+          std::fill_n(black.begin(), (size_t)CameraDecoder::kWidth * CameraDecoder::kHeight, (uint8_t)16);
+        }
+        cam.PushFrame(black.data(), CameraDecoder::kWidth, CameraDecoder::kHeight);
+      }
       lastPushed = GetTickCount64();
-      ++nHeld;
     }
     if (nowMs - statsAt >= 30000) {
       if (inUse_ && log_ && nFrames)
@@ -234,6 +244,12 @@ void CameraHost::Run() {
       const bool use = started && cam.InUse();
       if (inUse_.exchange(use) != use) {
         if (log_) log_(use ? "virtual camera: an app uses the GamePad camera" : "virtual camera: no app uses the GamePad camera");
+        // Black between uses: an app opening the camera then shows black
+        // until the pad's first picture, not the previous use's last one
+        // (shown flickering until the stream came, the user said). And
+        // nothing decodes before the pad's first key frame.
+        held.clear(), heldY = -1, settling = false;
+        if (use) waitIdr = true, waitSince = askedAt = now;
         if (onUsage) onUsage(use);
       }
     }
