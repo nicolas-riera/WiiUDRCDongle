@@ -249,6 +249,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     motionArmed_ = false;
     stillSince_ = 0;
     Log(asleep ? "GamePad: asleep" : "GamePad: awake");
+    UpdatePadCamera();  // (off while it sleeps)
     // (The pad's sound fades out in the audio source; menu sounds still
     // ringing fade with it.) Duplicating, the PC plays its own sound again
     // while the pad sleeps.
@@ -509,18 +510,8 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       // The pad's microphone streams only while an app records it.
       // The pad's camera too, while an app uses the webcam.
       const bool rec = mic_ && mic_->inUse(), cam = cam_ && cam_->inUse();
-      if (dongle_ && dongle_->session().active()) {
-        dongle_->session().SetMicrophone(rec);
-        dongle_->session().SetCamera(cam);
-        if (cam != padCamOn_) {
-          // The pad's decoder loses its reference picture when the camera
-          // switches, 130-175 ms after the command (it asked for an IDR then,
-          // 2026-11-23 20:53): only IDRs from 80 to 350 ms, so the first
-          // frame after the switch is one and nothing decodes against garbage.
-          padCamOn_ = cam;
-          dongle_->video().IdrWindow(80, 350);
-        }
-      }
+      if (dongle_ && dongle_->session().active()) dongle_->session().SetMicrophone(rec);
+      UpdatePadCamera();
       SetPrivacy(cam, rec);
       break;
     }
@@ -573,6 +564,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         KillTimer(hwnd_, kTimerShell);
         if (shell_) shell_->Tick();
       } else if (w == kTimerStatus) {
+        UpdatePadCamera();  // (lingering after use)
         // Diagnostics: DRC_BLACKOUT=1 cuts everything sent to the pad for 3 s every minute.
         static const bool blackout = [] {
           char v[8] = {};
@@ -910,6 +902,29 @@ void Controller::OnSystemResume() {
   else wakeWhenReady_ = true;  // the dongle restarts after sleep
 }
 
+// The pad's camera: on while an app uses the webcam, and kept on afterwards
+// (10 min) rather than switched off at once: each switch makes the pad's
+// screen flash (black, sometimes a band of green garbage, one frame; its
+// decoder loses its reference picture and refuses frames ~0.5 s, whatever we
+// send: IDRs only around the switch did not help, 2026-11-23). Apps open and
+// close the camera often (previews, calls). Off when the pad sleeps (screen
+// off: nothing to see) and when it leaves.
+void Controller::UpdatePadCamera() {
+  const bool use = cam_ && cam_->inUse();
+  const uint64_t now = GetTickCount64();
+  if (use) padCamUsedAt_ = now;
+  const bool on = use || (padCamOn_ && !padAsleep_ && now - padCamUsedAt_ < 10 * 60 * 1000);
+  if (!dongle_ || !dongle_->session().active()) return;
+  if (on == padCamOn_) return;
+  padCamOn_ = on;
+  dongle_->session().SetCamera(on);
+  // The pad's decoder loses its reference picture when the camera switches,
+  // 130-175 ms after the command (it asked for an IDR then, 2026-11-23
+  // 20:53): only IDRs from 80 to 350 ms.
+  dongle_->video().IdrWindow(80, 350);
+  Log(on ? "GamePad camera on" : padAsleep_ ? "GamePad camera off (pad asleep)" : "GamePad camera off (unused for 10 min)");
+}
+
 void Controller::SetPcLocked(bool locked) {
   if (locked == pcLocked_) return;
   pcLocked_ = locked;
@@ -1089,8 +1104,8 @@ void Controller::OnPadConnected() {
     dongle_->session().onCameraFrame = [this](const std::vector<uint8_t>& f, bool idr) { cam_->PushPadFrame(f, idr); };
     dongle_->session().onCameraFrameLost = [this] { cam_->PadFrameLost(); };
     cam_->SetPadPresent(true);
-    padCamOn_ = cam_->inUse();
-    dongle_->session().SetCamera(padCamOn_);
+    padCamOn_ = false;
+    UpdatePadCamera();
   }
   // Diagnostics: DRC_MIC_DUMP=path records the pad's microphone (raw s16), so
   // what the pad's speaker plays can be checked without a listener.

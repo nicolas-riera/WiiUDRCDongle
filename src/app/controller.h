@@ -227,6 +227,8 @@ class Controller {
   std::atomic<bool> rumble_{false};
   bool camInUse_ = false, micInUse_ = false;
   bool padCamOn_ = false;  // camera asked of the pad
+  uint64_t padCamUsedAt_ = 0;  // GetTickCount64 when an app last used it
+  void UpdatePadCamera();
   // Synthesized chimes (battery alerts have no Wii U sound): mixed into the
   // pad's audio (or the emulator's).
   std::mutex chimeMutex_;
