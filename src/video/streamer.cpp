@@ -276,6 +276,9 @@ void Streamer::Run() {
       }
     }
     const int64_t tick = QpcNow();
+    // This tick's place on the 59.94 Hz grid: its stamp and its packets'
+    // due times come from it, not from when the thread actually woke up.
+    const int64_t grid = std::min(next, tick);
     if (uint64_t rc = session_.idrRequests; rc != lastReqCount) {
       lastReqCount = rc;
       if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
@@ -309,7 +312,7 @@ void Streamer::Run() {
         if (!path.empty()) session_.LogLine("video: recording written to " + path);
       }
     }
-    uint32_t target = (uint32_t)session_.TsfAtQpc(tick) + (uint32_t)(tsShiftUs.load() + resetShift);
+    uint32_t target = (uint32_t)session_.TsfAtQpc(grid) + (uint32_t)(tsShiftUs.load() + resetShift);
     int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
     if (std::abs(err) > std::abs(maxTsErrUs.load())) maxTsErrUs = err;
     // Re-anchor only on a lasting offset (10 ticks): one tick woken 14 ms
@@ -344,9 +347,9 @@ void Streamer::Run() {
     const bool oldTiming = drc::Session::OldMask() & 8;
     const bool early = oldTiming && lowLatency;
     const int64_t c0Delay = knobs.c0 >= 0 ? freq * std::min(knobs.c0, 12000) / 1000000 : chunk0Delay;
-    const int64_t chunk0 = oldTiming && !early ? tick + period : tick + c0Delay;
+    const int64_t chunk0 = oldTiming && !early ? grid + period : grid + c0Delay;
     const uint32_t vts = early ? ts - (uint32_t)((period - c0Delay) * 1000000 / freq) : ts;
-    const int64_t vfmtDue = oldTiming ? chunk0 : tick + vfmtDelay;
+    const int64_t vfmtDue = oldTiming ? chunk0 : grid + vfmtDelay;
     bool fresh = false;
     {
       std::lock_guard l(frameMutex_);
@@ -595,10 +598,14 @@ void Streamer::Run() {
     // it. A shifted grid loses a tick, and the stamps re-anchor one period
     // later: to the pad, a missing frame, which makes it ask for an IDR.
     // Only a long stall (Windows suspended the thread) starts a new grid.
+    // (The grid itself stays put: setting `next` to "now + 0.2 ms" when late,
+    // as before 2026-11-23, moved the grid by the delay; under a busy CPU
+    // those shifts added up until the stamps re-anchored and the pad refused
+    // the frames.)
     if (now - next > 6 * period) next = now + freq / 1000;
-    else if (next - now < freq / 5000) next = now + freq / 5000;
+    const int64_t waitUntil = std::max(next, now + freq / 5000);
     LARGE_INTEGER due;
-    due.QuadPart = -(LONGLONG)((next - now) * 10000000 / freq);
+    due.QuadPart = -(LONGLONG)((waitUntil - now) * 10000000 / freq);
     if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer_, INFINITE);
   }
   std::lock_guard l(frameMutex_);
