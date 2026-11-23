@@ -113,12 +113,10 @@ Controller::Controller() {
   combo_ = settings_.combo();
   std::error_code ec;
   std::filesystem::create_directories(Settings::Dir(), ec);
-  // A second instance (screenshots, settings window tests) must not truncate
-  // the running app's log.
-  HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\WiiUDRCDongle.App");
-  if (running) CloseHandle(running);
-  log_ = _wfopen((Settings::Dir() / (running ? L"app-second.log" : L"app.log")).c_str(), L"wb");
-  if (running) CloseHandle(running);
+  // (Only the running app builds a Controller: second instances, --wake,
+  // --pad-off, --screenshots, return from main before, so they never touch
+  // its log.)
+  log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
@@ -807,18 +805,22 @@ void Controller::CheckDevicePresence() {
   }
 }
 
-bool Controller::CanWakePad() const {
-  if (emu_ && !emuPadOn_ && status_.pad != PadState::Connected) return true;  // the emulator's pad
+bool Controller::CanWakeRealPad() const {
   return dongle_ && status_.dongle == DongleState::Ready && status_.pad == PadState::Waiting && dongle_->canWake();
 }
 
+bool Controller::CanWakePad() const {
+  // The real pad first; the emulator's only when the real one can't be woken.
+  return CanWakeRealPad() || (emu_ && !emuPadOn_ && status_.pad != PadState::Connected);
+}
+
 void Controller::WakePad() {
-  if (emu_ && !emuPadOn_ && status_.pad != PadState::Connected) {
+  if (!CanWakeRealPad() && emu_ && !emuPadOn_ && status_.pad != PadState::Connected) {
     Log("emulator: GamePad turned on");
     SetEmulatedPadOn(true);
     return;
   }
-  if (!CanWakePad()) {
+  if (!CanWakeRealPad()) {
     Log("GamePad: cannot send the wake frame now (dongle not ready, pad connected, or no wake info yet)");
     return;
   }

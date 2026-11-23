@@ -112,6 +112,7 @@ class Controller {
   bool rumble() const { return rumble_; }
   // Turns the GamePad on remotely (wake frame, repeated until it connects).
   bool CanWakePad() const;
+  bool CanWakeRealPad() const;
   void WakePad();
   // Turns the connected GamePad off from the PC (settings window, tray,
   // --pad-off): the picture fades out first.
