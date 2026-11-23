@@ -10,6 +10,10 @@
 #include <format>
 #include <random>
 
+#include <d2d1_1helper.h>
+#include <d2d1effects.h>
+#pragma comment(lib, "dxguid.lib")
+
 namespace pad {
 
 using namespace ui;
@@ -20,8 +24,8 @@ constexpr float kBarH = 40;
 
 enum Id {
   kTileController = 0, kTileDuplicate, kTileExtend, kTileSpace, kSettings,
-  kBright1 = 10, kBack = 20, kSounds = 30,
-  kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo,
+  kBright1 = 10, kBack = 20, kSounds = 30, kAod = 32,
+  kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo, kConfirmAlt = 46,
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
   kSensorBar = 31, kStart0 = 60,  // kStart0 + (int)Mode, Menu..Space
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
@@ -36,9 +40,12 @@ D2D1_RECT_F ScreenCard(int i, int n) {
   return {x0 + col * (w + gap), y, x0 + col * (w + gap) + w, y + h};
 }
 
-// Settings: a scrolling list of cards between the title and the Back button.
+// Settings: a scrolling list of cards between the title and the Back button,
+// with a Wii U style scrollbar on the right.
 constexpr float kListTop = 96, kListBottom = 390, kRowH = 70, kRowPitch = 78;
-constexpr int kRows = 5;
+constexpr float kListRight = kW - 50, kCtlRight = kListRight - 24;  // card edge, controls edge
+constexpr D2D1_RECT_F kBarTrack{kW - 38, kListTop + 24, kW - 18, kListBottom - 24};
+constexpr int kRows = 6;
 constexpr float kMaxScroll = kRows * kRowPitch - (kRowPitch - kRowH) - (kListBottom - kListTop);
 
 // Power menu, anchored near the POWER button (bottom right of the pad).
@@ -60,8 +67,9 @@ int SettingsRow(int id) {
   if (id >= kBright1 && id < kBright1 + 5) return 0;
   if (id == kSounds) return 1;
   if (id == kSensorBar) return 2;
-  if (id >= kStart0 && id < kStart0 + 5) return 3;
-  if (id == kBattGraph || id == kBattReset) return 4;
+  if (id == kAod) return 3;
+  if (id >= kStart0 && id < kStart0 + 5) return 4;
+  if (id == kBattGraph || id == kBattReset) return 5;
   return kRows;
 }
 
@@ -103,9 +111,49 @@ std::wstring Dur(int minutes) {
 }
 
 constexpr int kAnimMs = 450;  // charging animation step
+constexpr int kTransMs = 220, kPopupMs = 200, kBgFadeMs = 700;
+constexpr int64_t kAutoSleepMs = 3 * 60 * 1000, kSleepOffMs = 5 * 60 * 1000;
+
+// Wii U look: dark grey ink, translucent white panels over the floating
+// icons, glossy white buttons, a pulsing cyan selection frame.
+constexpr D2D1_COLOR_F kInk = pal::Rgb(0x333333), kInkDim = pal::Rgb(0x7c7c7c);
+
+float EaseOut(float t) {
+  t = std::clamp(t, 0.f, 1.f);
+  return 1 - (1 - t) * (1 - t) * (1 - t);
+}
+
+void Glass(Canvas& c, D2D1_RECT_F r, float radius, bool pressed = false, float opacity = 0.72f) {
+  c.Shadow(r, radius, 3);
+  c.VGradient(r, pal::Rgb(pressed ? 0xe2e5e8 : 0xffffff, opacity + 0.06f),
+              pal::Rgb(pressed ? 0xd6dade : 0xf1f3f5, opacity), radius);
+  c.Stroke(Grow(r, -1.2f), pal::Rgb(0xffffff, 0.75f), 1.2f, radius - 1);
+  c.Stroke(r, pal::Rgb(0x8c9298, 0.35f), 1, radius);
+}
+
+void GlossButton(Canvas& c, D2D1_RECT_F r, float radius, bool pressed) {
+  c.Shadow(r, radius, pressed ? 1.f : 3.f);
+  c.VGradient(r, pressed ? pal::Rgb(0xdadde1) : pal::Rgb(0xffffff), pressed ? pal::Rgb(0xeceef0) : pal::Rgb(0xe3e6e9), radius);
+  if (!pressed) {
+    D2D1_RECT_F top{r.left + 3, r.top + 2, r.right - 3, (r.top + r.bottom) / 2};
+    c.VGradient(top, pal::Rgb(0xffffff, 0.95f), pal::Rgb(0xffffff, 0.f), std::max(1.f, radius - 3));
+  }
+  c.Stroke(r, pal::Rgb(0xaeb4ba), 1.2f, radius);
+}
+
+std::wstring LongDate() {
+  static const wchar_t* days[] = {L"dimanche", L"lundi", L"mardi", L"mercredi", L"jeudi", L"vendredi", L"samedi"};
+  static const wchar_t* months[] = {L"janvier", L"février", L"mars",      L"avril",   L"mai",      L"juin",
+                                    L"juillet", L"août",    L"septembre", L"octobre", L"novembre", L"décembre"};
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  return std::format(L"{} {} {}", days[t.wDayOfWeek], t.wDay, months[t.wMonth - 1]);
+}
 }  // namespace
 
 Shell::Shell(Host host) : host_(std::move(host)) {
+  clock0_ = NowMs();
+  lastActivity_ = clock0_;
   Wic()->CreateBitmap(video::kWidth, video::kHeight, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand,
                       bitmap_.GetAddressOf());
   auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -116,14 +164,87 @@ Shell::Shell(Host host) : host_(std::move(host)) {
 
 Shell::~Shell() = default;
 
-void Shell::Start(bool fresh, Mode resume) {
+void Shell::Start(bool fresh, Mode resume, bool sleep) {
   capture_ = false;
   pressed_ = -1;
   touchDown_ = false;
   toast_.clear();
+  asleep_ = false;
+  sleeping = false;
+  lastActivity_ = NowMs();
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
   SetMode(fresh ? start : resume);
+  transPending_ = false;  // (the last frame is from the previous connection)
+  transAt_ = 0;
+  if (sleep) {
+    sleepSnap_.Reset();
+    asleep_ = true;
+    sleeping = true;
+    sleepAt_ = NowMs();
+    ApplyBacklight();
+    if (host_.sleepChanged) host_.sleepChanged(true);
+  }
   Render();
+}
+
+void Shell::Disconnected() {
+  ReleaseBackground();
+  asleep_ = false;
+  sleeping = false;
+  transAt_ = 0;
+  UpdateAnimating();
+}
+
+bool Shell::AutoSleepScreen() const {
+  return mode_ == Mode::Menu || mode_ == Mode::Settings || mode_ == Mode::Extend || mode_ == Mode::Space ||
+         (mode_ == Mode::Duplicate && !dupStreaming_);
+}
+
+void Shell::Snapshot(ComPtr<ID2D1Bitmap>& into) {
+  if (!rt_) return;
+  if (!into)
+    rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight},
+                      D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                      into.GetAddressOf());
+  if (into) into->CopyFromRenderTarget(nullptr, rt_.Get(), nullptr);
+}
+
+void Shell::Sleep() {
+  if (asleep_ || capture_) return;
+  // What was on screen blurs away into the always-on display.
+  sleepSnap_.Reset();
+  if (ShowingScreen()) {
+    std::vector<uint8_t> i420, bgra;
+    uint64_t seq = 0;
+    if (host_.lastScreen && host_.lastScreen(i420, seq) && i420.size() == video::kI420Size) {
+      video::I420ToBgra(i420.data(), bgra);
+      rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
+                        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+                        sleepSnap_.GetAddressOf());
+    }
+  } else if (mode_ != Mode::Controller) {
+    Snapshot(sleepSnap_);
+  }
+  graph_ = false;
+  confirm_.reset();
+  powerMenu_ = false;
+  asleep_ = true;
+  sleeping = true;
+  sleepAt_ = NowMs();
+  pressed_ = -1;
+  ApplyBacklight();
+  if (host_.sleepChanged) host_.sleepChanged(true);
+  Render();
+}
+
+void Shell::ToggleSleep() {
+  if (asleep_) WakeScreen();
+  else Sleep();
+}
+
+void Shell::UserActivity() {
+  lastActivity_ = NowMs();
+  WakeScreen();
 }
 
 void Shell::SetStatus(const Status& s) {
@@ -149,16 +270,17 @@ void Shell::SetModeAvailable(Mode m, bool available) { available_[(int)m] = avai
 
 void Shell::GoHome() {
   if (capture_) return;
+  if (WakeScreen()) return;
   graph_ = false;
   confirm_.reset();
   powerMenu_ = false;
-  screenOff_ = false;
   if (mode_ != Mode::Menu) host_.sound(Sfx::Cancel);
   SetMode(Mode::Menu);
   Render();
 }
 
 void Shell::SetMode(Mode m) {
+  if (m != mode_) BeginTransition();
   mode_ = m;
   pressed_ = -1;
   toast_.clear();  // ("coming soon"...) belongs to the screen it was shown on
@@ -178,7 +300,7 @@ void Shell::SetMode(Mode m) {
   }
   if (m == Mode::Settings) {
     focus_ = kBright1 + brightness_ - 1;
-    scroll_ = 0;
+    scroll_ = scrollTarget_ = scrollVel_ = 0;
     if (host_.batteryInfo) graphInfo_ = host_.batteryInfo();
   }
   host_.modeChanged(m);
@@ -188,10 +310,17 @@ void Shell::SetMode(Mode m) {
 
 std::vector<Shell::Item> Shell::Items() const {
   std::vector<Item> v;
-  if (capture_ || screenOff_) return v;
+  if (capture_ || asleep_) return v;
   if (confirm_) {
-    v.push_back({{191, 268, kW / 2 - 8, 316}, kConfirmNo});
-    v.push_back({{kW / 2 + 8, 268, kW - 191, 316}, kConfirmYes});
+    if (!confirm_->alt.empty()) {  // Cancel | middle choice | Yes
+      const float w = 176, gap = 10, x0 = (kW - 3 * w - 2 * gap) / 2;
+      v.push_back({{x0, 268, x0 + w, 316}, kConfirmNo});
+      v.push_back({{x0 + w + gap, 268, x0 + 2 * w + gap, 316}, kConfirmAlt});
+      v.push_back({{x0 + 2 * (w + gap), 268, x0 + 3 * w + 2 * gap, 316}, kConfirmYes});
+    } else {
+      v.push_back({{191, 268, kW / 2 - 8, 316}, kConfirmNo});
+      v.push_back({{kW / 2 + 8, 268, kW - 191, 316}, kConfirmYes});
+    }
     return v;
   }
   if (powerMenu_) {
@@ -243,7 +372,13 @@ std::vector<Shell::Item> Shell::BaseItems() const {
 void Shell::MoveFocus(int dx, int dy) {
   int f = focus_;
   if (confirm_) {
-    if (dx) f = f == kConfirmNo ? kConfirmYes : kConfirmNo;
+    static const int kOrder3[] = {kConfirmNo, kConfirmAlt, kConfirmYes};
+    if (dx && !confirm_->alt.empty()) {
+      int i = f == kConfirmNo ? 0 : f == kConfirmAlt ? 1 : 2;
+      f = kOrder3[std::clamp(i + dx, 0, 2)];
+    } else if (dx) {
+      f = f == kConfirmNo ? kConfirmYes : kConfirmNo;
+    }
   } else if (mode_ == Mode::Duplicate && f >= kScreen0) {
     int n = std::min((int)screens_.size(), 8), i = f - kScreen0;
     if (dx) i = std::clamp(i + dx, 0, n - 1);
@@ -265,8 +400,8 @@ void Shell::MoveFocus(int dx, int dy) {
   } else if (mode_ == Mode::Settings) {
     if (dy) {
       int row = std::clamp(SettingsRow(f) + dy, 0, kRows);
-      static const int kRowFirst[] = {0, kSounds, kSensorBar, 0, kBattGraph, kBack};
-      f = row == 0 ? kBright1 + brightness_ - 1 : row == 3 ? kStart0 + (int)startMode_ : kRowFirst[row];
+      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, kBattGraph, kBack};
+      f = row == 0 ? kBright1 + brightness_ - 1 : row == 4 ? kStart0 + (int)startMode_ : kRowFirst[row];
     } else if (f == kBattGraph || f == kBattReset) {
       f = dx < 0 ? kBattGraph : kBattReset;
     } else if (f >= kStart0 && f < kStart0 + 5) {
@@ -300,33 +435,56 @@ std::vector<Shell::Item> Shell::SettingsItems() const {
   std::vector<Item> v;
   auto rowTop = [&](int i) { return kListTop + i * kRowPitch - scroll_; };
   float y = rowTop(0);
-  const float sw = 62, gap = 8, x0 = kW - 44 - 5 * sw - 4 * gap;
+  const float sw = 62, gap = 8, x0 = kCtlRight - 5 * sw - 4 * gap;
   for (int i = 0; i < 5; ++i) v.push_back({{x0 + i * (sw + gap), y + 10, x0 + i * (sw + gap) + sw, y + 60}, kBright1 + i});
   y = rowTop(1);
-  v.push_back({{kW - 150, y + 17, kW - 44, y + 53}, kSounds});
+  v.push_back({{kCtlRight - 106, y + 17, kCtlRight, y + 53}, kSounds});
   y = rowTop(2);
-  v.push_back({{kW - 150, y + 17, kW - 44, y + 53}, kSensorBar});
+  v.push_back({{kCtlRight - 106, y + 17, kCtlRight, y + 53}, kSensorBar});
   y = rowTop(3);
-  const float segW = 92, segGap = 6, s0 = kW - 44 - 5 * segW - 4 * segGap;
-  for (int i = 0; i < 5; ++i) v.push_back({{s0 + i * (segW + segGap), y + 13, s0 + i * (segW + segGap) + segW, y + 57}, kStart0 + i});
+  v.push_back({{kCtlRight - 106, y + 17, kCtlRight, y + 53}, kAod});
   y = rowTop(4);
-  v.push_back({{kW - 44 - 170 - 12 - 130, y + 11, kW - 44 - 170 - 12, y + 59}, kBattGraph});
-  v.push_back({{kW - 44 - 170, y + 11, kW - 44, y + 59}, kBattReset});
+  const float segW = 86, segGap = 6, s0 = kCtlRight - 5 * segW - 4 * segGap;
+  for (int i = 0; i < 5; ++i) v.push_back({{s0 + i * (segW + segGap), y + 13, s0 + i * (segW + segGap) + segW, y + 57}, kStart0 + i});
+  y = rowTop(5);
+  v.push_back({{kCtlRight - 170 - 12 - 130, y + 11, kCtlRight - 170 - 12, y + 59}, kBattGraph});
+  v.push_back({{kCtlRight - 170, y + 11, kCtlRight, y + 59}, kBattReset});
   return v;
 }
 
+// The D-pad scrolls smoothly to the focused row (StepScroll eases towards the
+// target); at the ends the whole first/last row comes into view.
 void Shell::EnsureVisible(int id) {
   int row = SettingsRow(id);
   if (row >= kRows) return;
-  float top = kListTop + row * kRowPitch - scroll_, bottom = top + kRowH;
-  if (top < kListTop) scroll_ -= kListTop - top;
-  else if (bottom > kListBottom) scroll_ += bottom - kListBottom;
-  scroll_ = std::clamp(scroll_, 0.f, kMaxScroll);
+  float t = std::clamp(scrollTarget_, 0.f, kMaxScroll);
+  float top = kListTop + row * kRowPitch - t, bottom = top + kRowH;
+  if (top < kListTop + 10) t -= kListTop + 10 - top;
+  else if (bottom > kListBottom - 10) t += bottom - (kListBottom - 10);
+  scrollTarget_ = std::clamp(t, 0.f, kMaxScroll);
+  scrollVel_ = 0;
+}
+
+void Shell::StepScroll(float dt) {
+  if (mode_ != Mode::Settings || dragging_ || barDrag_) return;
+  if (std::abs(scrollVel_) > 8) {  // fling: momentum with friction, stiffer past the ends
+    scroll_ += scrollVel_ * dt;
+    bool over = scroll_ < 0 || scroll_ > kMaxScroll;
+    scrollVel_ *= std::exp(-dt * (over ? 18.f : 3.2f));
+    scrollTarget_ = std::clamp(scroll_, 0.f, kMaxScroll);
+    return;
+  }
+  scrollVel_ = 0;
+  float tgt = std::clamp(scrollTarget_, 0.f, kMaxScroll);
+  scroll_ += (tgt - scroll_) * (1 - std::exp(-dt * 14));
+  if (std::abs(tgt - scroll_) < 0.3f) scroll_ = tgt;
+  scrollTarget_ = tgt;
 }
 
 void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   (void)held;
   if (capture_ || !pressed) return;
+  lastActivity_ = NowMs();
   if (WakeScreen()) return;
   bool overlay = powerMenu_ || confirm_;
   if (mode_ == Mode::Controller && !overlay) return;  // everything goes to the virtual controller
@@ -355,8 +513,10 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
 
 void Shell::OnTouch(bool down, float x, float y) {
   if (capture_) return;
+  lastActivity_ = NowMs();
   if (down && !touchDown_ && WakeScreen()) {
     touchDown_ = true;
+    touchIgnored_ = true;  // this contact only wakes the screen
     return;
   }
   if (mode_ == Mode::Controller && !powerMenu_ && !confirm_) return;
@@ -396,27 +556,68 @@ void Shell::OnTouch(bool down, float x, float y) {
     return;
   }
   if (!down && touchDown_) touchUpAt_ = NowMs();
+  const bool settingsList = mode_ == Mode::Settings && !graph_ && !confirm_ && !powerMenu_;
   if (down && !touchDown_) {  // finger down
     dragX_ = px;
     dragY_ = py;
     dragScroll0_ = scroll_;
+    lastDragY_ = py;
+    lastDragT_ = NowMs();
     dragging_ = false;
-  } else if (down && mode_ == Mode::Settings && !graph_ && !confirm_ && !powerMenu_) {
-    // Vertical drag in the settings list scrolls it.
+    scrollVel_ = 0;  // a touch stops a fling
+    scrollTarget_ = scroll_;
+    // Scrollbar: the arrows step one row, the track/grip drags.
+    if (settingsList && px >= kBarTrack.left - 8 && py >= kListTop && py < kListBottom) {
+      touchDown_ = true;
+      touchMode_ = true;
+      if (py < kBarTrack.top) scrollTarget_ = std::clamp(scrollTarget_ - kRowPitch, 0.f, kMaxScroll);
+      else if (py >= kBarTrack.bottom) scrollTarget_ = std::clamp(scrollTarget_ + kRowPitch, 0.f, kMaxScroll);
+      else barDrag_ = true;
+      host_.sound(Sfx::Touch);
+    }
+  }
+  if (barDrag_) {
+    if (!down) {
+      barDrag_ = false;
+      touchDown_ = false;
+      scrollTarget_ = scroll_;
+      return;
+    }
+    float track = kBarTrack.bottom - kBarTrack.top, view = kListBottom - kListTop;
+    float grip = std::max(34.f, track * view / (view + kMaxScroll));
+    scroll_ = scrollTarget_ =
+        std::clamp((py - kBarTrack.top - grip / 2) / std::max(1.f, track - grip) * kMaxScroll, 0.f, kMaxScroll);
+    return;
+  }
+  if (settingsList && down && touchDown_ && px >= kBarTrack.left - 8 && !dragging_ && pressed_ < 0) return;
+  if (down && touchDown_ && settingsList) {
+    // Vertical drag in the settings list scrolls it (rubber band past the
+    // ends, fling on release).
     float ddy = py - dragY_;
-    if (!dragging_ && dragY_ >= kListTop && dragY_ < kListBottom && std::abs(ddy) > 12 &&
+    if (!dragging_ && dragY_ >= kListTop && dragY_ < kListBottom && std::abs(ddy) > 10 &&
         std::abs(ddy) > std::abs(px - dragX_))
       dragging_ = true, pressed_ = -1;
     if (dragging_) {
-      scroll_ = std::clamp(dragScroll0_ - ddy, 0.f, kMaxScroll);
-      Render();
+      float raw = dragScroll0_ - ddy;
+      if (raw < 0) raw *= 0.35f;
+      if (raw > kMaxScroll) raw = kMaxScroll + (raw - kMaxScroll) * 0.35f;
+      scroll_ = scrollTarget_ = raw;
+      int64_t now = NowMs();
+      if (now > lastDragT_) {
+        float v = -(py - lastDragY_) / ((now - lastDragT_) / 1000.f);
+        scrollVel_ = 0.6f * v + 0.4f * scrollVel_;
+        lastDragY_ = py;
+        lastDragT_ = now;
+      }
       return;
     }
   } else if (!down && dragging_) {
     dragging_ = false;
     touchDown_ = false;
     pressed_ = -1;
-    Render();
+    if (NowMs() - lastDragT_ > 80) scrollVel_ = 0;  // finger stopped before lifting
+    scrollVel_ = std::clamp(scrollVel_, -3000.f, 3000.f);
+    scrollTarget_ = scroll_;
     return;
   }
   if (down && !touchDown_) {  // finger down
@@ -474,6 +675,10 @@ void Shell::Activate(int id) {
     sounds_ = !sounds_;
     host_.saveSounds(sounds_);
     if (sounds_) host_.sound(Sfx::ToggleOn);
+  } else if (id == kAod) {
+    aod_ = !aod_;
+    host_.sound(aod_ ? Sfx::ToggleOn : Sfx::ToggleOff);
+    if (host_.saveAod) host_.saveAod(aod_);
   } else if (id == kSensorBar) {
     sensorBar_ = !sensorBar_;
     host_.sound(sensorBar_ ? Sfx::ToggleOn : Sfx::ToggleOff);
@@ -495,6 +700,7 @@ void Shell::Activate(int id) {
     if (host_.batteryInfo) graphInfo_ = host_.batteryInfo();
     overlayFocus_ = focus_;
     graph_ = true;
+    PopupOpened();
     focus_ = kGraphClose;
   } else if (id == kBattReset) {
     host_.sound(Sfx::Popup);
@@ -506,6 +712,7 @@ void Shell::Activate(int id) {
           if (host_.batteryInfo) graphInfo_ = host_.batteryInfo();
           Toast(L"Apprentissage de la batterie réinitialisé");
         }});
+    PopupOpened();
     focus_ = kConfirmNo;
   } else if (id >= kScreen0 && id < kScreen0 + (int)screens_.size()) {
     host_.sound(Sfx::DecideApp);
@@ -518,10 +725,9 @@ void Shell::Activate(int id) {
     return;
   } else if (id == kPwrScreenOff) {
     host_.sound(Sfx::Decide);
-    powerMenu_ = false;
     focus_ = powerReturnFocus_;
-    screenOff_ = true;
-    ApplyBacklight();
+    Sleep();
+    return;
   } else if (id >= kPwrShutdown && id <= kPwrHibernate) {
     static const wchar_t* kTitle[] = {L"Éteindre le PC ?", L"Redémarrer le PC ?", L"Mettre le PC en veille ?",
                                       L"Mettre le PC en veille prolongée ?"};
@@ -542,11 +748,28 @@ void Shell::Activate(int id) {
                                                    ApplyBacklight();
                                                    if (host_.powerAction) host_.powerAction(act);
                                                  }});
+    if (act == PowerAction::PcRestart) {  // or restart and leave the pad off
+      confirm_->text = L"Les applications ouvertes seront fermées. Le GamePad se rallumera au redémarrage.";
+      confirm_->alt = L"Sans le GamePad";
+      confirm_->altAction = [this] {
+        powerMenu_ = false;
+        focus_ = powerReturnFocus_;
+        if (host_.powerAction) host_.powerAction(PowerAction::PcRestartNoWake);
+      };
+    }
+    PopupOpened();
     focus_ = kConfirmNo;
   } else if (id == kGraphClose || id == kConfirmNo) {
     Back();
     return;
+  } else if (id == kConfirmAlt) {
+    BeginTransition();
+    auto c = std::move(confirm_);
+    focus_ = overlayFocus_;
+    host_.sound(Sfx::Decide);
+    if (c && c->altAction) c->altAction();
   } else if (id == kConfirmYes) {
+    BeginTransition();
     auto c = std::move(confirm_);
     focus_ = overlayFocus_;
     host_.sound(Sfx::Decide);
@@ -559,6 +782,7 @@ void Shell::Activate(int id) {
 }
 
 void Shell::Back() {
+  if (Popup()) BeginTransition();
   if (confirm_ || graph_) {
     confirm_.reset();
     graph_ = false;
@@ -593,10 +817,15 @@ void Shell::StartDuplicate(int index) {
 
 void Shell::ShowPowerMenu() {
   if (capture_) return;
-  screenOff_ = false;
+  if (asleep_) {
+    asleep_ = false;
+    sleeping = false;
+    if (host_.sleepChanged) host_.sleepChanged(false);
+  }
+  lastActivity_ = NowMs();
   confirm_.reset();
   graph_ = false;
-  if (!powerMenu_) powerReturnFocus_ = focus_;
+  if (!powerMenu_) powerReturnFocus_ = focus_, PopupOpened();
   powerMenu_ = true;
   focus_ = kPwrPadOff;
   host_.sound(Sfx::Popup);
@@ -607,28 +836,59 @@ void Shell::ShowPowerMenu() {
 void Shell::Notify(const std::wstring& s) { Toast(s); }
 
 void Shell::ApplyBacklight() {
-  // Off: 0 (the pad may keep its minimum). The controller mode keeps the
-  // backlight at its minimum (screen "off"), except while a popup is shown.
+  // Asleep: off (0), or 3 for the always-on display. The controller mode
+  // keeps the backlight at its minimum (screen "off"), except under a popup.
   bool popup = capture_ || powerMenu_ || confirm_;
-  host_.setBacklight(screenOff_ && !popup ? 0 : mode_ == Mode::Controller && !popup ? 1 : brightness_);
+  host_.setBacklight(asleep_ && !popup ? (aod_ ? 3 : 0) : mode_ == Mode::Controller && !popup ? 1 : brightness_);
 }
 
 bool Shell::WakeScreen() {
-  if (!screenOff_) return false;
-  screenOff_ = false;
+  if (!asleep_) return false;
+  Snapshot(snap_);  // the clock fades out into the screen
+  transAt_ = NowMs();
+  transPending_ = false;
+  asleep_ = false;
+  sleeping = false;
+  lastActivity_ = NowMs();
   ApplyBacklight();
+  if (host_.sleepChanged) host_.sleepChanged(false);
+  if (ShowingScreen()) {
+    coveredScreen_ = true;  // put the duplicated screen back
+    transAt_ = 0;
+  }
   Render();
   return true;
 }
 
+void Shell::PopupOpened() { popupAt_ = NowMs(); }
+
+// Popup card: scales up from 94 % and fades in; the dim behind fades too.
+void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha) {
+  float a = EaseOut((NowMs() - popupAt_) / (float)kPopupMs);
+  if (dimAlpha) *dimAlpha *= a;
+  float k = 0.94f + 0.06f * a;
+  D2D1_POINT_2F ctr{(card.left + card.right) / 2, (card.top + card.bottom) / 2};
+  rt_->SetTransform(D2D1::Matrix3x2F::Scale(k, k, ctr));
+  rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                       D2D1::IdentityMatrix(), a),
+                 nullptr);
+}
+
+void Shell::PopPopupAnim() {
+  rt_->PopLayer();
+  rt_->SetTransform(D2D1::IdentityMatrix());
+}
+
 void Shell::Toast(const std::wstring& s) {
+  toastAt_ = NowMs();
   toast_ = s;
   toastUntil_ = NowMs() + 2000;
   Render();
 }
 
 void Shell::ShowCapture(bool on) {
-  if (on && !capture_) host_.sound(Sfx::Popup);
+  if (on && !capture_) host_.sound(Sfx::Popup), PopupOpened();
+  if (!on && capture_) BeginTransition();
   capture_ = on;
   captureHeld_ = 0;
   ApplyBacklight();
@@ -656,8 +916,27 @@ void Shell::Tick() {
   SYSTEMTIME t;
   GetLocalTime(&t);
   if (t.wMinute != lastMinute_) dirty = true;
+  // 3 min without input in the menus: sleep. Asleep on battery for 5 min:
+  // the pad turns off (plugged in, charging or full, it stays asleep).
+  if (!asleep_ && !capture_ && AutoSleepScreen() && now - lastActivity_ >= kAutoSleepMs) {
+    Sleep();
+    return;
+  }
+  if (asleep_ && !Plugged() && now - sleepAt_ >= kSleepOffMs) {
+    sleepAt_ = now;  // (once)
+    if (host_.powerAction) host_.powerAction(PowerAction::PadOff);
+    return;
+  }
+  if (asleep_) {
+    // The AOD animates slowly: ~20 frames per second is plenty (and costs
+    // the pad's decoder and radio less) once the blur-out is done.
+    if (aod_ && (now - sleepAt_ < 2600 || now - aodDrawn_ >= 50)) Render();
+    else if (!aod_ && dirty && now - sleepAt_ < 2600) Render();
+    else ScheduleWake();
+    return;
+  }
   // The controller mode only redraws for what it shows: popups, toasts.
-  if (dirty && (mode_ != Mode::Controller || capture_ || Popup() || toastGone)) Render();
+  if (dirty && (mode_ != Mode::Controller || capture_ || Popup() || toastGone || transAt_)) Render();
   else ScheduleWake();
 }
 
@@ -666,6 +945,9 @@ void Shell::ScheduleWake() {
   if (!toast_.empty()) next = std::min(next, toastUntil_);
   if (showPctUntil_) next = std::min(next, showPctUntil_);
   if (status_.charging && (mode_ != Mode::Controller || capture_)) next = std::min(next, (now / kAnimMs + 1) * kAnimMs);
+  if (!asleep_ && AutoSleepScreen()) next = std::min(next, lastActivity_ + kAutoSleepMs);
+  if (asleep_ && !Plugged()) next = std::min(next, sleepAt_ + kSleepOffMs);
+  if (asleep_) next = std::min(next, now + 1000);  // clock
   if (next != INT64_MAX) host_.wakeIn((int)std::max<int64_t>(10, next - now));
 }
 
@@ -701,7 +983,14 @@ void Shell::Render() {
     return;
   }
   if (mode_ == Mode::Duplicate && dupStreaming_) coveredScreen_ = true;
-  StepParticles();
+  // The floating icons are only kept while they are shown.
+  if (asleep_ || mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_)) ReleaseBackground();
+  if (transPending_) {
+    transPending_ = false;
+    Snapshot(snap_);
+    transAt_ = NowMs();
+  }
+  StepAnim();
   ++renders;
   rt_->BeginDraw();
   Canvas c(rt_.Get());
@@ -727,21 +1016,54 @@ void Shell::Render() {
   host_.pushFrame(std::move(i420));
 }
 
+// Toast: fades in, and out during its last quarter second.
+static void DrawToast(Canvas& c, const std::wstring& text, int64_t shownAt, int64_t until) {
+  int64_t now = NowMs();
+  float a = std::min(EaseOut((now - shownAt) / 180.f), std::clamp((until - now) / 250.f, 0.f, 1.f));
+  float w = c.TextWidth(text, 17) + 48;
+  D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};
+  c.Fill(r, pal::Rgb(0x2e2e2e, 0.86f * a), 20);
+  c.Text(text, r, 17, pal::Rgb(0xffffff, a), Align::Center);
+}
+
 void Shell::Draw(Canvas& c) {
-  if (screenOff_) {
-    c.Clear(pal::kBlack);
+  curSeen_ = false;
+  DrawScene(c);
+  DrawCursor(c);
+  // Transition: the previous frame fades out over this one.
+  if (transAt_) {
+    float k = (NowMs() - transAt_) / (float)kTransMs;
+    if (k >= 1 || !snap_) transAt_ = 0;
+    else c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k));
+  }
+  if (fadeAt_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, std::clamp((NowMs() - fadeAt_) / (float)fadeMs_, 0.f, 1.f)));
+}
+
+void Shell::FadeToBlack(int ms) {
+  fadeAt_ = NowMs();
+  fadeMs_ = std::max(ms, 1);
+  host_.sound(Sfx::Cancel);
+  if (ShowingScreen()) coveredScreen_ = true;
+  // Drawn here, frame by frame: the PC is about to shut down, no time for
+  // the event loop. (A duplicated screen fades from its last frame.)
+  while (NowMs() - fadeAt_ < fadeMs_ + 80) {
+    Render();
+    ::Sleep(16);
+  }
+  fadeAt_ = 0;
+}
+
+void Shell::DrawScene(Canvas& c) {
+  if (asleep_) {
+    if (aod_) DrawAod(c);
+    else c.Clear(pal::kBlack);
     return;
   }
   if (mode_ == Mode::Controller && !capture_) {
     DrawController(c);
     if (powerMenu_) DrawPowerMenu(c);
     if (confirm_) DrawConfirm(c);
-    if (!toast_.empty()) {
-      float w = c.TextWidth(toast_, 17) + 48;
-      D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};
-      c.Fill(r, pal::Rgb(0x323232, 0.88f), 20);
-      c.Text(toast_, r, 17, pal::kWhite, Align::Center);
-    }
+    if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
     return;
   }
   if (mode_ == Mode::Duplicate && dupStreaming_) {
@@ -761,8 +1083,7 @@ void Shell::Draw(Canvas& c) {
     c.Clear(pal::kBlack);
     if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
   } else {
-    c.Background({0, 0, kW, kH});
-    DrawParticles(c);
+    DrawBackground(c);
     switch (mode_) {
       case Mode::Menu: DrawMenu(c); break;
       case Mode::Settings: DrawSettings(c); break;
@@ -776,12 +1097,7 @@ void Shell::Draw(Canvas& c) {
     c.Fill(r, pal::Rgb(0x000000, 0.85f), 8);
     c.Text(debugLabel_, r, 30, pal::Rgb(0xffff40), Align::Center);
   }
-  if (!toast_.empty()) {
-    float w = c.TextWidth(toast_, 17) + 48;
-    D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};
-    c.Fill(r, pal::Rgb(0x323232, 0.88f), 20);
-    c.Text(toast_, r, 17, pal::kWhite, Align::Center);
-  }
+  if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
   if (graph_) DrawBatteryGraph(c);
   if (powerMenu_) DrawPowerMenu(c);
   if (confirm_) DrawConfirm(c);
@@ -837,17 +1153,96 @@ void Shell::DrawParticles(Canvas& c) {
   }
 }
 
+void Shell::StepAnim() {
+  int64_t now = NowMs();
+  animDt_ = animStepLast_ ? std::clamp((now - animStepLast_) / 1000.f, 0.f, 0.1f) : 0.1f;
+  animStepLast_ = now;
+  StepScroll(animDt_);
+  StepParticles();
+}
+
+// Wii U Menu background: white while the icons load, then they fade in.
+// Without the dump: the drifting dots.
+void Shell::DrawBackground(Canvas& c) {
+  const int64_t now = NowMs();
+  c.VGradient({0, 0, kW, kH}, pal::Rgb(0xf8f9f9), pal::Rgb(0xedeff0));
+  if (bgPack_.empty()) {
+    DrawParticles(c);
+    return;
+  }
+  if (!bg_) bg_ = std::make_unique<FloatBackground>();
+  if (bg_->failed()) {
+    DrawParticles(c);
+    return;
+  }
+  if (!bg_->ready()) {
+    bg_->Start(bgPack_);
+    return;
+  }
+  if (!bgReadyAt_) bgReadyAt_ = now;
+  const int stride = video::kWidth * 4;
+  if (bgPixels_.size() != (size_t)stride * video::kHeight) bgPixels_.resize((size_t)stride * video::kHeight);
+  if (!bg_->Render((now - clock0_) / 1000.0, bgPixels_.data(), stride)) return;
+  if (!bgBitmap_)
+    rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgPixels_.data(), stride,
+                      D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+                      bgBitmap_.GetAddressOf());
+  else
+    bgBitmap_->CopyFromMemory(nullptr, bgPixels_.data(), stride);
+  if (bgBitmap_) c.Bitmap(bgBitmap_.Get(), {0, 0, kW, kH}, EaseOut((now - bgReadyAt_) / (float)kBgFadeMs));
+}
+
+void Shell::ReleaseBackground() {
+  if (!bg_ && !bgBitmap_) return;
+  bg_.reset();
+  bgBitmap_.Reset();
+  std::vector<uint8_t>().swap(bgPixels_);
+  bgReadyAt_ = 0;
+}
+
+// Wii U selection frame: cyan, softly glowing and pulsing; glides to the new
+// item when the focus moves.
+void Shell::DrawCursor(Canvas& c) {
+  if (!curSeen_ || touchMode_) {
+    curHas_ = false;
+    return;
+  }
+  if (!curHas_) {
+    curRect_ = curTarget_;
+    curRadius_ = curTargetRadius_;
+    curHas_ = true;
+  } else {
+    float k = 1 - std::exp(-std::max(animDt_, 0.001f) * 24);
+    curRect_.left += (curTarget_.left - curRect_.left) * k;
+    curRect_.top += (curTarget_.top - curRect_.top) * k;
+    curRect_.right += (curTarget_.right - curRect_.right) * k;
+    curRect_.bottom += (curTarget_.bottom - curRect_.bottom) * k;
+    curRadius_ += (curTargetRadius_ - curRadius_) * k;
+  }
+  float pulse = 0.5f + 0.5f * std::sin((NowMs() % 1300) / 1300.f * 6.2832f);
+  const D2D1_RECT_F& r = curRect_;
+  c.Stroke(Grow(r, 3.5f), pal::Rgb(0x22c4ff, 0.10f + 0.12f * pulse), 7, curRadius_ + 3.5f);
+  c.Stroke(Grow(r, 1.5f), pal::Rgb(0x22c4ff, 0.30f + 0.25f * pulse), 3.5f, curRadius_ + 1.5f);
+  c.Stroke(r, pal::Rgb(0x0bb0ef), 3, curRadius_);
+  c.Stroke(Grow(r, -2), pal::Rgb(0xffffff, 0.55f + 0.25f * pulse), 1, std::max(1.f, curRadius_ - 2));
+}
+
 void Shell::UpdateAnimating() {
   bool popup = capture_ || powerMenu_ || confirm_;
-  bool want = !screenOff_ && (mode_ != Mode::Controller || popup) && !ShowingScreen();
+  bool want = (!asleep_ && (mode_ != Mode::Controller || popup || transAt_) && !ShowingScreen()) || (asleep_ && aod_);
   if (want == animating_) return;
   animating_ = want;
   if (!want) animLast_ = 0;
   if (host_.setAnimating) host_.setAnimating(want);
 }
 
+// Marks the focused item: the cursor is drawn over everything afterwards.
 void Shell::DrawFocus(Canvas& c, const Item& it, float radius) {
-  if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, radius);
+  (void)c;
+  if (it.id != focus_ || touchMode_) return;
+  curTarget_ = Grow(it.r, 4);
+  curTargetRadius_ = radius;
+  curSeen_ = true;
 }
 
 void Shell::DrawStatusBar(Canvas& c) {
@@ -889,7 +1284,7 @@ void Shell::DrawStatusBar(Canvas& c) {
     if (status_.charging) {
       animPhase_ = (int)(NowMs() / kAnimMs % 5);
       level = animPhase_ * 25;
-      if (status_.chargeMinutes >= 0) txt = L"plein dans " + Dur(status_.chargeMinutes);
+      if (status_.chargeMinutes >= 0) txt = Dur(status_.chargeMinutes);
     } else if (status_.batteryFull) {
       level = 100;
       txt = L"100 %";
@@ -923,15 +1318,19 @@ void Shell::DrawMenu(Canvas& c) {
     bool focused = it.id == focus_ && !touchMode_, pressed = it.id == pressed_;
     D2D1_RECT_F r = it.r;
     if (it.id == kSettings) {
-      if (focused) c.Fill(Grow(r, 4), pal::kAccent, 32);
-      c.Card(r, 28, pressed);
+      DrawFocus(c, it, 32);
+      GlossButton(c, r, 28, pressed);
       c.IconGear({r.left + 18, r.top + 15, r.left + 48, r.top + 45}, pal::kTextDim);
       c.Text(L"Paramètres", {r.left + 60, r.top, r.right - 10, r.bottom}, 19, pal::kText);
       continue;
     }
     bool avail = available_[(int)TileMode(it.id)];
-    if (focused) c.Fill(Grow(r, 5), pal::kAccent, 22);
-    c.Card(r, 18, pressed);
+    if (focused) {
+      curTarget_ = Grow(r, 5);
+      curTargetRadius_ = 23;
+      curSeen_ = true;
+    }
+    Glass(c, r, 18, pressed);
     D2D1_COLOR_F ic = avail ? pal::kAccent : pal::Rgb(0xb4b4b4);
     D2D1_RECT_F icon{r.left + 38, r.top + 30, r.right - 38, r.top + 130};
     switch (it.id) {
@@ -957,8 +1356,8 @@ void Shell::DrawSettings(Canvas& c) {
   rt_->PushAxisAlignedClip({0, kListTop - 6, kW, kListBottom + 4}, D2D1_ANTIALIAS_MODE_ALIASED);
   auto row = [&](int i) {
     float y = kListTop + i * kRowPitch - scroll_;
-    D2D1_RECT_F r{20, y, kW - 20, y + kRowH};
-    c.Card(r, 16);
+    D2D1_RECT_F r{20, y, kListRight, y + kRowH};
+    Glass(c, r, 16);
     return r;
   };
   D2D1_RECT_F r = row(0);
@@ -969,9 +1368,12 @@ void Shell::DrawSettings(Canvas& c) {
   c.Text(L"Barre de capteurs", {44, r.top + 8, 400, r.top + 38}, 19, pal::kText);
   c.Text(L"Émetteur infrarouge en haut du GamePad", {44, r.top + 38, 400, r.top + 62}, 13, pal::kTextDim);
   r = row(3);
+  c.Text(L"Écran de veille", {44, r.top + 8, 420, r.top + 38}, 19, pal::kText);
+  c.Text(L"Heure, date et batterie quand le GamePad est en veille", {44, r.top + 38, 520, r.top + 62}, 13, pal::kTextDim);
+  r = row(4);
   c.Text(L"Au démarrage", {44, r.top + 8, 330, r.top + 38}, 19, pal::kText);
   c.Text(L"Écran affiché à la connexion", {44, r.top + 38, 330, r.top + 62}, 13, pal::kTextDim);
-  r = row(4);
+  r = row(5);
   c.Text(L"Batterie", {44, r.top + 8, 300, r.top + 38}, 19, pal::kText);
   std::wstring learn = graphInfo_.fullMinutes >= 0
                            ? L"Autonomie complète : environ " + Dur(graphInfo_.fullMinutes)
@@ -992,44 +1394,97 @@ void Shell::DrawSettings(Canvas& c) {
       int level = it.id - kBright1 + 1;
       bool on = level <= brightness_;
       DrawFocus(c, it, 14);
-      c.Fill(it.r, on ? pal::kAccent : pal::Rgb(0xe6e6e6), 10);
-      c.Stroke(it.r, on ? pal::kAccentDark : pal::kCardBorder, 1, 10);
+      if (on) {
+        c.VGradient(it.r, pal::Rgb(0x3cc8f4), pal::Rgb(0x0092d2), 10);
+        c.Stroke(it.r, pal::kAccentDark, 1, 10);
+      } else {
+        GlossButton(c, it.r, 10, it.id == pressed_);
+      }
       c.Text(std::to_wstring(level), it.r, 22, on ? pal::kWhite : pal::kTextDim, Align::Center, true);
     } else if (it.id == kSounds) {
       toggle(it, sounds_);
     } else if (it.id == kSensorBar) {
       toggle(it, sensorBar_);
+    } else if (it.id == kAod) {
+      toggle(it, aod_);
     } else if (it.id >= kStart0 && it.id < kStart0 + 5) {
       int m = it.id - kStart0;
       bool sel = m == (int)startMode_, avail = m == 0 || available_[m];
       DrawFocus(c, it, 14);
-      c.Fill(it.r, sel ? pal::kAccent : avail ? pal::Rgb(0xf0f0f0) : pal::Rgb(0xf6f6f6), 10);
-      c.Stroke(it.r, sel ? pal::kAccentDark : pal::kCardBorder, 1, 10);
+      if (sel) {
+        c.VGradient(it.r, pal::Rgb(0x3cc8f4), pal::Rgb(0x0092d2), 10);
+        c.Stroke(it.r, pal::kAccentDark, 1, 10);
+      } else if (avail) {
+        GlossButton(c, it.r, 10, it.id == pressed_);
+      } else {
+        c.Fill(it.r, pal::Rgb(0xffffff, 0.45f), 10);
+        c.Stroke(it.r, pal::Rgb(0xc8ccd0, 0.6f), 1, 10);
+      }
       c.Text(kStartNames[m], it.r, 14, sel ? pal::kWhite : avail ? pal::kText : pal::Rgb(0xbbbbbb), Align::Center, sel);
     } else if (it.id == kBattGraph || it.id == kBattReset) {
       DrawFocus(c, it, 26);
-      c.Card(it.r, 24, it.id == pressed_);
+      GlossButton(c, it.r, 24, it.id == pressed_);
       c.Text(it.id == kBattGraph ? L"Courbe" : L"Réinitialiser", it.r, 17, pal::kText, Align::Center);
     }
   }
   rt_->PopAxisAlignedClip();
-  // Scroll indicator.
-  float track = kListBottom - kListTop, content = track + kMaxScroll;
-  float th = track * track / content, ty = kListTop + scroll_ / kMaxScroll * (track - th);
-  c.Fill({kW - 13, ty, kW - 8, ty + th}, pal::Rgb(0x000000, 0.18f), 2.5f);
+  // The cursor stays inside the list while it scrolls.
+  if (curSeen_ && focus_ != kBack) {
+    curTarget_.top = std::max(curTarget_.top, kListTop - 5);
+    curTarget_.bottom = std::min(curTarget_.bottom, kListBottom + 5);
+    if (curTarget_.bottom - curTarget_.top < 12) curSeen_ = false;
+  }
+  DrawScrollbar(c);
 
   for (auto& it : BaseItems()) {
     if (it.id != kBack) continue;
     DrawFocus(c, it, 32);
-    c.Card(it.r, 28, it.id == pressed_);
+    GlossButton(c, it.r, 28, it.id == pressed_);
     c.Text(L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
   }
 }
 
+// Wii U style scrollbar: white pill track with a glossy grip, arrows above
+// and below (touch: arrows step a row, the grip drags).
+void Shell::DrawScrollbar(Canvas& c) {
+  const D2D1_RECT_F& t = kBarTrack;
+  const float cx = (t.left + t.right) / 2;
+  auto arrow = [&](float y, bool up) {
+    ComPtr<ID2D1PathGeometry> g;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(D2D()->CreatePathGeometry(g.GetAddressOf())) || FAILED(g->Open(sink.GetAddressOf()))) return;
+    float d = up ? -1.f : 1.f;
+    sink->BeginFigure({cx - 8, y - 4 * d}, D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine({cx + 8, y - 4 * d});
+    sink->AddLine({cx, y + 6 * d});
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    ComPtr<ID2D1SolidColorBrush> b;
+    rt_->CreateSolidColorBrush(pal::Rgb(0x8a9096), b.GetAddressOf());
+    rt_->FillGeometry(g.Get(), b.Get());
+  };
+  arrow(kListTop + 10, true);
+  arrow(kListBottom - 10, false);
+  c.Fill(t, pal::Rgb(0xffffff, 0.78f), 10);
+  c.Stroke(t, pal::Rgb(0x9ca2a8, 0.8f), 1, 10);
+  float track = t.bottom - t.top, view = kListBottom - kListTop;
+  float grip = std::max(34.f, track * view / (view + kMaxScroll));
+  float pos = std::clamp(scroll_ / kMaxScroll, 0.f, 1.f), y = t.top + pos * (track - grip);
+  // Rubber band: the grip shrinks past the ends.
+  float over = scroll_ < 0 ? -scroll_ : scroll_ > kMaxScroll ? scroll_ - kMaxScroll : 0;
+  float gh = std::max(18.f, grip - over * 0.5f);
+  if (scroll_ > kMaxScroll) y = t.bottom - gh;
+  D2D1_RECT_F g{t.left + 2, y + 2, t.right - 2, y + gh - 2};
+  GlossButton(c, g, 7, barDrag_);
+  float my = (g.top + g.bottom) / 2;
+  for (int i = -1; i <= 1; ++i) c.Line({cx - 4, my + i * 4.f}, {cx + 4, my + i * 4.f}, pal::Rgb(0x9aa0a6), 1.2f);
+}
+
 void Shell::DrawBatteryGraph(Canvas& c) {
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f));
   D2D1_RECT_F card{30, 52, kW - 30, 468};
-  c.Card(card, 20);
+  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.4f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  PushPopupAnim(card, nullptr);
+  Glass(c, card, 20, false, 0.95f);
   c.Text(L"Batterie", {card.left + 24, 60, card.right - 24, 96}, 22, pal::kText, Align::Left, true);
 
   // Last 3 to 24 hours, depending on how much was recorded.
@@ -1089,62 +1544,130 @@ void Shell::DrawBatteryGraph(Canvas& c) {
   c.Text(L"En vert : en charge", {card.left + 24, 418, card.left + 300, 450}, 13, pal::kTextDim);
   for (auto& it : Items()) {
     DrawFocus(c, it, 26);
-    c.Card(it.r, 23, it.id == pressed_);
+    GlossButton(c, it.r, 23, it.id == pressed_);
     c.Text(L"Ⓑ Fermer", it.r, 17, pal::kText, Align::Center);
   }
+  PopPopupAnim();
 }
 
 void Shell::DrawPowerMenu(Canvas& c) {
-  if (!confirm_) {
-    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.5f));
-    DrawStatusBar(c);  // not dimmed
-  }
   D2D1_RECT_F card = PowerCard();
-  c.Card(card, 18);
+  if (!confirm_) {
+    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+    DrawStatusBar(c);  // not dimmed
+    PushPopupAnim(card, nullptr);
+  }
+  Glass(c, card, 18, false, 0.94f);
   c.Text(L"GamePad", {card.left + 20, card.top + 10, card.right - 20, card.top + 36}, 13, pal::kTextDim, Align::Left, true);
   float sep = PowerRow(2).top - 30;
   c.Line({card.left + 16, sep}, {card.right - 16, sep}, pal::kCardBorder);
-  c.Text(L"PC", {card.left + 20, sep + 4, card.right - 20, sep + 28}, 13, pal::kTextDim, Align::Left, true);
-  static const wchar_t* kLabel[] = {L"Éteindre le GamePad", L"Éteindre l'écran", L"Éteindre",
+  c.Text(status_.pcName.empty() ? std::wstring(L"PC") : status_.pcName, {card.left + 20, sep + 4, card.right - 20, sep + 28},
+         13, pal::kTextDim, Align::Left, true);
+  static const wchar_t* kLabel[] = {L"Éteindre le GamePad", L"Mettre en veille", L"Éteindre",
                                     L"Redémarrer", L"Mettre en veille", L"Veille prolongée"};
   for (int i = 0; i < 6; ++i) {
     Item it{PowerRow(i), kPwrIds[i]};
-    bool focused = it.id == focus_ && !touchMode_;
-    if (focused) c.Fill(it.r, pal::kAccentSoft, 10);
+    if (!confirm_) DrawFocus(c, it, 10);
     if (it.id == pressed_) c.Fill(it.r, pal::Rgb(0x000000, 0.08f), 10);
-    if (focused) c.Stroke(it.r, pal::kAccent, 2, 10);
     c.Text(kLabel[i], {it.r.left + 14, it.r.top, it.r.right - 10, it.r.bottom}, 17, pal::kText);
   }
+  if (!confirm_) PopPopupAnim();
 }
 
 void Shell::DrawConfirm(Canvas& c) {
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f));
-  DrawStatusBar(c);  // not dimmed
   D2D1_RECT_F card{167, 130, kW - 167, 340};
-  c.Card(card, 20);
+  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  DrawStatusBar(c);  // not dimmed
+  PushPopupAnim(card, nullptr);
+  Glass(c, card, 20, false, 0.95f);
   c.Text(confirm_->title, {card.left + 20, 146, card.right - 20, 184}, 21, pal::kText, Align::Center, true);
   c.Text(confirm_->text, {card.left + 28, 188, card.right - 28, 254}, 15, pal::kTextDim, Align::Center);
   for (auto& it : Items()) {
     DrawFocus(c, it, 26);
-    c.Card(it.r, 23, it.id == pressed_);
+    GlossButton(c, it.r, 23, it.id == pressed_);
     bool yes = it.id == kConfirmYes;
-    c.Text(yes ? confirm_->yes : std::wstring(L"Annuler"), it.r, 17, yes ? pal::kRed : pal::kText, Align::Center, yes);
+    const std::wstring& label = yes ? confirm_->yes : it.id == kConfirmAlt ? confirm_->alt : std::wstring(L"Annuler");
+    c.Text(label, it.r, it.id == kConfirmAlt ? 15.f : 17.f, yes ? pal::kRed : pal::kText, Align::Center, yes);
   }
+  PopPopupAnim();
+}
+
+// GamePad battery in words: percentage and time left (or charge state).
+static std::wstring BatteryLine(const Status& s) {
+  if (s.charging) return s.chargeMinutes >= 0 ? L"En charge, plein dans " + Dur(s.chargeMinutes) : L"En charge";
+  if (s.batteryFull) return L"Batterie : 100 %";
+  if (s.batteryPct >= 0)
+    return std::format(L"Batterie : {} %", s.batteryPct) +
+           (s.batteryMinutes >= 0 ? L", environ " + Dur(s.batteryMinutes) + L" restantes" : L"");
+  return {};
+}
+
+// Always-on display: what was shown blurs away to black while the clock, the
+// date, the battery and a slowly drifting blue night light come in.
+void Shell::DrawAod(Canvas& c) {
+  const int64_t now = NowMs();
+  aodDrawn_ = now;
+  const float t = (now - sleepAt_) / 1000.f;
+  c.Clear(pal::kBlack);
+  if (sleepSnap_ && t < 2.6f) {
+    float k = EaseOut(t / 2.4f);
+    ComPtr<ID2D1DeviceContext> dc;
+    rt_.As(&dc);
+    if (dc && !blurFx_) dc->CreateEffect(CLSID_D2D1GaussianBlur, blurFx_.GetAddressOf());
+    rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), 1 - k),
+                   nullptr);
+    if (dc && blurFx_) {
+      blurFx_->SetInput(0, sleepSnap_.Get());
+      blurFx_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 1.f + 16.f * k);
+      blurFx_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+      dc->DrawImage(blurFx_.Get());
+    } else {
+      c.Bitmap(sleepSnap_.Get(), {0, 0, kW, kH});
+    }
+    rt_->PopLayer();
+  } else if (sleepSnap_) {
+    sleepSnap_.Reset();
+    if (blurFx_) blurFx_->SetInput(0, nullptr);
+  }
+  const float in = EaseOut((t - 0.5f) / 1.8f);
+  // Night light: a soft blue glow at the bottom, drifting and breathing.
+  D2D1_GRADIENT_STOP gs[] = {{0.f, {0.24f, 0.50f, 1.f, 0.55f * in}},
+                             {0.5f, {0.15f, 0.34f, 0.95f, 0.20f * in}},
+                             {1.f, {0.05f, 0.1f, 0.5f, 0.f}}};
+  ComPtr<ID2D1GradientStopCollection> stops;
+  rt_->CreateGradientStopCollection(gs, 3, stops.GetAddressOf());
+  float gx = kW / 2 + std::sin(t * 0.13f) * 160 + std::sin(t * 0.41f + 2) * 40;
+  float rx = 520 + 60 * std::sin(t * 0.23f), ry = 200 + 30 * std::sin(t * 0.31f + 1);
+  ComPtr<ID2D1RadialGradientBrush> glow;
+  if (stops)
+    rt_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({gx, kH + 70}, {0, 0}, rx, ry), stops.Get(),
+                                   glow.GetAddressOf());
+  if (glow) rt_->FillRectangle({0, kH - 300, kW, kH}, glow.Get());
+  // Clock: the colon blinks every second (the digits stay in place).
+  {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    std::wstring hh = std::format(L"{:02}", st.wHour), mm = std::format(L"{:02}", st.wMinute);
+    const float size = 104;
+    float wh = c.TextWidth(hh, size), wc = c.TextWidth(L":", size), wm = c.TextWidth(mm, size);
+    float x0 = (kW - wh - wc - wm) / 2;
+    const D2D1_COLOR_F col = pal::Rgb(0xf2f6fa, 0.94f * in);
+    float ms = (float)st.wMilliseconds, colon = ms < 450 ? 1.f : ms < 550 ? (550 - ms) / 100 : ms > 900 ? (ms - 900) / 100 : 0.f;
+    c.Text(hh, {x0, 120, x0 + wh + 8, 250}, size, col);
+    c.Text(L":", {x0 + wh, 120, x0 + wh + wc + 8, 250}, size, pal::Rgb(0xf2f6fa, 0.94f * in * colon));
+    c.Text(mm, {x0 + wh + wc, 120, x0 + wh + wc + wm + 8, 250}, size, col);
+  }
+  c.Text(LongDate(), {0, 248, kW, 290}, 26, pal::Rgb(0xaab8c6, in), Align::Center);
+  std::wstring bat = BatteryLine(status_);
+  if (!bat.empty()) c.Text(bat, {0, 436, kW, 462}, 15, pal::Rgb(0x8d9bab, in), Align::Center);
 }
 
 void Shell::DrawController(Canvas& c) {
   c.Clear(pal::kBlack);
   c.Text(L"Mode manette", {0, 376, kW, 404}, 17, pal::Rgb(0x6e6e6e), Align::Center, true);
   c.Text(combo_ + L" pour revenir au menu", {0, 404, kW, 430}, 14, pal::Rgb(0x5a5a5a), Align::Center);
-  // GamePad battery: percentage and time left (or charge state).
-  std::wstring bat;
-  if (status_.charging)
-    bat = status_.chargeMinutes >= 0 ? L"En charge, plein dans " + Dur(status_.chargeMinutes) : L"En charge";
-  else if (status_.batteryFull)
-    bat = L"Batterie : 100 %";
-  else if (status_.batteryPct >= 0)
-    bat = std::format(L"Batterie : {} %", status_.batteryPct) +
-          (status_.batteryMinutes >= 0 ? L", environ " + Dur(status_.batteryMinutes) + L" restantes" : L"");
+  std::wstring bat = BatteryLine(status_);
   if (!bat.empty()) c.Text(bat, {0, 430, kW, 454}, 14, pal::Rgb(0x5a5a5a), Align::Center);
   if (!vpad_)
     c.Text(L"(manette virtuelle pas encore disponible)", {0, 454, kW, 474}, 12, pal::Rgb(0x464646), Align::Center);
@@ -1181,13 +1704,17 @@ void Shell::DrawScreenPicker(Canvas& c) {
   for (auto& it : BaseItems()) {
     if (it.id == kBack) {
       DrawFocus(c, it, 32);
-      c.Card(it.r, 28, it.id == pressed_);
+      GlossButton(c, it.r, 28, it.id == pressed_);
       c.Text(L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
       continue;
     }
     int i = it.id - kScreen0;
-    if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 5), pal::kAccent, 18);
-    c.Card(it.r, 14, it.id == pressed_);
+    if (it.id == focus_ && !touchMode_) {
+      curTarget_ = Grow(it.r, 5);
+      curTargetRadius_ = 19;
+      curSeen_ = true;
+    }
+    Glass(c, it.r, 14, it.id == pressed_);
     D2D1_RECT_F t{it.r.left + 2 + 0.f, it.r.top + 10, it.r.right - 2, it.r.top + 10 + 108};
     t.left = (it.r.left + it.r.right) / 2 - 96;
     t.right = t.left + 192;
@@ -1205,22 +1732,24 @@ void Shell::DrawScreenPicker(Canvas& c) {
 void Shell::DrawPlaceholder(Canvas& c) {
   c.Text(L"Bientôt disponible", {0, 180, kW, 240}, 28, pal::kText, Align::Center, true);
   for (auto& it : BaseItems()) {
-    if (it.id == focus_ && !touchMode_) c.Fill(Grow(it.r, 4), pal::kAccent, 32);
-    c.Card(it.r, 28, it.id == pressed_);
+    DrawFocus(c, it, 32);
+    GlossButton(c, it.r, 28, it.id == pressed_);
     c.Text(L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
   }
 }
 
 void Shell::DrawCapture(Canvas& c) {
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.55f));
   D2D1_RECT_F card{110, 110, kW - 110, 370};
-  c.Card(card, 20);
+  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.5f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  PushPopupAnim(card, nullptr);
+  Glass(c, card, 20, false, 0.96f);
   c.Text(L"Nouvelle combinaison", {card.left, 130, card.right, 170}, 24, pal::kText, Align::Center, true);
   c.Text(L"Maintiens les boutons voulus, puis relâche-les.\nIls ne seront pas envoyés à la manette virtuelle.",
          {card.left + 20, 175, card.right - 20, 235}, 15, pal::kTextDim, Align::Center);
   D2D1_RECT_F keys{card.left + 40, 250, card.right - 40, 320};
   c.Fill(keys, pal::kAccentSoft, 14);
   c.Text(captureHeld_ ? drc::ButtonsText(captureHeld_) : L"…", keys, 26, pal::kAccentDark, Align::Center, true);
+  PopPopupAnim();
 }
 
 }  // namespace pad

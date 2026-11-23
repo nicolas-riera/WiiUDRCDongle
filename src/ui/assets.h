@@ -12,6 +12,7 @@ struct WiiAssets {
   std::filesystem::path mlc;            // mlc01
   std::filesystem::path fontStd;        // CafeStd.ttf (shared font title)
   std::filesystem::path menuSounds;     // Wii U Menu cafe_barista_men.bfsar
+  std::filesystem::path menuPack;       // Wii U Menu Men2.pack (floating icons background)
   bool found() const { return !mlc.empty(); }
 };
 

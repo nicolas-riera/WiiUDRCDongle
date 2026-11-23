@@ -90,6 +90,13 @@ WiiAssets FindWiiAssets(const fs::path& hint) {
       break;
     }
   }
+  for (const char* t : kMenuTitles) {
+    fs::path p = a.mlc / "sys" / "title" / "00050010" / t / "content" / "Common" / "Package" / "Men2.pack";
+    if (Exists(p)) {
+      a.menuPack = p;
+      break;
+    }
+  }
   return a;
 }
 

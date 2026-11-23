@@ -108,6 +108,13 @@ class Controller {
   bool CanWakePad() const;
   void WakePad();
   void TurnPadOff() { DoPowerAction(pad::PowerAction::PadOff); }
+  // Windows is shutting down / restarting / going to sleep, or the app quits:
+  // the pad fades to black and turns off (blocking, < 1 s). `wakeAfter`: turn
+  // it back on when the app starts again soon (a restart).
+  void PadOffForPc(bool wakeAfter);
+  void OnSystemSuspend();  // Windows goes to sleep: pad off, back on at resume
+  void OnSystemResume();  // back from sleep: the pad comes back on if it was on
+  void SetWakeOnStart(bool on);
   void StartPairing();
   void CancelPairing();
   void BeginComboCapture();  // shows the popup on the GamePad
@@ -174,6 +181,16 @@ class Controller {
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;
   int wakeTries_ = 0;  // wake bursts left
+  bool sleepOnConnect_ = false;  // turned on with the PC: straight to sleep
+  bool wakeWhenReady_ = false;   // turn the pad on once the dongle is up
+  bool startChecked_ = false;    // start-up wake decided (once)
+  bool padWasOn_ = false;        // connected before the PC went to sleep
+  std::atomic<bool> padAsleep_{false};  // shell sleeping (sounds cut)
+  // Motion (RX thread): wakes the sleeping pad once it has been still a moment.
+  float accRef_[3]{};
+  bool accInit_ = false, motionArmed_ = false;
+  ULONGLONG stillSince_ = 0, lastMotionPost_ = 0;
+  void MaybeWakeAtStart();
   bool emu_ = false;
   bool emuDisconnecting_ = false;
   bool emuPadOn_ = false;  // the fake pad's power

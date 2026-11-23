@@ -40,6 +40,8 @@ constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
 constexpr uint32_t kPowerOffRequest = 0x20000000u;   // POWER held 3 s
+constexpr uint32_t kPowerShortRequest = 0x10000000u; // POWER clicked: sleep / wake
+constexpr uint32_t kActivityRequest = 0x08000000u;   // significant motion
 
 std::wstring Widen(const std::string& s) {
   if (s.empty()) return {};
@@ -201,6 +203,17 @@ void Controller::Start(const ui::WiiAssets& assets) {
     settings_.startMode = (int)m;
     settings_.Save();
   };
+  h.saveAod = [this](bool on) {
+    settings_.aod = on;
+    settings_.Save();
+  };
+  h.sleepChanged = [this](bool asleep) {
+    padAsleep_ = asleep;
+    motionArmed_ = false;
+    stillSince_ = 0;
+    Log(asleep ? "GamePad: asleep" : "GamePad: awake");
+    if (asleep && player_) player_->StopAll();
+  };
   h.wakeIn = [this](int ms) { SetTimer(hwnd_, kTimerShell, std::max(ms, 10), nullptr); };
   h.modeChanged = [this](pad::Mode m) {
     padMode_ = (int)m;
@@ -317,6 +330,8 @@ void Controller::Start(const ui::WiiAssets& assets) {
   shell_->SetSounds(settings_.sounds);
   shell_->SetSensorBar(settings_.sensorBar);
   shell_->SetStartMode((pad::Mode)settings_.startMode);
+  shell_->SetAod(settings_.aod);
+  shell_->SetBackgroundPack(assets.menuPack);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
 
   CM_NOTIFY_FILTER f{};
@@ -419,7 +434,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
     case kMsgClosed:
       if (worker_.joinable()) worker_.join();
       status_.dongle = (DongleState)w;
-      status_.pad = PadState::Off;
+      if (!emuPad_) status_.pad = PadState::Off;
       Changed();
       break;
     case kMsgPadUp: OnPadConnected(); break;
@@ -428,9 +443,11 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       bool ok = w != 0;
       status_.pairingSymbols.clear();
       SetStatusMsg(ok ? L"Appairage réussi" : L"Appairage échoué");
-      if (dongle_) {
+      if (dongle_ && !emuPad_) {
         if (dongle_->StartNormal()) status_.pad = PadState::Waiting;
         else status_.pad = PadState::NotPaired;
+      } else if (dongle_) {
+        dongle_->StartNormal();
       }
       Changed();
       break;
@@ -578,6 +595,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           KillTimer(hwnd_, kTimerWake);
           if (status_.pad != PadState::Connected && wakeTries_ <= 0) Log("GamePad: no answer to the wake frames");
           wakeTries_ = 0;
+          if (status_.pad != PadState::Connected) sleepOnConnect_ = false;
         } else {
           dongle_->WakePad();
         }
@@ -647,15 +665,80 @@ void Controller::OnOpened(bool ok) {
     return;
   }
   status_.dongle = DongleState::Ready;
-  status_.pad = dongle_->hasPairing() ? PadState::Waiting : PadState::NotPaired;
+  if (!emuPad_)  // (the emulator's fake pad stays connected)
+    status_.pad = dongle_->hasPairing() ? PadState::Waiting : PadState::NotPaired;
   status_.message.clear();
   Changed();
+  MaybeWakeAtStart();
+}
+
+// Once the dongle is up: turn the pad back on after a restart made from it
+// (or by Windows while it was on), or at every app start if the setting asks
+// (then it goes straight to sleep: it was turned on with the PC).
+void Controller::MaybeWakeAtStart() {
+  if (wakeWhenReady_) {
+    wakeWhenReady_ = false;
+    WakePad();
+    return;
+  }
+  if (startChecked_) return;
+  startChecked_ = true;
+  auto flag = Settings::Dir() / L"wake-after-restart";
+  std::error_code ec;
+  if (std::filesystem::exists(flag, ec)) {
+    auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(flag, ec);
+    std::filesystem::remove(flag, ec);
+    if (age < std::chrono::minutes(15)) {
+      Log("GamePad: turning back on after the PC restart");
+      WakePad();
+      return;
+    }
+  }
+  if (settings_.wakeOnStart) {
+    Log("GamePad: turning on with the app (setting)");
+    WakePad();
+    if (wakeTries_) sleepOnConnect_ = true;
+  }
+}
+
+void Controller::SetWakeOnStart(bool on) {
+  settings_.wakeOnStart = on;
+  settings_.Save();
+}
+
+void Controller::PadOffForPc(bool wakeAfter) {
+  const bool real = status_.pad == PadState::Connected && !emuPad_ && dongle_ && dongle_->session().active();
+  std::error_code ec;
+  auto flag = Settings::Dir() / L"wake-after-restart";
+  if (wakeAfter && real) {
+    FILE* f = _wfopen(flag.c_str(), L"wb");
+    if (f) fclose(f);
+  } else {
+    std::filesystem::remove(flag, ec);
+  }
+  if (!real) return;
+  Log("GamePad: fading out and turning off (PC power)");
+  shell_->FadeToBlack(450);
+  dongle_->session().PowerOff();
+  Sleep(150);  // let the command go out
+}
+
+void Controller::OnSystemSuspend() {
+  if (status_.pad == PadState::Connected && !emuPad_) padWasOn_ = true;
+  PadOffForPc(false);
+}
+
+void Controller::OnSystemResume() {
+  if (!padWasOn_) return;
+  padWasOn_ = false;
+  if (CanWakePad()) WakePad();
+  else wakeWhenReady_ = true;  // the dongle restarts after sleep
 }
 
 void Controller::CloseDongle(DongleState next) {
   if (!dongle_) {
     status_.dongle = next;
-    status_.pad = PadState::Off;
+    if (!emuPad_) status_.pad = PadState::Off;
     Changed();
     return;
   }
@@ -668,8 +751,10 @@ void Controller::CloseDongle(DongleState next) {
     busy_ = false;
     Post(kMsgClosed, (WPARAM)next);
   });
-  status_.pad = PadState::Off;
-  status_.padMac.clear();
+  if (!emuPad_) {
+    status_.pad = PadState::Off;
+    status_.padMac.clear();
+  }
   Changed();
 }
 
@@ -737,7 +822,8 @@ void Controller::OnPadConnected() {
   if (emuPad_) {
     status_.padMac = L"émulateur";
     RefreshPadStatus(false);
-    shell_->Start(fresh, lastMode_);
+    shell_->Start(fresh, lastMode_, sleepOnConnect_);
+    sleepOnConnect_ = false;
     SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
     Log("emulator: fake GamePad connected");
     Changed();
@@ -752,10 +838,18 @@ void Controller::OnPadConnected() {
     bool any = player_ && player_->Pull(o, n);
     if (!any) memset(o, 0, n * 4);
     if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
+    if (padAsleep_) {  // asleep: no sound at all
+      memset(o, 0, n * 4);
+      any = false;
+    }
     return any;
   });
   RefreshPadStatus();
-  shell_->Start(fresh, lastMode_);
+  shell_->Start(fresh, lastMode_, sleepOnConnect_);
+  if (sleepOnConnect_) Log("GamePad: turned on with the PC, going to sleep");
+  sleepOnConnect_ = false;
+  wakeTries_ = 0;
+  KillTimer(hwnd_, kTimerWake);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
   dongle_->wifi().statusSampleEvery = 16;  // diagnostics: TX latency in the log
   // Diagnostics: the status of every data frame, so a frame lost on air (never
@@ -795,6 +889,8 @@ void Controller::OnPadDisconnected() {
   status_.batteryMinutes = status_.chargeMinutes = -1;
   battery_->Disconnected();
   StopDuplicate();
+  shell_->Disconnected();
+  padAsleep_ = false;
   status_.rssi = 0;
   if (capture_) {
     capture_ = false;
@@ -958,7 +1054,34 @@ void Controller::OnInput(const drc::InputState& s) {
           post = true;
         }
       } else {
+        // A click (released before the menu opened): sleep / wake.
+        if (powerSince_ && powerStage_ == 0 && GetTickCount64() - powerSince_ >= 30) {
+          inEvents_.push_back({kPowerShortRequest, held, false, 0, 0, false});
+          post = true;
+        }
         powerSince_ = 0;
+      }
+      // Motion: once the pad has stayed still ~2 s (it may be put to sleep in
+      // hand), a clear movement wakes it; awake, movement keeps it awake.
+      {
+        float a[3] = {(float)s.accel[0], (float)s.accel[1], (float)s.accel[2]};
+        float mag = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (!accInit_) std::copy(a, a + 3, accRef_), accInit_ = true;
+        float d = std::sqrt((a[0] - accRef_[0]) * (a[0] - accRef_[0]) + (a[1] - accRef_[1]) * (a[1] - accRef_[1]) +
+                            (a[2] - accRef_[2]) * (a[2] - accRef_[2]));
+        for (int i = 0; i < 3; ++i) accRef_[i] += (a[i] - accRef_[i]) * 0.02f;  // slow reference
+        ULONGLONG now = GetTickCount64();
+        if (mag > 100) {
+          bool still = d < mag * 0.04f, moved = d > mag * 0.18f;
+          if (!still) stillSince_ = 0;
+          else if (!stillSince_) stillSince_ = now;
+          if (padAsleep_ && !motionArmed_ && stillSince_ && now - stillSince_ > 2000) motionArmed_ = true;
+          if (moved && now - lastMotionPost_ > 1000 && (!padAsleep_ || motionArmed_)) {
+            lastMotionPost_ = now;
+            inEvents_.push_back({kActivityRequest, held, false, 0, 0, false});
+            post = true;
+          }
+        }
       }
       uint32_t combo = combo_;
       if (!comboLatched_ && combo && (held & combo) == combo) {
@@ -969,7 +1092,7 @@ void Controller::OnInput(const drc::InputState& s) {
         comboLatched_ = false;
       }
       const bool popup = shell_ && shell_->popupShown;
-      if (padMode_ != (int)pad::Mode::Controller || popup) {
+      if (padMode_ != (int)pad::Mode::Controller || popup || (shell_ && shell_->sleeping)) {
         // Left stick acts as a d-pad (with hysteresis), and held directions
         // repeat like on the Wii U menu.
         uint32_t stick = 0;
@@ -1068,6 +1191,14 @@ void Controller::DrainInputEvents() {
       DoPowerAction(pad::PowerAction::PadOff);
       continue;
     }
+    if (e.pressed == kPowerShortRequest) {
+      shell_->ToggleSleep();
+      continue;
+    }
+    if (e.pressed == kActivityRequest) {
+      shell_->UserActivity();
+      continue;
+    }
     if (e.pressed) shell_->OnButtons(e.pressed, e.held);
     if (e.touchChanged) {
       Log(std::format("touch: {} {:.0f},{:.0f}", e.touch ? "down" : "up", e.x * 854, e.y * 480));
@@ -1158,7 +1289,8 @@ DiagSnapshot Controller::Diag(bool rate) {
 
 void Controller::DoPowerAction(pad::PowerAction a) {
   if (emuPad_) {
-    static const wchar_t* kSim[] = {L"", L"extinction", L"redémarrage", L"veille", L"veille prolongée"};
+    static const wchar_t* kSim[] = {L"", L"extinction", L"redémarrage", L"veille", L"veille prolongée",
+                                    L"redémarrage (sans le GamePad)"};
     if (a == pad::PowerAction::PadOff) {
       Log("emulator: GamePad turned off");
       SetEmulatedPadOn(false);
@@ -1173,11 +1305,16 @@ void Controller::DoPowerAction(pad::PowerAction a) {
     if (dongle_ && dongle_->session().active()) dongle_->session().PowerOff();
     return;
   }
-  static const char* kNames[] = {"", "extinction", "redémarrage", "veille", "veille prolongée"};
+  static const char* kNames[] = {"", "extinction", "redémarrage", "veille", "veille prolongée", "redémarrage"};
   Log(std::format("PC : {} demandée depuis le GamePad", kNames[(int)a]));
+  // The pad fades out and turns off first; after a restart (unless asked
+  // not to) it comes back on with the app.
+  PadOffForPc(a == pad::PowerAction::PcRestart);
+  if (a == pad::PowerAction::PcSleep || a == pad::PowerAction::PcHibernate) padWasOn_ = true;
+  if (a == pad::PowerAction::PcRestartNoWake) a = pad::PowerAction::PcRestart;
   // Leave time for the confirmation sound, then act (needs the shutdown privilege).
   std::thread([a] {
-    Sleep(600);
+    Sleep(200);
     HANDLE tok;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
       TOKEN_PRIVILEGES tp{1};
@@ -1319,6 +1456,7 @@ void Controller::InstallUsbIp() {
 void Controller::PlaySfx(pad::Sfx s) {
   if (!settings_.sounds || !player_) return;
   if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
+  if (padAsleep_) return;
   const char* name = nullptr;
   switch (s) {
     case pad::Sfx::Cursor: name = "SE_CMN_SELECT_CURSOR"; break;

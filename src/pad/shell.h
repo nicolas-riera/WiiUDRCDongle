@@ -3,11 +3,13 @@
 // rendered by the PC into 854x480 frames. Event driven: a frame is drawn only
 // when something visible changes; the video streamer re-sends it for free.
 // Not thread-safe: call everything from one thread (the app's UI thread).
+#include "ui/float_bg.h"
 #include "ui/gfx.h"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -16,7 +18,7 @@
 namespace pad {
 
 enum class Mode { Menu, Controller, Duplicate, Extend, Space, Settings };
-enum class PowerAction { PadOff, PcShutdown, PcRestart, PcSleep, PcHibernate };
+enum class PowerAction { PadOff, PcShutdown, PcRestart, PcSleep, PcHibernate, PcRestartNoWake };
 enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup };
 
 struct Status {
@@ -60,6 +62,9 @@ class Shell {
   // True while a popup (power menu, confirmation...) is up: the pad's
   // buttons and sticks then go to it, not to the virtual controller.
   std::atomic<bool> popupShown{false};
+  // True while the pad sleeps (screen off or always-on display): any input
+  // wakes it, so the controller forwards input events in every mode.
+  std::atomic<bool> sleeping{false};
   struct Host {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)
@@ -73,6 +78,8 @@ class Shell {
     std::function<void(PowerAction)> powerAction;
     std::function<void(bool on)> saveSensorBar;
     std::function<void(Mode m)> saveStartMode;
+    std::function<void(bool on)> saveAod;
+    std::function<void(bool asleep)> sleepChanged;  // sound cut while asleep
     // Continuous animation wanted (particle background): call Tick() at the
     // display rate while on.
     std::function<void(bool on)> setAnimating;
@@ -93,7 +100,15 @@ class Shell {
   ~Shell();
 
   // GamePad (re)connected. `fresh`: show the home menu, else resume `resume`.
-  void Start(bool fresh, Mode resume);
+  // `sleep`: go to sleep right away (the pad was turned on with the PC).
+  void Start(bool fresh, Mode resume, bool sleep = false);
+  void Disconnected();  // releases what only a connected pad needs (background)
+  void SetBackgroundPack(const std::filesystem::path& men2Pack) { bgPack_ = men2Pack; }
+  void SetAod(bool on) { aod_ = on; }
+  void Sleep();            // short POWER press, power menu, 3 min without input
+  void ToggleSleep();
+  void UserActivity();     // significant motion: wakes, resets the sleep timer
+  bool asleep() const { return asleep_; }
   void SetStatus(const Status& s);
   void SetBrightness(int level);           // stored setting 1..5
   void SetSounds(bool on) { sounds_ = on; }
@@ -105,6 +120,9 @@ class Shell {
   void GoHome();                           // the home combination was pressed
   void ShowPowerMenu();                    // POWER held 1 s
   void Notify(const std::wstring& s);      // short message at the bottom
+  // The picture fades to black (before the pad is turned off). Renders
+  // synchronously, for `ms`: used right before the PC shuts down.
+  void FadeToBlack(int ms);
 
   // Input edges (not every report): buttons newly pressed, buttons held.
   void OnButtons(uint32_t pressed, uint32_t held);
@@ -135,6 +153,7 @@ class Shell {
   };
   void Render();
   void Draw(ui::Canvas& c);
+  void DrawScene(ui::Canvas& c);
   std::wstring debugLabel_;
   void DrawStatusBar(ui::Canvas& c);
   void DrawMenu(ui::Canvas& c);
@@ -172,7 +191,7 @@ class Shell {
   uint64_t screenUnderSeq_ = 0;
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
-  bool ShowingScreen() const { return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !screenOff_; }
+  bool ShowingScreen() const { return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !asleep_ && !fadeAt_; }
   void StartDuplicate(int index);
   void DrawScreenPicker(ui::Canvas& c);
   int focus_ = 0;
@@ -198,18 +217,61 @@ class Shell {
   struct Confirm {
     std::wstring title, text, yes;
     std::function<void()> action;
+    std::wstring alt;  // optional middle choice
+    std::function<void()> altAction;
   };
   std::unique_ptr<Confirm> confirm_;
   int overlayFocus_ = 0;  // focus to restore when an overlay closes
   bool powerMenu_ = false;
   int powerReturnFocus_ = 0;
-  bool screenOff_ = false;  // "turn off screen": black, backlight off, any input wakes
+  // Sleep: black (backlight off) or the always-on display (clock, date,
+  // battery); any input wakes. On battery the pad turns off after 5 min.
+  bool asleep_ = false;
+  bool aod_ = true;
+  int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;
+  ui::ComPtr<ID2D1Bitmap> sleepSnap_;  // what was shown, blurred away into the AOD
+  ui::ComPtr<ID2D1Effect> blurFx_;
+  void DrawAod(ui::Canvas& c);
+  bool Plugged() const { return status_.charging || status_.batteryFull; }
+  bool AutoSleepScreen() const;
+  void Snapshot(ui::ComPtr<ID2D1Bitmap>& into);  // copy of the last rendered frame
+  // Floating icons background (Wii U Menu), loaded only while shown.
+  std::filesystem::path bgPack_;
+  std::unique_ptr<ui::FloatBackground> bg_;
+  ui::ComPtr<ID2D1Bitmap> bgBitmap_;
+  std::vector<uint8_t> bgPixels_;
+  int64_t bgReadyAt_ = 0, clock0_ = 0;
+  void DrawBackground(ui::Canvas& c);
+  void ReleaseBackground();
+  // Transitions: the previous frame fades out over the new one.
+  ui::ComPtr<ID2D1Bitmap> snap_;
+  bool transPending_ = false;
+  int64_t transAt_ = 0;
+  void BeginTransition() { transPending_ = true; }
+  // Popups scale and fade in.
+  int64_t popupAt_ = 0;
+  void PopupOpened();
+  void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha);
+  void PopPopupAnim();
+  int64_t toastAt_ = 0;
+  int64_t fadeAt_ = 0;  // fading to black (pad about to turn off)
+  int fadeMs_ = 500;
+  // Selection cursor (glides between items, pulses).
+  D2D1_RECT_F curRect_{}, curTarget_{};
+  float curRadius_ = 0, curTargetRadius_ = 0;
+  bool curHas_ = false, curSeen_ = false;
+  float animDt_ = 0;  // seconds since the previous animation step
+  int64_t animStepLast_ = 0;
+  void DrawCursor(ui::Canvas& c);
   bool sensorBar_ = false;
   Mode startMode_ = Mode::Menu;
   // Settings list scrolling (D-pad keeps the focus visible, the finger drags).
-  float scroll_ = 0;
-  float dragX_ = 0, dragY_ = 0, dragScroll0_ = 0;
-  bool dragging_ = false;
+  float scroll_ = 0, scrollTarget_ = 0, scrollVel_ = 0;  // px, px/s (momentum)
+  float dragX_ = 0, dragY_ = 0, dragScroll0_ = 0, lastDragY_ = 0;
+  int64_t lastDragT_ = 0;
+  bool dragging_ = false, barDrag_ = false;
+  void StepScroll(float dt);
+  void DrawScrollbar(ui::Canvas& c);
   std::vector<Item> SettingsItems() const;  // unclipped, scrolled
   void EnsureVisible(int id);
   // Particle background (as in the Wii U system settings).
@@ -222,6 +284,7 @@ class Shell {
   bool animating_ = false;
   ui::ComPtr<ID2D1Bitmap> dot_[2];
   void StepParticles();
+  void StepAnim();
   void DrawParticles(ui::Canvas& c);
   void UpdateAnimating();
 

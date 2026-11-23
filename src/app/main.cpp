@@ -60,7 +60,10 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           case app::Tray::kCmdEmulator: g_app.ShowEmulator(); break;
           case app::Tray::kCmdSettings: g_app.settings->Show(); break;
           case app::Tray::kCmdToggle: g_app.ctl->SetEnabled(!g_app.ctl->settings().enabled); break;
-          case app::Tray::kCmdQuit: DestroyWindow(h); break;
+          case app::Tray::kCmdQuit:
+            g_app.ctl->PadOffForPc(false);  // the pad fades out and turns off with the app
+            DestroyWindow(h);
+            break;
           default: break;
         }
         break;
@@ -87,6 +90,18 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     g_app.tray->Recreate();
     g_app.Update();
     return 0;
+  }
+  // Windows shutting down / restarting: the pad fades out and turns off, and
+  // comes back on if the app starts again within minutes (a restart).
+  if (m == WM_QUERYENDSESSION) return TRUE;
+  if (m == WM_ENDSESSION) {
+    if (w && !(l & ENDSESSION_LOGOFF)) g_app.ctl->PadOffForPc(true);
+    return 0;
+  }
+  if (m == WM_POWERBROADCAST) {
+    if (w == PBT_APMSUSPEND) g_app.ctl->OnSystemSuspend();
+    else if (w == PBT_APMRESUMEAUTOMATIC) g_app.ctl->OnSystemResume();
+    return TRUE;
   }
   if (m == WM_DESTROY) {
     PostQuitMessage(0);

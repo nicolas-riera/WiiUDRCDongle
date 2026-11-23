@@ -25,10 +25,9 @@ namespace ui {
 namespace {
 
 // ---- Look / framing constants (tune here) ----
-constexpr float kFovYDeg = 40.0f;          // vertical field of view
+constexpr float kFovYDeg = 58.0f;          // vertical field of view
 constexpr float kFillX = 0.30f;            // fraction of the loop's X extent that fits the frame width (<1 = zoom in, icons overflow the edges)
-constexpr float kCenterShiftX = 0.0f;      // camera shift, as a fraction of the loop extent
-constexpr float kCenterShiftY = 0.0f;
+constexpr float kCamOffset[3] = {0.0f, 20.0f, 520.0f};  // camera position from the carousels' axis midpoint (world units)
 // Background: soft multi-colour light field = base colour + gaussian blotches (centre x,y in 0..1 of the frame, radius in frame heights)
 constexpr float kBgBase[3] = {0.915f, 0.933f, 0.937f};
 constexpr float kBlobPos[3][3] = {{0.12f, 0.22f, 0.55f}, {0.45f, 0.85f, 0.50f}, {0.98f, 0.45f, 0.45f}};  // x, y, radius
@@ -42,16 +41,14 @@ constexpr float kIrisBlue[3] = {0.80f, 0.90f, 1.0f};      // pearl/glass reflect
 constexpr float kIrisPeach[3] = {1.0f, 0.86f, 0.76f};
 constexpr float kRimStrength = 0.16f;                      // strength of the iridescent edge tint
 constexpr float kSpecStrength = 0.35f;                     // soft white highlight
-constexpr float kFogNearFrac = 0.15f;      // fog starts at this fraction of the scene depth range (0 = nearest point)
-constexpr float kFogFarFrac = 1.15f;       // fully faded at this fraction
+constexpr float kFogNearFrac = 0.20f;      // fog starts at this fraction of the scene depth range (0 = nearest point)
+constexpr float kFogFarFrac = 0.80f;       // fully faded at this fraction
 constexpr float kFogMax = 0.40f;           // max fog amount
 constexpr float kWrapDiffuse = 0.45f;      // wrapped lambert, softens the terminator
 constexpr float kBlurNearPx = 2.5f;        // blur radius (px, ~2 sigma) for the nearest icons
 constexpr float kBlurFarPx = 9.0f;         // blur radius for the farthest icons
 constexpr int kDarkEvery = 6, kDarkIndex = 2;  // every kDarkEvery-th mesh (from kDarkIndex) is a darker grey
 constexpr float kDarkTint[3] = {0.76f, 0.78f, 0.79f};
-constexpr int kWarmEvery = 13, kWarmIndex = 5;  // light orange-brown icon
-constexpr float kWarmTint[3] = {1.0f, 0.84f, 0.68f};
 constexpr int kMsaa = 4;
 
 const char* kShader = R"(
@@ -312,29 +309,36 @@ bool FloatBackground::Impl::Init(const std::filesystem::path& pack, const std::a
     }
     if (stop) return false;
 
-    // Camera: look down -Z at the centre of the icon cloud, sized so the cloud fills the frame.
+    // Camera: the icons sit on two horizontal carousels (bones locator1, low,
+    // and locator2, high) turning around vertical axes; like the Wii U Menu,
+    // the camera stands between them on their axis and looks along -Z, so the
+    // icons drift across the frame above and below, at all depths.
     float mn[3], mx[3];
     icons.BoundsOverLoop(96, mn, mx);
-    const float cx = 0.5f * (mn[0] + mx[0]) + kCenterShiftX * (mx[0] - mn[0]);
-    const float cy = 0.5f * (mn[1] + mx[1]) + kCenterShiftY * (mx[1] - mn[1]);
-    const float cz = 0.5f * (mn[2] + mx[2]);
     const float depthExtent = mx[2] - mn[2];
+    float c1[3] = {0.5f * (mn[0] + mx[0]), mn[1], 0.5f * (mn[2] + mx[2])}, c2[3] = {c1[0], mx[1], c1[2]};
+    {
+        std::vector<std::array<float, 16>> bw;
+        icons.BonePose(0, bw);
+        for (size_t i = 0; i < bw.size() && i < icons.bones().size(); ++i) {
+            float* d = icons.bones()[i].name == "locator1" ? c1 : icons.bones()[i].name == "locator2" ? c2 : nullptr;
+            if (d) d[0] = bw[i][12], d[1] = bw[i][13], d[2] = bw[i][14];
+        }
+    }
     const float aspect = (float)kWidth / kHeight;
     const float tanY = std::tan(kFovYDeg * 3.14159265f / 360.0f);
-    const float halfW = 0.5f * (mx[0] - mn[0]) * kFillX;
-    const float dist = halfW / (tanY * aspect) + 0.5f * depthExtent;
-    camPos[0] = cx;
-    camPos[1] = cy;
-    camPos[2] = cz + dist;
+    camPos[0] = 0.5f * (c1[0] + c2[0]) + kCamOffset[0];
+    camPos[1] = 0.5f * (c1[1] + c2[1]) + kCamOffset[1];
+    camPos[2] = 0.5f * (c1[2] + c2[2]) + kCamOffset[2];
     view = Mat{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -camPos[0], -camPos[1], -camPos[2], 1};
-    const float zn = std::max(0.05f * dist, 0.01f), zf = dist * 4 + depthExtent;
+    const float zn = 20.0f, zf = 4 * depthExtent;
     proj = Mat{};
     proj[0] = 1.0f / (tanY * aspect);
     proj[5] = 1.0f / tanY;
     proj[10] = -zf / (zf - zn);  // D3D depth 0..1, right-handed
     proj[11] = -1;
     proj[14] = -zn * zf / (zf - zn);
-    fogNear = std::max(dist - 0.5f * depthExtent, zn) + kFogNearFrac * depthExtent;
+    fogNear = kFogNearFrac * depthExtent;
     fogRange = std::max(1e-3f, (kFogFarFrac - kFogNearFrac) * depthExtent);
     return true;
 }
@@ -439,7 +443,7 @@ bool FloatBackground::Render(double seconds, uint8_t* bgra, int stride) {
         const auto& g = s.gpu[i];
         if (!g.vb) continue;
         fill(s.world[i]);
-        const float* tn = (int)i % kDarkEvery == kDarkIndex ? kDarkTint : ((int)i % kWarmEvery == kWarmIndex ? kWarmTint : nullptr);
+        const float* tn = (int)i % kDarkEvery == kDarkIndex ? kDarkTint : nullptr;  // (no warm tint: the user wants grey/white only)
         for (int k = 0; k < 3; k++) cb.tint[k] = tn ? tn[k] : 1.0f;
         ctx->UpdateSubresource(s.cb.Get(), 0, nullptr, &cb, 0, 0);
         const UINT vbStride = 24, off = 0;

@@ -15,6 +15,8 @@ struct Settings {
   bool sounds = true;
   bool sensorBar = false;       // GamePad IR emitter
   int startMode = 0;            // pad::Mode shown on a fresh connection (0 = menu)
+  bool aod = true;              // GamePad sleep shows the clock (always-on display)
+  bool wakeOnStart = false;     // turn the GamePad on when the app starts
 
   uint32_t combo() const;
   static uint32_t DefaultCombo();
