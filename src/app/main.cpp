@@ -56,8 +56,10 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       case WM_LBUTTONDBLCLK: g_app.settings->Show(); break;
       case WM_CONTEXTMENU:
       case WM_RBUTTONUP:
-        switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled, g_app.ctl->CanWakePad())) {
+        switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled, g_app.ctl->PadConnected(),
+                                         g_app.ctl->CanWakePad())) {
           case app::Tray::kCmdWake: g_app.ctl->WakePad(); break;
+          case app::Tray::kCmdPadOff: g_app.ctl->TurnPadOff(); break;
           case app::Tray::kCmdEmulator: g_app.ShowEmulator(); break;
           case app::Tray::kCmdSettings: g_app.settings->Show(); break;
           case app::Tray::kCmdToggle: g_app.ctl->SetEnabled(!g_app.ctl->settings().enabled); break;

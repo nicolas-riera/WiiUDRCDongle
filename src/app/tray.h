@@ -10,12 +10,13 @@ namespace app {
 
 class Tray {
  public:
-  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit, kCmdWake, kCmdEmulator };
+  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit, kCmdWake, kCmdEmulator, kCmdPadOff };
 
   Tray(HWND owner, UINT callbackMsg);
   ~Tray();
   void Update(const AppStatus& s, bool enabled);
-  Command ShowMenu(bool enabled, bool canWake);
+  // `padOn`: the GamePad is connected ("Turn off" instead of "Turn on").
+  Command ShowMenu(bool enabled, bool padOn, bool canWake);
   void Recreate();  // after Explorer restarts (TaskbarCreated)
   static HICON MakeIcon(int size, bool connected, bool off);
 

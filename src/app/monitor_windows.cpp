@@ -48,7 +48,7 @@ bool MakeTarget(HWND hwnd, ComPtr<ID2D1HwndRenderTarget>& rt, float* dpiOut = nu
   GetClientRect(hwnd, &rc);
   float dpi = (float)GetDpiForWindow(hwnd);
   if (dpiOut) *dpiOut = dpi;
-  auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi, dpi);
+  auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(), dpi, dpi);
   D2D()->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(hwnd, {(UINT32)rc.right, (UINT32)rc.bottom}),
                                 rt.GetAddressOf());
   return rt != nullptr;
@@ -93,9 +93,14 @@ void PreviewWindow::Show() {
 
 LRESULT PreviewWindow::Handle(UINT m, WPARAM w, LPARAM l) {
   switch (m) {
-    case WM_CLOSE:
+    case WM_CLOSE:  // hidden: nothing kept (rebuilt when shown again)
       KillTimer(hwnd_, kTimer);
       ShowWindow(hwnd_, SW_HIDE);
+      rt_.Reset();
+      bitmap_.Reset();
+      std::vector<uint8_t>().swap(i420_);
+      std::vector<uint8_t>().swap(bgra_);
+      fresh_ = false;
       return 0;
     case WM_TIMER:
       if (ctl_.LastFrame(i420_, seq_)) {
@@ -202,6 +207,7 @@ LRESULT DiagWindow::Handle(UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
       KillTimer(hwnd_, kTimer);
       ShowWindow(hwnd_, SW_HIDE);
+      rt_.Reset();  // (rebuilt when shown again)
       return 0;
     case WM_TIMER:
       prev_ = cur_;

@@ -323,6 +323,10 @@ class Shell {
   void DrawAod(ui::Canvas& c);
   bool Plugged() const { return status_.charging || status_.batteryFull; }
   bool AutoSleepScreen() const;
+  // The pad's picture (WIC bitmap + render target) only exists while a pad is
+  // connected; everything drawn with it is freed with it.
+  bool EnsureTarget();
+  void ReleaseTarget();
   void Snapshot(ui::ComPtr<ID2D1Bitmap>& into);  // copy of the last rendered frame
   // Floating icons background (Wii U Menu), loaded only while shown.
   std::filesystem::path bgPack_;

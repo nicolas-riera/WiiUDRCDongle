@@ -342,10 +342,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
   };
   RefreshUsbIp();
-  if (!assets.menuSounds.empty() && sounds_.Load(assets.menuSounds)) {
-    player_ = std::make_unique<snd::Player>(sounds_);
-    Log("sons Wii U chargés");
-  }
+  soundsPath_ = assets.menuSounds;  // (loaded when a pad connects)
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
   shell_->SetSensorBar(settings_.sensorBar);
@@ -377,7 +374,7 @@ void Controller::AnimClock() {
   while (!animStop_) {
     // Runs only while the UI animates and the GamePad is connected.
     if (!animShell_ || status_.pad != PadState::Connected) {
-      WaitForSingleObject(animWake_, 1000);
+      WaitForSingleObject(animWake_, INFINITE);  // (set on animation start / pad connect / stop)
       QueryPerformanceCounter(&next);
       continue;
     }
@@ -723,6 +720,13 @@ void Controller::MaybeWakeAtStart() {
   }
 }
 
+void Controller::TurnPadOff() {
+  if (!PadConnected()) return;
+  Log("GamePad: turning off (asked from the PC)");
+  if (shell_ && (!shell_->asleep() || settings_.aod)) shell_->FadeToBlack(450);
+  DoPowerAction(pad::PowerAction::PadOff);
+}
+
 void Controller::SetWakeOnStart(bool on) {
   settings_.wakeOnStart = on;
   settings_.Save();
@@ -803,10 +807,16 @@ void Controller::CheckDevicePresence() {
 }
 
 bool Controller::CanWakePad() const {
+  if (emu_ && !emuPadOn_ && status_.pad != PadState::Connected) return true;  // the emulator's pad
   return dongle_ && status_.dongle == DongleState::Ready && status_.pad == PadState::Waiting && dongle_->canWake();
 }
 
 void Controller::WakePad() {
+  if (emu_ && !emuPadOn_ && status_.pad != PadState::Connected) {
+    Log("emulator: GamePad turned on");
+    SetEmulatedPadOn(true);
+    return;
+  }
   if (!CanWakePad()) {
     Log("GamePad: cannot send the wake frame now (dongle not ready, pad connected, or no wake info yet)");
     return;
@@ -843,6 +853,8 @@ void Controller::OnPadConnected() {
   bool fresh = !everConnected_ || now - disconnectedAt_ > kFreshAfterMs;
   everConnected_ = true;
   status_.pad = PadState::Connected;
+  LoadSounds();
+  SetEvent(animWake_);  // (the UI clock may be needed again)
   {
     std::lock_guard l(inMutex_);
     prevHeld_ = 0;
@@ -866,7 +878,11 @@ void Controller::OnPadConnected() {
   // with 0 at every connection coincided with the pad speaker going silent.
   // GamePad audio: Wii U menu sounds + the PC sound in the duplication mode.
   dongle_->session().SetAudioSource([this](int16_t* o, size_t n) {
-    bool any = player_ && player_->Pull(o, n);
+    bool any = false;
+    {
+      std::lock_guard sl(soundMutex_);
+      any = player_ && player_->Pull(o, n);
+    }
     if (!any) memset(o, 0, n * 4);
     if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
     if (MixChime(o, n, !any)) any = true;
@@ -923,6 +939,20 @@ void Controller::OnPadDisconnected() {
   battery_->Disconnected();
   StopDuplicate();
   shell_->Disconnected();
+  // Nothing of the pad stays loaded or plugged while it is away: the virtual
+  // controller is unplugged (plugged back when a mode runs again), the menu
+  // sounds and the last pictures are freed.
+  SetVirtualPad(false);
+  UnloadSounds();
+  {
+    std::lock_guard l(frameMutex_);
+    std::vector<uint8_t>().swap(lastFrame_);
+    std::vector<uint8_t>().swap(lastScreen_);
+  }
+  {
+    std::lock_guard l(thumbMutex_);
+    std::vector<std::vector<uint8_t>>().swap(thumbs_);
+  }
   padAsleep_ = false;
   status_.rssi = 0;
   if (capture_) {
@@ -1001,6 +1031,32 @@ void Controller::PlayChime(bool critical) {
   chimePos_ = 0;
 }
 
+void Controller::LoadSounds() {
+  if (player_ || soundsPath_.empty()) return;
+  auto a = std::make_unique<snd::Archive>();
+  if (!a->Load(soundsPath_)) {
+    Log("Wii U sounds: could not load the sound archive");
+    return;
+  }
+  auto p = std::make_unique<snd::Player>(*a);
+  std::lock_guard sl(soundMutex_);
+  sounds_ = std::move(a);
+  player_ = std::move(p);
+  Log("Wii U sounds loaded");
+}
+
+void Controller::UnloadSounds() {
+  std::unique_ptr<snd::Player> p;
+  std::unique_ptr<snd::Archive> a;
+  {
+    std::lock_guard sl(soundMutex_);
+    p = std::move(player_);
+    a = std::move(sounds_);
+  }
+  p.reset();  // (joins its thread, before the archive it reads goes)
+  a.reset();
+}
+
 bool Controller::MixChime(int16_t* o, size_t n, bool silentSoFar) {
   std::lock_guard l(chimeMutex_);
   if (chimePos_ >= chime_.size()) return false;
@@ -1017,7 +1073,11 @@ void Controller::SetEmulatorPower(const EmuPower& p) {
 
 bool Controller::PullEmulatorAudio(int16_t* stereo, size_t frames) {
   if (!emuPad_) return false;
-  bool any = player_ && player_->Pull(stereo, frames);
+  bool any = false;
+  {
+    std::lock_guard sl(soundMutex_);
+    any = player_ && player_->Pull(stereo, frames);
+  }
   if (MixChime(stereo, frames, !any)) any = true;
   return any;
 }
@@ -1341,6 +1401,8 @@ void Controller::SetThumbsLive(bool on) {
       SetEvent(thumbStop_);
       thumbThread_.join();  // at most one capture round (a few ms)
     }
+    std::lock_guard l(thumbMutex_);
+    std::vector<std::vector<uint8_t>>().swap(thumbs_);
     return;
   }
   if (thumbThread_.joinable()) return;

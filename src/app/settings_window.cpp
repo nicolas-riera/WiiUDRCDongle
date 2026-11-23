@@ -16,7 +16,7 @@ namespace {
 constexpr float kW = 780, kH = 780;
 enum Id {
   kPair = 1, kCancelPair, kEditCombo, kCancelCombo, kResetCombo, kInstall, kUninstall, kAutostart, kSounds, kToggle,
-  kPreview, kDiag, kUsbIp, kWake, kWakeOnStart
+  kPreview, kDiag, kUsbIp, kWake, kWakeOnStart, kPadOff
 };
 
 D2D1_COLOR_F DongleColor(DongleState s) {
@@ -90,6 +90,7 @@ LRESULT SettingsWindow::Handle(UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_CLOSE:
       ShowWindow(hwnd_, SW_HIDE);  // stays in the tray
+      rt_.Reset();  // (nothing drawn while hidden; rebuilt when shown)
       if (ctl_.capturing()) ctl_.CancelComboCapture();
       return 0;
     case WM_DPICHANGED: {
@@ -183,6 +184,7 @@ void SettingsWindow::Click(int id) {
     case kToggle: ctl_.SetEnabled(!ctl_.settings().enabled); break;
     case kUsbIp: ctl_.InstallUsbIp(); break;
     case kWake: ctl_.WakePad(); break;
+    case kPadOff: ctl_.TurnPadOff(); break;
     case kWakeOnStart: ctl_.SetWakeOnStart(!ctl_.settings().wakeOnStart); break;
     case kPreview:
       if (!preview_) preview_ = std::make_unique<PreviewWindow>(ctl_);
@@ -201,7 +203,7 @@ void SettingsWindow::Paint() {
     RECT rc;
     GetClientRect(hwnd_, &rc);
     dpi_ = (float)GetDpiForWindow(hwnd_);
-    auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi_, dpi_);
+    auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(), dpi_, dpi_);
     D2D()->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(hwnd_, {(UINT32)rc.right, (UINT32)rc.bottom}),
                                   rt_.GetAddressOf());
     if (!rt_) return;
@@ -297,7 +299,9 @@ void SettingsWindow::Layout(Canvas& c) {
     c.Text(line2, {40, y + 80, kW - 260, y + 110}, 15, pal::kTextDim);
     buttons_.push_back({{kW - 240, y + 56, kW - 40, y + 100}, kPair, L"Appairer un GamePad",
                         s.dongle == DongleState::Ready, true});
-    if (s.pad != PadState::Connected)
+    if (s.pad == PadState::Connected)
+      buttons_.push_back({{kW - 240, y + 12, kW - 40, y + 48}, kPadOff, L"Éteindre le GamePad"});
+    else
       buttons_.push_back({{kW - 240, y + 12, kW - 40, y + 48}, kWake, L"Allumer le GamePad", ctl_.CanWakePad()});
     c.Text(L"L'appairage dissocie le GamePad de la Wii U à laquelle il était lié.", {40, y + 124, kW - 290, y + 156},
            13, pal::kTextDim);

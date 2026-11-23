@@ -113,7 +113,10 @@ class Controller {
   // Turns the GamePad on remotely (wake frame, repeated until it connects).
   bool CanWakePad() const;
   void WakePad();
-  void TurnPadOff() { DoPowerAction(pad::PowerAction::PadOff); }
+  // Turns the connected GamePad off from the PC (settings window, tray,
+  // --pad-off): the picture fades out first.
+  bool PadConnected() const { return status_.pad == PadState::Connected; }
+  void TurnPadOff();
   // Windows is shutting down / restarting / going to sleep, or the app quits:
   // the pad fades to black and turns off (blocking, < 1 s). `wakeAfter`: turn
   // it back on when the app starts again soon (a restart).
@@ -180,8 +183,14 @@ class Controller {
 
   std::unique_ptr<pad::Shell> shell_;
   std::unique_ptr<win::SwitchPro> vpad_;
-  snd::Archive sounds_;
+  // Wii U menu sounds: loaded while a GamePad is connected only. The audio
+  // threads pull under soundMutex_.
+  std::filesystem::path soundsPath_;
+  std::unique_ptr<snd::Archive> sounds_;
   std::unique_ptr<snd::Player> player_;
+  std::mutex soundMutex_;
+  void LoadSounds();
+  void UnloadSounds();
   std::thread vpadThread_;
   std::atomic<bool> vpadWanted_{false}, vpadBusy_{false};
   void SetVirtualPad(bool on);

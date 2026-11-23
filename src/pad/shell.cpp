@@ -205,18 +205,43 @@ std::wstring LongDate() {
 Shell::Shell(Host host) : host_(std::move(host)) {
   clock0_ = NowMs();
   lastActivity_ = clock0_;
-  Wic()->CreateBitmap(video::kWidth, video::kHeight, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand,
-                      bitmap_.GetAddressOf());
+}
+
+bool Shell::EnsureTarget() {
+  if (rt_) return true;
+  if (!bitmap_ && FAILED(Wic()->CreateBitmap(video::kWidth, video::kHeight, GUID_WICPixelFormat32bppPBGRA,
+                                             WICBitmapCacheOnDemand, bitmap_.GetAddressOf())))
+    return false;
   auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                                             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-  D2D()->CreateWicBitmapRenderTarget(bitmap_.Get(), props, rt_.GetAddressOf());
-  if (rt_) rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  if (FAILED(D2D()->CreateWicBitmapRenderTarget(bitmap_.Get(), props, rt_.GetAddressOf()))) return false;
+  rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  return true;
+}
+
+void Shell::ReleaseTarget() {
+  ReleaseBackground();
+  popOut_.Reset();
+  snap_.Reset();
+  sleepSnap_.Reset();
+  screenUnder_.Reset();
+  screenUnderSeq_ = 0;
+  screenThumbs_.clear();
+  zoomBg_.Reset();
+  blurFx_.Reset();
+  dot_[0].Reset(), dot_[1].Reset();
+  userPic_.Reset();
+  userPicPath_.clear();  // (reloaded with the next target)
+  std::vector<Particle>().swap(particles_);
+  rt_.Reset();
+  bitmap_.Reset();
 }
 
 Shell::~Shell() = default;
 
 void Shell::Start(bool fresh, Mode resume, bool sleep) {
   connected_ = true;
+  EnsureTarget();
   capture_ = false;
   pressed_ = -1;
   touchDown_ = false;
@@ -256,19 +281,17 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
 void Shell::Disconnected() {
   connected_ = false;
   displayOff_ = false;
-  popOut_.Reset();
   popOutAt_ = 0;
-  ReleaseBackground();
   asleep_ = false;
   sleeping = false;
   transAt_ = 0;
   transPending_ = false;
-  // Free every picture kept for effects (they are rebuilt when needed).
-  snap_.Reset();
-  sleepSnap_.Reset();
-  screenUnder_.Reset();
-  screenThumbs_.clear();
-  blurFx_.Reset();
+  zoomAt_ = 0;
+  menuOutAt_ = 0;
+  sleepPendingAt_ = 0;
+  confirm_.reset();
+  // No pad: nothing of the pad's picture is kept (rebuilt at the next connection).
+  ReleaseTarget();
   if (host_.setThumbsLive) host_.setThumbsLive(false);
   UpdateAnimating();
 }
@@ -309,7 +332,7 @@ void Shell::Sleep() {
   if (ShowingScreen()) {
     std::vector<uint8_t> i420, bgra;
     uint64_t seq = 0;
-    if (host_.lastScreen && host_.lastScreen(i420, seq) && i420.size() == video::kI420Size) {
+    if (rt_ && host_.lastScreen && host_.lastScreen(i420, seq) && i420.size() == video::kI420Size) {
       video::I420ToBgra(i420.data(), bgra);
       rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
                         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
@@ -1444,6 +1467,7 @@ void Shell::ScheduleWake() {
 }
 
 bool Shell::SaveSnapshot(const std::wstring& path) {
+  if (!bitmap_) return false;
   ComPtr<IWICStream> stream;
   ComPtr<IWICBitmapEncoder> enc;
   ComPtr<IWICBitmapFrameEncode> frame;

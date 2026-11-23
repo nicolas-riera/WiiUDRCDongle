@@ -58,7 +58,7 @@ HICON Tray::MakeIcon(int size, bool connected, bool off) {
   memset(bits, 0, (size_t)size * size * 4);
 
   ui::ComPtr<ID2D1DCRenderTarget> rt;
-  auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+  auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                                             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                                             96, 96);
   if (SUCCEEDED(ui::D2D()->CreateDCRenderTarget(&props, rt.GetAddressOf()))) {
@@ -127,10 +127,13 @@ void Tray::Recreate() {
   iconState_ = -1;
 }
 
-Tray::Command Tray::ShowMenu(bool enabled, bool canWake) {
+Tray::Command Tray::ShowMenu(bool enabled, bool padOn, bool canWake) {
   HMENU m = CreatePopupMenu();
   AppendMenuW(m, MF_STRING, kCmdSettings, L"Paramètres");
-  AppendMenuW(m, MF_STRING | (canWake ? 0 : MF_GRAYED), kCmdWake, L"Allumer le GamePad");
+  if (padOn)
+    AppendMenuW(m, MF_STRING, kCmdPadOff, L"Éteindre le GamePad");
+  else
+    AppendMenuW(m, MF_STRING | (canWake ? 0 : MF_GRAYED), kCmdWake, L"Allumer le GamePad");
   AppendMenuW(m, MF_STRING, kCmdToggle, enabled ? L"Désactiver la connexion" : L"Activer la connexion");
   AppendMenuW(m, MF_STRING, kCmdEmulator, L"Émulateur de GamePad");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
