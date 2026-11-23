@@ -405,13 +405,19 @@ void Shell::SetPrivacy(bool camera, bool mic) {
   const int64_t settle = 260 + 2000 + 420;  // grow + hold + shrink
   bool dotWas = (cam_.on && now - cam_.at >= settle) || (mic_.on && now - mic_.at >= settle);
   // Turned off while its popup is up: the popup fades out from where it is.
+  // Asleep (AOD): no popup, only the corner dot, fading in.
   auto set = [&](Indicator& i, bool on) {
     if (on == i.on) return;
     int64_t up = i.on && now - i.at < settle ? now - i.at : -1;
+    if (asleep_) {
+      i = {on, on ? now - settle : now, -1};
+      return;
+    }
     i = {on, now, up};
   };
   set(cam_, camera);
   set(mic_, mic);
+  if (asleep_ && !dotWas && (camera || mic)) dotOnAt_ = now;
   if (dotWas && !camera && !mic) dotOffAt_ = now;
   if (camera || mic) dotOffAt_ = 0;
   privacyDots = (camera ? 1 : 0) | (mic ? 2 : 0);
@@ -430,7 +436,7 @@ bool Shell::OverlayAnimating() const {
   };
   bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
-                        (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
+                        (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || (dotOnAt_ && now - dotOnAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
                         (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60) || switchAt_);
 }
 
@@ -449,7 +455,9 @@ void Shell::DrawIndicators(Canvas& c) {
   const D2D1_RECT_F dot{kW - 10.5f, 3.5f, kW - 3.5f, 10.5f};
   const int kSettleMs = kIndGrowMs + kIndHoldMs + kIndShrinkMs;
   bool settled = (cam_.on && now - cam_.at >= kSettleMs) || (mic_.on && now - mic_.at >= kSettleMs);
-  if (settled) c.Fill(dot, green, 3.5f);
+  if (settled && dotOnAt_ && now - dotOnAt_ < kIndFadeMs)  // (turned on asleep: fades in)
+    c.Fill(dot, pal::Rgb(0x2fd158, EaseOut((now - dotOnAt_) / (float)kIndFadeMs)), 3.5f);
+  else if (settled) c.Fill(dot, green, 3.5f);
   else if (dotOffAt_ && now - dotOffAt_ < kIndFadeMs)
     c.Fill(dot, pal::Rgb(0x2fd158, 1 - (now - dotOffAt_) / (float)kIndFadeMs), 3.5f);
   Def defs[] = {{cam_, {kW / 2, 0}, true, L"La caméra est active", 0},

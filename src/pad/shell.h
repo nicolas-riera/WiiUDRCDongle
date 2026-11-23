@@ -317,6 +317,7 @@ class Shell {
   Indicator cam_, mic_;
   int64_t battAlertAt_ = 0;
   int64_t dotOffAt_ = 0;  // the corner dot fades out from here (camera and mic both off)
+  int64_t dotOnAt_ = 0;   // the corner dot fades in from here (turned on asleep: no popup)
   // Status bar: slides down when it appears, up when it goes.
   float barOffset_ = -41;   // 0 shown, -41 hidden
   bool barWanted_ = false;  // drawn by the current frame's scene
