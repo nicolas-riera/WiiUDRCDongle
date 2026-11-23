@@ -64,10 +64,10 @@ void CameraHost::Run() {
   int heldW = 0, heldH = 0;
   uint64_t lastPushed = 0;
   bool waitIdr = false;
-  uint64_t waitSince = 0, askedAt = 0;
+  uint64_t waitSince = 0;
   // Statistics, logged every 30 s while an app uses the camera.
   uint64_t statsAt = GetTickCount64();
-  int nFrames = 0, nShown = 0, nKeys = 0, nSkipped = 0, nFailed = 0, nHeld = 0;
+  int nFrames = 0, nShown = 0, nKeys = 0, nSkipped = 0, nFailed = 0, nHeld = 0, nLost = 0;
   // Flicker: frame-to-frame change of the mean brightness (and the U / V
   // balance: white balance swings).
   int lastY = -1, nJumps = 0, maxJump = 0, minY = 255, maxY = 0, lastU = -1, lastV = -1, maxUvJump = 0;
@@ -90,18 +90,13 @@ void CameraHost::Run() {
       frames.swap(padFrames_);
     }
     const uint64_t nowMs = GetTickCount64();
-    if (lost_.exchange(false) && !waitIdr) {
-      waitIdr = true;
-      waitSince = askedAt = nowMs;
-      if (onNeedKeyFrame) onNeedKeyFrame();
-    }
-    if (waitIdr && nowMs - askedAt > 1500) {
-      // Still none: ask again; after 4 s decode on anyway (a damaged picture
-      // that moves beats a still one).
-      askedAt = nowMs;
-      if (nowMs - waitSince > 4000) waitIdr = false;
-      else if (onNeedKeyFrame) onNeedKeyFrame();
-    }
+    // A frame lost on the way: decoding goes on against what the decoder
+    // has (a damaged area until the scene changes there). The pad's camera
+    // sends a key frame only when it starts; restarting its stream to get one
+    // restarts the pad's own video decoder as well (its screen freezes).
+    if (lost_.exchange(false)) ++nLost;
+    // Waiting for the first key frame of a use: after 4 s decode on anyway.
+    if (waitIdr && nowMs - waitSince > 4000) waitIdr = false;
     for (auto& f : frames) {
       ++nFrames;
       if (lastArrival && f.at - lastArrival >= 200 && heldY >= 0) {
@@ -189,13 +184,9 @@ void CameraHost::Run() {
         case CameraDecoder::kNoPicture:
           break;
         case CameraDecoder::kFailed:
-          // The decoder dropped it: what follows refers to it.
+          // The decoder dropped it (what follows refers to it: damaged areas,
+          // as for a lost frame).
           ++nFailed;
-          if (!f.idr && !waitIdr) {
-            waitIdr = true;
-            waitSince = askedAt = GetTickCount64();
-            if (onNeedKeyFrame) onNeedKeyFrame();
-          }
           break;
       }
     }
@@ -219,13 +210,13 @@ void CameraHost::Run() {
     }
     if (nowMs - statsAt >= 30000) {
       if (inUse_ && log_ && nFrames)
-        log_(std::format("camera: {} frames in 30 s, {} shown, {} key frames, {} skipped waiting for one, {} decoder "
-                         "failures, last picture repeated {} times; brightness {}..{}, {} jumps of 6+ (max {}), "
+        log_(std::format("camera: {} frames in 30 s, {} shown, {} key frames, {} skipped waiting for one, {} lost, {} "
+                         "decoder failures, last picture repeated {} times; brightness {}..{}, {} jumps of 6+ (max {}), "
                          "colour step max {} (U {} V {})",
-                         nFrames, nShown, nKeys, nSkipped, nFailed, nHeld, minY, maxY, nJumps, maxJump, maxUvJump, lastU,
+                         nFrames, nShown, nKeys, nSkipped, nLost, nFailed, nHeld, minY, maxY, nJumps, maxJump, maxUvJump, lastU,
                          lastV));
       statsAt = nowMs;
-      nFrames = nShown = nKeys = nSkipped = nFailed = nHeld = 0;
+      nFrames = nShown = nKeys = nSkipped = nFailed = nHeld = nLost = 0;
       nJumps = maxJump = maxUvJump = 0, minY = 255, maxY = 0;
     }
     if (!present) held.clear(), heldY = -1, settling = false;
@@ -261,7 +252,7 @@ void CameraHost::Run() {
         // (shown flickering until the stream came, the user said). And
         // nothing decodes before the pad's first key frame.
         held.clear(), heldY = -1, settling = false;
-        if (use) waitIdr = true, waitSince = askedAt = now;
+        if (use) waitIdr = true, waitSince = now;
         if (onUsage) onUsage(use);
       }
     }

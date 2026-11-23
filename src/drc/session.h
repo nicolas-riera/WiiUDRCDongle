@@ -72,7 +72,6 @@ class Session {
   void SetDisplay(bool on, Reply cb = nullptr);
   void SetMicrophone(bool on);           // via UVC/UAC state
   void SetCamera(bool on);
-  void RequestCameraKeyFrame();  // (at most every 1.5 s)
   void DiagUvc(int index, int value);   // diagnostics: one byte of the UVC/UAC state
   void SetVibration(bool on);            // through the astrm vibrate flag
   void SetTvRemoteIds(const std::array<uint8_t, 5>& id1, const std::array<uint8_t, 5>& id2);
@@ -298,8 +297,6 @@ private:
   std::map<uint16_t, CamPkt> camPkts_;
   int camNext_ = -1, camHigh_ = -1;  // seq of the next frame's first packet; highest seq seen
   void ResetCamera() { camPkts_.clear(), camNext_ = camHigh_ = -1; }
-  int64_t lastCamKeyReq_ = 0;
-  int camStep2_ = -1;  // byte 17's value to send once the pad answered the first step of a camera switch
   uint8_t camFrameNum_ = 0;
   // Diagnostics: silences in what the pad sends (input, mic, camera), logged
   // when they end, to tell a radio drop (all three) from the pad pausing its

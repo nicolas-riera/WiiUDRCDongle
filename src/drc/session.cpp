@@ -320,13 +320,6 @@ void Session::SendUvcUac() {
       std::copy(r.begin() + 4, r.begin() + 8, uvc_.begin() + 20);
       std::copy(r.begin() + 8, r.begin() + 12, uvc_.begin() + 40);
     }
-    // The second step of a camera switch goes once the first is answered.
-    if (camStep2_ >= 0 && active_) {
-      uvc_[17] = (uint8_t)camStep2_;
-      camStep2_ = -1;
-      loop_.Cancel(uvcTimer_);
-      SendUvcUac();
-    }
   });
   uvcTimer_ = loop_.After(1s, [this] { SendUvcUac(); });
 }
@@ -491,7 +484,6 @@ void Session::SetCamera(bool on) {
     }
     auto apply = [this, on] {
       uvc_[17] = on ? 0 : 1;
-      camStep2_ = -1;  // (a key frame request under way: superseded)
       if (!active_) return;
       loop_.Cancel(uvcTimer_);
       SendUvcUac();
@@ -506,20 +498,6 @@ void Session::SetCamera(bool on) {
     } else {
       apply();
     }
-  });
-}
-// A key frame from the pad's camera (after a lost frame: the next ones refer
-// to it): its stream stopped (byte 17 to 1) and, once the pad has answered,
-// started again, which starts on one. The console never needs it (no loss
-// on its side); at most every 3 s.
-void Session::RequestCameraKeyFrame() {
-  loop_.Post([this] {
-    if (!active_ || uvc_[17] != 0 || camStep2_ >= 0 || NowMs() - lastCamKeyReq_ < 3000) return;
-    lastCamKeyReq_ = NowMs();
-    uvc_[17] = 1;
-    camStep2_ = 0;
-    loop_.Cancel(uvcTimer_);
-    SendUvcUac();
   });
 }
 void Session::DiagUvc(int index, int value) {

@@ -34,7 +34,6 @@ constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / pr
 constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
-constexpr UINT kMsgCamKey = WM_APP + 16;     // the webcam waits for a key frame from the pad
 constexpr UINT kMsgStick = WM_APP + 15;      // left stick moved (battery graph scrolling)
 constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
@@ -133,7 +132,6 @@ Controller::Controller(bool offline) {
     mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
     cam_ = std::make_unique<win::CameraHost>([this](const std::string& s) { Log(s); });
     cam_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
-    cam_->onNeedKeyFrame = [this] { PostMessageW(hwnd_, kMsgCamKey, 0, 0); };
   }
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
@@ -528,13 +526,6 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
     }
     case kMsgVolume:
       ApplyPcAudioRoute();
-      break;
-    case kMsgCamKey:
-      if (dongle_ && dongle_->session().active()) {
-        // (Its camera stream restarts: the pad may restart its decoder too.)
-        dongle_->session().RequestCameraKeyFrame();
-        dongle_->video().HoldWindow(0, 200);
-      }
       break;
     case kMsgStick:
       stickPosted_ = false;

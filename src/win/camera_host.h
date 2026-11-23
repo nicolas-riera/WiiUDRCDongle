@@ -27,11 +27,10 @@ class CameraHost {
   void PushFrame(const uint8_t* nv12, int width, int height);
   // A camera frame as the pad sends it (any thread): decoded on its thread.
   void PushPadFrame(std::vector<uint8_t> frame, bool idr);
-  // A pad frame was lost: the picture holds still until the next key frame
-  // (asked for by the caller), rather than decoding against a missing one.
+  // A pad frame was lost on the way (counted; decoding goes on: the pad's
+  // camera only sends a key frame when it starts, and asking for one means
+  // restarting its stream, which restarts the pad's own video decoder too).
   void PadFrameLost() { lost_ = true; }
-  // Called (from its thread) while it waits for a key frame, every 1.5 s.
-  std::function<void()> onNeedKeyFrame;
   // Called (from its thread) when an app starts / stops using the camera.
   std::function<void(bool inUse)> onUsage;
   bool inUse() const { return inUse_; }
