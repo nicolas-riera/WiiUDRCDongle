@@ -108,6 +108,7 @@ class Controller {
   bool cameraInUse() const { return camInUse_; }
   bool micInUse() const { return micInUse_; }
   int backlight() const { return backlight_; }  // last level sent to the pad (0..5)
+  bool displayOff() const { return displayOff_; }  // LCD off (the POWER LED blinks blue)
   bool rumble() const { return rumble_; }
   // Turns the GamePad on remotely (wake frame, repeated until it connects).
   bool CanWakePad() const;
@@ -202,6 +203,7 @@ class Controller {
   std::atomic<bool> emuPad_{false};
   EmuPower emuPower_;
   std::atomic<int> backlight_{4};
+  std::atomic<bool> displayOff_{false};  // LCD off by command (sleep without AOD)
   std::atomic<bool> rumble_{false};
   bool camInUse_ = false, micInUse_ = false;
   // Synthesized chimes (battery alerts have no Wii U sound): mixed into the

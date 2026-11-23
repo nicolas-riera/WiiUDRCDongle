@@ -56,7 +56,9 @@ fs::path FirstExisting(const fs::path& mlc, const char* hi, std::initializer_lis
 }
 }  // namespace
 
-WiiAssets FindWiiAssets(const fs::path& hint) {
+namespace {
+// Where Cemu keeps them.
+WiiAssets FindInCemu(const fs::path& hint) {
   std::vector<fs::path> candidates;
   if (!hint.empty()) candidates.push_back(hint);
   candidates.push_back(KnownFolder(FOLDERID_RoamingAppData) / "Cemu");
@@ -81,7 +83,7 @@ WiiAssets FindWiiAssets(const fs::path& hint) {
     a.mlc = mlc;
     break;
   }
-  if (!a.found()) return a;
+  if (a.mlc.empty()) return a;
   a.fontStd = FirstExisting(a.mlc, "0005001b", {"10042400"}, "CafeStd.ttf");
   for (const char* t : kMenuTitles) {
     fs::path p = a.mlc / "sys" / "title" / "00050010" / t / "content" / "Common" / "Sound" / "Men" / "cafe_barista_men.bfsar";
@@ -97,6 +99,41 @@ WiiAssets FindWiiAssets(const fs::path& hint) {
       break;
     }
   }
+  return a;
+}
+
+// Copies `from` to `to` (through a temporary file: never half a file).
+bool Import(const fs::path& from, const fs::path& to) {
+  if (from.empty()) return false;
+  std::error_code ec;
+  fs::path tmp = to;
+  tmp += L".part";
+  fs::copy_file(from, tmp, fs::copy_options::overwrite_existing, ec);
+  if (ec) return false;
+  fs::rename(tmp, to, ec);
+  if (ec) fs::remove(tmp, ec);
+  return !ec;
+}
+}  // namespace
+
+WiiAssets FindWiiAssets(const fs::path& hint) {
+  const fs::path own = KnownFolder(FOLDERID_RoamingAppData) / "WiiUDRCDongle" / "wiiu";
+  const fs::path font = own / "CafeStd.ttf", sounds = own / "cafe_barista_men.bfsar", pack = own / "Men2.pack";
+  if (!Exists(font) || !Exists(sounds) || !Exists(pack)) {
+    WiiAssets cemu = FindInCemu(hint);
+    if (cemu.found()) {
+      std::error_code ec;
+      fs::create_directories(own, ec);
+      if (!Exists(font)) Import(cemu.fontStd, font);
+      if (!Exists(sounds)) Import(cemu.menuSounds, sounds);
+      if (!Exists(pack)) Import(cemu.menuPack, pack);
+    }
+  }
+  WiiAssets a;
+  if (Exists(font)) a.fontStd = font;
+  if (Exists(sounds)) a.menuSounds = sounds;
+  if (Exists(pack)) a.menuPack = pack;
+  if (a.found()) a.mlc = own;
   return a;
 }
 

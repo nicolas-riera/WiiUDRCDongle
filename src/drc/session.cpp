@@ -374,6 +374,10 @@ void Session::FetchDeviceInfo() {
 void Session::SetBrightness(int level) { Generic(5, 0x14, {(uint8_t)std::clamp(level, 1, 5)}); }
 void Session::SetSensorBar(bool on) { Generic(5, 0x01, {(uint8_t)(on ? 1 : 0)}); }
 void Session::PowerOff() { Generic(4, 0x01, {0x06}); }
+void Session::SetDisplay(bool on, Reply cb) {
+  Generic(5, 0x08, {(uint8_t)(on ? 1 : 0)}, std::move(cb));
+  Generic(5, 0x0a, {(uint8_t)(on ? 1 : 0)});
+}
 void Session::SetMicrophone(bool on) {
   loop_.Post([this, on] { uvc_[4] = on ? 1 : 0; });
 }

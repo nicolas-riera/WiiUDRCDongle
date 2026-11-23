@@ -29,7 +29,35 @@ enum Id {
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
   kSensorBar = 31, kStart0 = 60,  // kStart0 + (int)Mode, Menu..Space
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
+  kRunResume = 90, kRunChange, kRunQuit,  // running mode panel
 };
+
+// Home menu: the four modes in a row; with a mode running, it takes the top
+// (full width, Resume / Change screen / Quit) and the three others go below.
+constexpr D2D1_RECT_F kRunPanel{20, 54, (float)video::kWidth - 20, 178};
+D2D1_RECT_F MenuTile(int i, Mode running) {
+  if (running == Mode::Menu) {
+    const float tw = 186, th = 236, gap = 16, x0 = ((float)video::kWidth - 4 * tw - 3 * gap) / 2, y0 = 76;
+    return {x0 + i * (tw + gap), 76, x0 + i * (tw + gap) + tw, y0 + th};
+  }
+  int run = (int)running - 1;  // tile of the running mode
+  if (i == run) return kRunPanel;
+  int k = i < run ? i : i - 1;
+  const float gap = 16, tw = ((float)video::kWidth - 40 - 2 * gap) / 3, y0 = 192, th = 196;
+  return {20 + k * (tw + gap), y0, 20 + k * (tw + gap) + tw, y0 + th};
+}
+std::vector<std::pair<int, D2D1_RECT_F>> RunButtons(bool change) {
+  std::vector<std::pair<int, D2D1_RECT_F>> v;
+  float x = kRunPanel.right - 18, y1 = kRunPanel.bottom - 16, y0 = y1 - 46;
+  auto add = [&](int id, float w) {
+    v.insert(v.begin(), {id, D2D1_RECT_F{x - w, y0, x, y1}});
+    x -= w + 10;
+  };
+  add(kRunQuit, 140);
+  if (change) add(kRunChange, 196);
+  add(kRunResume, 160);
+  return v;
+}
 
 // Duplication picker: up to 4 cards per row.
 D2D1_RECT_F ScreenCard(int i, int n) {
@@ -173,15 +201,23 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
   asleep_ = false;
   sleeping = false;
   lastActivity_ = NowMs();
+  displayOff_ = false;
+  wakeBarUntil_ = 0;
+  dupStreaming_ = picking_ = false;
+  if (running_ != Mode::Menu) {
+    running_ = Mode::Menu;
+    if (host_.runningChanged) host_.runningChanged(Mode::Menu);
+  }
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
   SetMode(fresh ? start : resume);
   transPending_ = false;  // (the last frame is from the previous connection)
   transAt_ = 0;
+  barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;  // (no slide on a new connection)
   if (sleep) {
     sleepSnap_.Reset();
     asleep_ = true;
     sleeping = true;
-    sleepAt_ = NowMs();
+    sleepAt_ = NowMs() - 10000;  // (nothing to fade from)
     ApplyBacklight();
     if (host_.sleepChanged) host_.sleepChanged(true);
   }
@@ -190,6 +226,9 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
 
 void Shell::Disconnected() {
   connected_ = false;
+  displayOff_ = false;
+  popOut_.Reset();
+  popOutAt_ = 0;
   ReleaseBackground();
   asleep_ = false;
   sleeping = false;
@@ -232,9 +271,14 @@ void Shell::Sleep() {
                         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
                         sleepSnap_.GetAddressOf());
     }
-  } else if (mode_ != Mode::Controller) {
+  } else {
     Snapshot(sleepSnap_);
   }
+  // The status bar is in that picture: no slide (back at once on waking).
+  barShown_ = false, barFrom_ = -kBarH - 1, barChangeAt_ = 0;
+  wakeBarUntil_ = 0;
+  popOut_.Reset();
+  popOutAt_ = 0;
   graph_ = false;
   confirm_.reset();
   powerMenu_ = false;
@@ -249,10 +293,17 @@ void Shell::Sleep() {
 
 void Shell::SetPrivacy(bool camera, bool mic) {
   int64_t now = NowMs();
-  bool wasAny = cam_.on || mic_.on;
-  if (camera != cam_.on) cam_ = {camera, now};
-  if (mic != mic_.on) mic_ = {mic, now};
-  if (wasAny && !camera && !mic) dotOffAt_ = now;
+  const int64_t settle = 260 + 2000 + 420;  // grow + hold + shrink
+  bool dotWas = (cam_.on && now - cam_.at >= settle) || (mic_.on && now - mic_.at >= settle);
+  // Turned off while its popup is up: the popup fades out from where it is.
+  auto set = [&](Indicator& i, bool on) {
+    if (on == i.on) return;
+    int64_t up = i.on && now - i.at < settle ? now - i.at : -1;
+    i = {on, now, up};
+  };
+  set(cam_, camera);
+  set(mic_, mic);
+  if (dotWas && !camera && !mic) dotOffAt_ = now;
   if (camera || mic) dotOffAt_ = 0;
   privacyDots = (camera ? 1 : 0) | (mic ? 2 : 0);
   UpdateAnimating();
@@ -261,6 +312,7 @@ void Shell::SetPrivacy(bool camera, bool mic) {
 
 namespace {
 constexpr int kIndGrowMs = 260, kIndHoldMs = 2000, kIndShrinkMs = 420, kIndFadeMs = 300, kAlertMs = 4500;
+constexpr int kPopOutMs = 200, kSleepFadeMs = 650;
 }
 
 bool Shell::OverlayAnimating() const {
@@ -270,7 +322,7 @@ bool Shell::OverlayAnimating() const {
   };
   bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
-                        (dotOffAt_ && now - dotOffAt_ < kIndFadeMs));
+                        (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_);
 }
 
 // Camera / mic popups and corner dots (Android-like), over everything.
@@ -294,8 +346,13 @@ void Shell::DrawIndicators(Canvas& c) {
   Def defs[] = {{cam_, {kW / 2, 0}, true, L"La caméra est active", 0},
                 {mic_, {kW / 2 - 90, kH}, false, L"Le micro est actif", 0}};
   for (auto& d : defs) {
-    if (!d.ind.at || !d.ind.on) continue;
-    const float t = (float)(now - d.ind.at);
+    if (!d.ind.at) continue;
+    float t = (float)(now - d.ind.at), fade = 1;
+    if (!d.ind.on) {  // its popup was up when it turned off: fades out from there
+      if (d.ind.shownMs < 0 || t >= kIndFadeMs) continue;
+      fade = 1 - EaseOut(t / kIndFadeMs);
+      t = (float)d.ind.shownMs;
+    }
     if (t >= kSettleMs) continue;
     float tw = c.TextWidth(d.text, 15) + 50;
     D2D1_RECT_F pill = d.top ? D2D1_RECT_F{d.origin.x - tw / 2, 8, d.origin.x + tw / 2, 42}
@@ -322,15 +379,19 @@ void Shell::DrawIndicators(Canvas& c) {
     } else {
       continue;
     }
+    if (fade < 1) {  // shrinks a little while fading
+      float s = 0.12f * (1 - fade), cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      r = {r.left + (cx - r.left) * s, r.top + (cy - r.top) * s, r.right - (r.right - cx) * s, r.bottom - (r.bottom - cy) * s};
+    }
     float rad = (r.bottom - r.top) / 2;
     bool isPill = r.right - r.left > 20;
     if (isPill) {
-      c.Fill(r, pal::Rgb(0x1e1e1e, 0.86f), rad);
-      c.Circle({r.left + rad, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
+      c.Fill(r, pal::Rgb(0x1e1e1e, 0.86f * fade), rad);
+      c.Circle({r.left + rad, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), pal::Rgb(0x2fd158, fade));
       if (textA > 0)
-        c.Text(d.text, {r.left + 2 * rad + 2, r.top, r.right - 10, r.bottom}, 15, pal::Rgb(0xffffff, textA));
+        c.Text(d.text, {r.left + 2 * rad + 2, r.top, r.right - 10, r.bottom}, 15, pal::Rgb(0xffffff, textA * fade));
     } else {
-      c.Fill(r, green, rad);
+      c.Fill(r, pal::Rgb(0x2fd158, fade), rad);
     }
   }
 }
@@ -413,17 +474,19 @@ void Shell::SetMode(Mode m) {
   toast_.clear();  // ("coming soon"...) belongs to the screen it was shown on
   // The controller mode keeps the backlight at its minimum (screen "off").
   ApplyBacklight();
-  if (m == Mode::Menu) focus_ = std::min(focus_, 4);
-  if (m == Mode::Duplicate) {
-    dupStreaming_ = false;
+  if (m == Mode::Menu) focus_ = running_ != Mode::Menu ? kRunResume : std::min(focus_, 4);
+  picking_ = false;
+  if (m == Mode::Controller) SetRunning(Mode::Controller);
+  if (m == Mode::Duplicate && !(dupStreaming_ && running_ == Mode::Duplicate)) {
+    // Not duplicating yet: pick a screen.
+    picking_ = true;
     screenThumbs_.clear();
     screens_ = host_.listScreens ? host_.listScreens() : std::vector<ScreenChoice>{};
     focus_ = screens_.empty() ? kBack : kScreen0;
     if (host_.setThumbsLive) host_.setThumbsLive(screens_.size() > 1);
     if (screens_.size() == 1) StartDuplicate(0);  // nothing to choose
-  } else {
-    dupStreaming_ = false;
-    if (host_.setThumbsLive) host_.setThumbsLive(false);
+  } else if (host_.setThumbsLive) {
+    host_.setThumbsLive(false);
   }
   if (m == Mode::Settings) {
     focus_ = kBright1 + brightness_ - 1;
@@ -466,8 +529,10 @@ std::vector<Shell::Item> Shell::BaseItems() const {
   std::vector<Item> v;
   switch (mode_) {
     case Mode::Menu: {
-      const float tw = 186, th = 236, gap = 16, x0 = (kW - 4 * tw - 3 * gap) / 2, y0 = 76;
-      for (int i = 0; i < 4; ++i) v.push_back({{x0 + i * (tw + gap), y0, x0 + i * (tw + gap) + tw, y0 + th}, i});
+      if (running_ != Mode::Menu)
+        for (auto& [id, r] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) v.push_back({r, id});
+      for (int i = 0; i < 4; ++i)
+        if (running_ == Mode::Menu || i != (int)running_ - 1) v.push_back({MenuTile(i, running_), i});
       v.push_back({{20, 400, 230, 460}, kSettings});
       break;
     }
@@ -482,7 +547,7 @@ std::vector<Shell::Item> Shell::BaseItems() const {
       break;
     }
     case Mode::Duplicate:
-      if (!dupStreaming_)
+      if (picking_)
         for (int i = 0; i < (int)screens_.size() && i < 8; ++i) v.push_back({ScreenCard(i, (int)screens_.size()), kScreen0 + i});
       v.push_back({{20, 400, 230, 460}, kBack});
       break;
@@ -521,9 +586,21 @@ void Shell::MoveFocus(int dx, int dy) {
   } else if (graph_) {
     f = kGraphClose;
   } else if (mode_ == Mode::Menu) {
-    if (dy > 0) f = kSettings;
-    else if (dy < 0 && f == kSettings) f = 0;
-    else if (f < 4) f = std::clamp(f + dx, 0, 3);
+    std::vector<int> tiles, run;
+    for (auto& it : BaseItems()) {
+      if (it.id < 4) tiles.push_back(it.id);
+      if (it.id >= kRunResume && it.id <= kRunQuit) run.push_back(it.id);
+    }
+    auto step = [&](const std::vector<int>& row) {
+      auto i = std::find(row.begin(), row.end(), f) - row.begin();
+      return row[std::clamp<int>((int)i + dx, 0, (int)row.size() - 1)];
+    };
+    bool inRun = f >= kRunResume && f <= kRunQuit;
+    if (dy > 0) f = inRun && !tiles.empty() ? tiles[0] : kSettings;
+    else if (dy < 0 && f == kSettings) f = tiles.empty() ? kRunResume : tiles[0];
+    else if (dy < 0 && f < 4 && !run.empty()) f = kRunResume;
+    else if (dx && inRun) f = step(run);
+    else if (dx && f < 4) f = step(tiles);
   } else if (mode_ == Mode::Settings) {
     if (dy) {
       int row = std::clamp(SettingsRow(f) + dy, 0, kRows);
@@ -787,6 +864,17 @@ void Shell::Activate(int id) {
     }
     host_.sound(Sfx::DecideApp);
     SetMode(m);
+  } else if (id == kRunResume) {
+    host_.sound(Sfx::DecideApp);
+    SetMode(running_);
+  } else if (id == kRunChange) {
+    host_.sound(Sfx::Decide);
+    ChangeScreen();
+  } else if (id == kRunQuit) {
+    host_.sound(Sfx::Cancel);
+    int tile = (int)running_ - 1;
+    SetRunning(Mode::Menu);
+    focus_ = tile;
   } else if (id == kSettings) {
     host_.sound(Sfx::Decide);
     SetMode(Mode::Settings);
@@ -849,6 +937,7 @@ void Shell::Activate(int id) {
     StartDuplicate(id - kScreen0);
   } else if (id == kPwrPadOff) {
     host_.sound(Sfx::Decide);
+    BeginPopupClose();
     powerMenu_ = false;
     Toast(L"Extinction du GamePad…");
     if (host_.powerAction) host_.powerAction(PowerAction::PadOff);
@@ -893,13 +982,13 @@ void Shell::Activate(int id) {
     Back();
     return;
   } else if (id == kConfirmAlt) {
-    BeginTransition();
+    BeginPopupClose();
     auto c = std::move(confirm_);
     focus_ = overlayFocus_;
     host_.sound(Sfx::Decide);
     if (c && c->altAction) c->altAction();
   } else if (id == kConfirmYes) {
-    BeginTransition();
+    BeginPopupClose();
     auto c = std::move(confirm_);
     focus_ = overlayFocus_;
     host_.sound(Sfx::Decide);
@@ -912,7 +1001,7 @@ void Shell::Activate(int id) {
 }
 
 void Shell::Back() {
-  if (Popup()) BeginTransition();
+  if (Popup()) BeginPopupClose();
   if (confirm_ || graph_) {
     confirm_.reset();
     graph_ = false;
@@ -931,26 +1020,53 @@ void Shell::Back() {
   }
   if (mode_ == Mode::Menu || mode_ == Mode::Controller) return;
   host_.sound(Sfx::Cancel);
-  int from = mode_ == Mode::Settings ? kSettings : 0;
+  int from = mode_ == Mode::Settings ? kSettings : running_ != Mode::Menu ? kRunResume : (int)mode_ - 1;
   SetMode(Mode::Menu);
-  focus_ = from;
+  focus_ = std::max(from, 0);
   Render();
 }
 
 void Shell::StartDuplicate(int index) {
   if (host_.setThumbsLive) host_.setThumbsLive(false);
+  picking_ = false;
   dupStreaming_ = true;
+  dupName_ = index < (int)screens_.size() ? screens_[index].name : L"";
   coveredScreen_ = false;
   screenShown = ShowingScreen();
   if (host_.startDuplicate) host_.startDuplicate(index);
+  SetRunning(Mode::Duplicate);
+}
+
+// What runs. Replacing or quitting it stops it (the controller unplugs the
+// virtual controller, stops the screen capture).
+void Shell::SetRunning(Mode r) {
+  if (r != Mode::Duplicate) dupStreaming_ = false;
+  if (r == running_) return;
+  running_ = r;
+  if (host_.runningChanged) host_.runningChanged(r);
+}
+
+// Duplication running: pick another screen (the current one keeps going
+// until then).
+void Shell::ChangeScreen() {
+  BeginTransition();
+  mode_ = Mode::Duplicate;
+  picking_ = true;
+  pressed_ = -1;
+  toast_.clear();
+  screenThumbs_.clear();
+  screens_ = host_.listScreens ? host_.listScreens() : std::vector<ScreenChoice>{};
+  focus_ = screens_.empty() ? kBack : kScreen0;
+  if (host_.setThumbsLive) host_.setThumbsLive(true);
+  ApplyBacklight();
+  host_.modeChanged(mode_);
 }
 
 void Shell::ShowPowerMenu() {
   if (capture_) return;
   if (asleep_) {
-    asleep_ = false;
-    sleeping = false;
-    if (host_.sleepChanged) host_.sleepChanged(false);
+    EndSleep();
+    barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;
   }
   lastActivity_ = NowMs();
   confirm_.reset();
@@ -966,39 +1082,56 @@ void Shell::ShowPowerMenu() {
 void Shell::Notify(const std::wstring& s) { Toast(s); }
 
 void Shell::ApplyBacklight() {
-  // Asleep: off (0), or 3 for the always-on display. The controller mode
-  // keeps the backlight at its minimum (screen "off"), except under a popup.
+  // Asleep: 3 for the always-on display; without it the picture fades to
+  // black at the current level, then the LCD is turned off by command. The
+  // controller mode keeps the backlight at its minimum (screen "off"),
+  // except under a popup or while the status bar shows after waking.
   bool popup = capture_ || powerMenu_ || confirm_;
-  host_.setBacklight(asleep_ && !popup ? (aod_ ? 3 : 0) : mode_ == Mode::Controller && !popup ? 1 : brightness_);
+  if (asleep_ && !popup) {
+    if (aod_) host_.setBacklight(3);
+    return;
+  }
+  host_.setBacklight(mode_ == Mode::Controller && !popup && !wakeBarUntil_ ? 1 : brightness_);
+}
+
+void Shell::EndSleep() {
+  asleep_ = false;
+  sleeping = false;
+  if (displayOff_) {
+    displayOff_ = false;
+    if (host_.setDisplay) host_.setDisplay(true);
+  }
+  if (host_.sleepChanged) host_.sleepChanged(false);
 }
 
 bool Shell::WakeScreen() {
   if (!asleep_) return false;
   Snapshot(snap_);  // the clock fades out into the screen
-  transAt_ = NowMs();
+  transAt_ = displayOff_ || !aod_ ? 0 : NowMs();  // (from black: nothing to fade from)
   transPending_ = false;
-  asleep_ = false;
-  sleeping = false;
   lastActivity_ = NowMs();
+  // The status bar is there at once; in a mode without it (controller,
+  // duplicated screen) it stays a moment, then slides away.
+  barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;
+  bool barless = mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_);
+  wakeBarUntil_ = barless ? NowMs() + 2500 : 0;
+  EndSleep();
   ApplyBacklight();
-  if (host_.sleepChanged) host_.sleepChanged(false);
-  if (ShowingScreen()) {
-    coveredScreen_ = true;  // put the duplicated screen back
-    transAt_ = 0;
-  }
+  coveredScreen_ = coveredScreen_ || (mode_ == Mode::Duplicate && dupStreaming_);
   Render();
   return true;
 }
 
 void Shell::PopupOpened() { popupAt_ = NowMs(); }
 
-// Popup card: scales up from 94 % and fades in; the dim behind fades too.
-void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha) {
+// Popup card: scales up from 94 % (or slides up: the power menu, from its
+// button) and fades in; the dim behind fades too.
+void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide) {
   float a = EaseOut((NowMs() - popupAt_) / (float)kPopupMs);
   if (dimAlpha) *dimAlpha *= a;
   float k = 0.94f + 0.06f * a;
   D2D1_POINT_2F ctr{(card.left + card.right) / 2, (card.top + card.bottom) / 2};
-  rt_->SetTransform(D2D1::Matrix3x2F::Scale(k, k, ctr));
+  rt_->SetTransform(slide ? D2D1::Matrix3x2F::Translation(0, (1 - a) * 36) : D2D1::Matrix3x2F::Scale(k, k, ctr));
   rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                        D2D1::IdentityMatrix(), a),
                  nullptr);
@@ -1007,6 +1140,45 @@ void Shell::PushPopupAnim(D2D1_RECT_F card, float* dimAlpha) {
 void Shell::PopPopupAnim() {
   rt_->PopLayer();
   rt_->SetTransform(D2D1::IdentityMatrix());
+}
+
+void Shell::Dim(Canvas& c, float alpha) {
+  if (!layerOnly_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, alpha));
+}
+
+// The popups about to close are drawn once, alone (no dim, no status bar),
+// into a layer that fades out over the live screen (Draw).
+void Shell::BeginPopupClose() {
+  if (!Popup() || !rt_ || !connected_) return;
+  ComPtr<ID2D1BitmapRenderTarget> brt;
+  if (FAILED(rt_->CreateCompatibleRenderTarget(brt.GetAddressOf()))) return;
+  brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  ComPtr<ID2D1RenderTarget> main = rt_;
+  rt_ = brt;
+  auto cur = std::make_tuple(curTarget_, curTargetRadius_, curSeen_);
+  int64_t opened = popupAt_;
+  popupAt_ = 0;  // (fully open)
+  layerOnly_ = true;
+  brt->BeginDraw();
+  brt->Clear(D2D1::ColorF(0, 0));
+  {
+    Canvas c(brt.Get());
+    if (graph_) DrawBatteryGraph(c);
+    if (powerMenu_) DrawPowerMenu(c);
+    if (confirm_) DrawConfirm(c);
+    if (capture_) DrawCapture(c);
+  }
+  bool ok = SUCCEEDED(brt->EndDraw());
+  layerOnly_ = false;
+  popupAt_ = opened;
+  std::tie(curTarget_, curTargetRadius_, curSeen_) = cur;
+  rt_ = main;
+  popOut_.Reset();
+  if (ok && SUCCEEDED(brt->GetBitmap(popOut_.GetAddressOf()))) {
+    popOutAt_ = NowMs();
+    popOutSlide_ = powerMenu_ && !confirm_;
+  }
+  transPending_ = false;
 }
 
 void Shell::Toast(const std::wstring& s) {
@@ -1018,7 +1190,7 @@ void Shell::Toast(const std::wstring& s) {
 
 void Shell::ShowCapture(bool on) {
   if (on && !capture_) host_.sound(Sfx::Popup), PopupOpened();
-  if (!on && capture_) BeginTransition();
+  if (!on && capture_) BeginPopupClose();
   capture_ = on;
   captureHeld_ = 0;
   ApplyBacklight();
@@ -1060,11 +1232,29 @@ void Shell::Tick() {
   }
   if (asleep_) {
     // The AOD animates slowly: ~20 frames per second is plenty (and costs
-    // the pad's decoder and radio less) once the blur-out is done.
-    if (aod_ && (now - sleepAt_ < 2600 || now - aodDrawn_ >= 50)) Render();
-    else if (!aod_ && dirty && now - sleepAt_ < 2600) Render();
-    else ScheduleWake();
+    // the pad's decoder and radio less) once the blur-out is done. Without
+    // it: the picture fades to black, then the LCD is turned off.
+    if (aod_) {
+      if (now - sleepAt_ < 2600 || now - aodDrawn_ >= 50) Render();
+      else ScheduleWake();
+    } else if (now - sleepAt_ < kSleepFadeMs + 120) {
+      Render();
+    } else {
+      if (!displayOff_) {
+        displayOff_ = true;
+        if (host_.setDisplay) host_.setDisplay(false);
+      }
+      UpdateAnimating();
+      ScheduleWake();
+    }
     return;
+  }
+  // Woken in the controller mode / on the duplicated screen: the status bar
+  // goes once it has slid away (then the backlight dims again).
+  if (wakeBarUntil_ && now >= wakeBarUntil_ + kBarSlideMs + 60) {
+    wakeBarUntil_ = 0;
+    ApplyBacklight();
+    dirty = true;
   }
   // The controller mode only redraws for what it shows: popups, toasts.
   static bool overlayWas = false;
@@ -1106,6 +1296,8 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 void Shell::Render() {
   screenShown = ShowingScreen();
   popupShown = Popup();
+  padInput = !asleep_ && !Popup() && running_ != Mode::Menu && mode_ == running_ &&
+             (running_ == Mode::Controller || (dupStreaming_ && !picking_));
   if (!rt_ || !connected_) return;  // no pad: nothing to draw
   if (ShowingScreen()) {
     // The duplicated screen is on the pad: draw nothing over it. After a
@@ -1114,13 +1306,12 @@ void Shell::Render() {
     coveredScreen_ = false;
     screenUnder_.Reset();
     screenUnderSeq_ = 0;
+    ReleaseBackground();
     ScheduleWake();
     UpdateAnimating();
     return;
   }
-  if (mode_ == Mode::Duplicate && dupStreaming_) coveredScreen_ = true;
-  // The floating icons are only kept while they are shown.
-  if (asleep_ || mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_)) ReleaseBackground();
+  if (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) coveredScreen_ = true;
   if (transPending_) {
     transPending_ = false;
     Snapshot(snap_);
@@ -1132,9 +1323,16 @@ void Shell::Render() {
   QueryPerformanceFrequency(&qf);
   QueryPerformanceCounter(&q0);
   rt_->BeginDraw();
-  Canvas c(rt_.Get());
-  Draw(c);
+  bgDrawn_ = false;
+  {
+    Canvas c(rt_.Get());
+    Draw(c);
+  }
   bool ok = SUCCEEDED(rt_->EndDraw());
+  // The floating icons are only kept while they are shown.
+  if (!bgDrawn_) ReleaseBackground();
+  // Nor the duplicated screen's copy, when nothing shows it.
+  if (!dupStreaming_) screenUnder_.Reset(), screenUnderSeq_ = 0;
   ScheduleWake();
   UpdateAnimating();
   if (!ok) return;
@@ -1186,16 +1384,41 @@ void Shell::Draw(Canvas& c) {
     barShown_ = barWanted_;
     barChangeAt_ = NowMs();
   }
+  // Closing popups: fade out (the power menu slides back down) over the live
+  // screen; the dim behind fades with them unless another popup stays.
+  if (popOutAt_) {
+    float k = (NowMs() - popOutAt_) / (float)kPopOutMs;
+    if (k >= 1 || !popOut_) {
+      popOutAt_ = 0;
+      popOut_.Reset();
+    } else {
+      float e = EaseOut(k);
+      if (!Popup()) {
+        c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * (1 - e)));
+        if (barWanted_) DrawStatusBarAt(c);  // (not dimmed)
+      }
+      D2D1_POINT_2F ctr{kW / 2, kH / 2};
+      rt_->SetTransform(popOutSlide_ ? D2D1::Matrix3x2F::Translation(0, 30 * e)
+                                     : D2D1::Matrix3x2F::Scale(1 - 0.04f * e, 1 - 0.04f * e, ctr));
+      c.Bitmap(popOut_.Get(), {0, 0, kW, kH}, 1 - e);
+      rt_->SetTransform(D2D1::IdentityMatrix());
+    }
+  }
   DrawCursor(c);
   // Transition: the previous frame fades out over this one.
   bool trans = false;
   if (transAt_) {
     float k = (NowMs() - transAt_) / (float)kTransMs;
-    if (k >= 1 || !snap_) transAt_ = 0;
-    else c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k)), trans = true;
+    if (k >= 1 || !snap_) {
+      transAt_ = 0;
+      snap_.Reset();  // (never shown again by mistake)
+    } else {
+      c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k)), trans = true;
+    }
   }
-  // Leaving, or arriving during a cross-fade: drawn over it, so the slide shows.
-  if (!barWanted_ || trans) DrawStatusBarAt(c);
+  // Leaving, or sliding in during a cross-fade: drawn over it, so the slide shows.
+  bool sliding = barChangeAt_ && NowMs() - barChangeAt_ < kBarSlideMs;
+  if (!barWanted_ || (trans && sliding)) DrawStatusBarAt(c);
   if (!asleep_) DrawBatteryAlert(c);
   DrawIndicators(c);
   if (fadeAt_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, std::clamp((NowMs() - fadeAt_) / (float)fadeMs_, 0.f, 1.f)));
@@ -1217,43 +1440,51 @@ void Shell::FadeToBlack(int ms) {
 
 void Shell::DrawScene(Canvas& c) {
   if (asleep_) {
-    if (aod_) DrawAod(c);
-    else c.Clear(pal::kBlack);
+    if (aod_) {
+      DrawAod(c);
+    } else {  // fades to black (then the LCD goes off)
+      c.Clear(pal::kBlack);
+      float t = (float)(NowMs() - sleepAt_) / kSleepFadeMs;
+      if (sleepSnap_ && t < 1) {
+        float a = 1 - t * t * (3 - 2 * t);
+        c.Bitmap(sleepSnap_.Get(), {0, 0, kW, kH}, a);
+      } else {
+        sleepSnap_.Reset();
+      }
+    }
     return;
   }
   if (mode_ == Mode::Controller && !capture_) {
     DrawController(c);
+    if (wakeBarUntil_ && NowMs() < wakeBarUntil_) DrawStatusBar(c);
     if (powerMenu_) DrawPowerMenu(c);
     if (confirm_) DrawConfirm(c);
     if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
     return;
   }
-  if (mode_ == Mode::Duplicate && dupStreaming_) {
-    // Under a popup: the duplicated screen stays visible and live (the
-    // popup is redrawn every animation step; the captured frames reach the
-    // pad only through it meanwhile).
-    std::vector<uint8_t> i420, bgra;
-    if (host_.lastScreen && host_.lastScreen(i420, screenUnderSeq_) && i420.size() == video::kI420Size) {
-      video::I420ToBgra(i420.data(), bgra);
-      if (screenUnder_)
-        screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
-      else
-        rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
-                          D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
-                          screenUnder_.GetAddressOf());
-    }
-    c.Clear(pal::kBlack);
-    if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
+  if (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) {
+    // Under a popup (or an indicator, or the status bar after waking): the
+    // duplicated screen stays visible and live, the captured frames reach
+    // the pad only through these frames meanwhile.
+    DrawLiveScreen(c);
+    if (Popup() || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
   } else {
-    DrawBackground(c);
+    // Behind the menus: what runs (the duplicated screen, live), else the
+    // Wii U Menu's floating icons.
+    if (dupStreaming_ && running_ == Mode::Duplicate) {
+      DrawLiveScreen(c);
+      c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f));
+    } else {
+      DrawBackground(c);
+    }
     switch (mode_) {
       case Mode::Menu: DrawMenu(c); break;
       case Mode::Settings: DrawSettings(c); break;
       case Mode::Duplicate: DrawScreenPicker(c); break;
       default: DrawPlaceholder(c); break;
     }
+    DrawStatusBar(c);
   }
-  DrawStatusBar(c);
   if (!debugLabel_.empty()) {
     D2D1_RECT_F r{150, 60, kW - 150, 110};
     c.Fill(r, pal::Rgb(0x000000, 0.85f), 8);
@@ -1264,6 +1495,22 @@ void Shell::DrawScene(Canvas& c) {
   if (powerMenu_) DrawPowerMenu(c);
   if (confirm_) DrawConfirm(c);
   if (capture_) DrawCapture(c);
+}
+
+// The duplicated screen, from its latest captured frame.
+void Shell::DrawLiveScreen(Canvas& c) {
+  std::vector<uint8_t> i420, bgra;
+  if (host_.lastScreen && host_.lastScreen(i420, screenUnderSeq_) && i420.size() == video::kI420Size) {
+    video::I420ToBgra(i420.data(), bgra);
+    if (screenUnder_)
+      screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
+    else
+      rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgra.data(), video::kWidth * 4,
+                        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+                        screenUnder_.GetAddressOf());
+  }
+  c.Clear(pal::kBlack);
+  if (screenUnder_) c.Bitmap(screenUnder_.Get(), {0, 0, kW, kH});
 }
 
 // Soft dots drifting slowly upwards. Straight up on purpose: the GamePad
@@ -1327,6 +1574,7 @@ void Shell::StepAnim() {
 // Without the dump: the drifting dots.
 void Shell::DrawBackground(Canvas& c) {
   const int64_t now = NowMs();
+  bgDrawn_ = true;
   c.VGradient({0, 0, kW, kH}, pal::Rgb(0xf8f9f9), pal::Rgb(0xedeff0));
   if (bgPack_.empty()) {
     DrawParticles(c);
@@ -1347,7 +1595,10 @@ void Shell::DrawBackground(Canvas& c) {
   LARGE_INTEGER b0, b1, bf;
   QueryPerformanceFrequency(&bf);
   QueryPerformanceCounter(&b0);
-  bool rendered = bg_->Render((now - clock0_) / 1000.0, bgPixels_.data(), stride);
+  // Its clock only runs while it is shown: it comes back where it was.
+  bgTime_ += bgLast_ ? std::clamp((now - bgLast_) / 1000.0, 0.0, 0.1) : 0.0;
+  bgLast_ = now;
+  bool rendered = bg_->Render(bgTime_, bgPixels_.data(), stride);
   QueryPerformanceCounter(&b1);
   bgUs += (b1.QuadPart - b0.QuadPart) * 1000000 / bf.QuadPart;
   if (!rendered) return;
@@ -1361,11 +1612,13 @@ void Shell::DrawBackground(Canvas& c) {
 }
 
 void Shell::ReleaseBackground() {
+  bgLast_ = 0;
   if (!bg_ && !bgBitmap_) return;
   bg_.reset();
   bgBitmap_.Reset();
   std::vector<uint8_t>().swap(bgPixels_);
   bgReadyAt_ = 0;
+  bgLast_ = 0;
 }
 
 // Wii U selection frame: cyan, softly glowing and pulsing; glides to the new
@@ -1405,8 +1658,9 @@ void Shell::UpdateAnimating() {
     return;
   }
   bool popup = capture_ || powerMenu_ || confirm_;
+  bool fading = asleep_ && !aod_ && !displayOff_ && NowMs() - sleepAt_ < kSleepFadeMs + 300;
   bool want = (!asleep_ && (mode_ != Mode::Controller || popup || transAt_) && !ShowingScreen()) || (asleep_ && aod_) ||
-              OverlayAnimating();
+              fading || OverlayAnimating();
   if (want == animating_) return;
   animating_ = want;
   if (!want) animLast_ = 0;
@@ -1426,6 +1680,7 @@ void Shell::DrawFocus(Canvas& c, const Item& it, float radius) {
 // it was not shown, and slides out (DrawStatusBarAt from Draw) when a scene
 // stops drawing it.
 void Shell::DrawStatusBar(Canvas& c) {
+  if (layerOnly_) return;
   barWanted_ = true;
   DrawStatusBarAt(c);
 }
@@ -1503,21 +1758,84 @@ void Shell::DrawStatusBarContent(Canvas& c) {
   c.Text(status_.pcName, {x - w, 0, x, kBarH}, 15, pal::kTextDim);
 }
 
+// Tile rectangles glide when the layout changes (a mode starts or quits).
+D2D1_RECT_F Shell::TileRect(int id, D2D1_RECT_F target) {
+  float k = EaseOut((NowMs() - layoutAt_) / 380.f);
+  auto it = tileFrom_.find(id);
+  D2D1_RECT_F a = it == tileFrom_.end() ? target : it->second;
+  D2D1_RECT_F r{a.left + (target.left - a.left) * k, a.top + (target.top - a.top) * k,
+                a.right + (target.right - a.right) * k, a.bottom + (target.bottom - a.bottom) * k};
+  tileNow_[id] = r;
+  return r;
+}
+
 void Shell::DrawMenu(Canvas& c) {
   static const wchar_t* titles[] = {L"Manette", L"Duplication", L"Second écran", L"Second espace"};
   static const wchar_t* subs[] = {L"Le GamePad devient\nune manette", L"Affiche un écran\ndu PC",
                                   L"Un écran de plus\npour Windows", L"Lance des applis\nsur le GamePad"};
-  auto items = BaseItems();
-  for (auto& it : items) {
+  const int64_t now = NowMs();
+  // The tiles glide only when the layout changes on screen (a mode quits);
+  // the menu coming back shows them in place at once.
+  const bool continued = menuRender_ + 1 == renders;
+  menuRender_ = renders;
+  if ((int)running_ != layoutKey_) {
+    tileFrom_ = continued ? tileNow_ : std::map<int, D2D1_RECT_F>{};
+    layoutKey_ = (int)running_;
+    layoutAt_ = continued ? now : 0;
+  }
+  const float shown = EaseOut((now - layoutAt_) / 380.f);  // layout progress
+  auto icon = [&](int id, D2D1_RECT_F box, D2D1_COLOR_F ic) {
+    switch (id) {
+      case kTileController: {
+        float h = box.bottom - box.top, w = std::min(box.right - box.left, h * 1.8f), cx = (box.left + box.right) / 2;
+        c.IconGamepad({cx - w / 2, box.top + h * 0.1f, cx + w / 2, box.bottom - h * 0.1f}, ic, pal::kWhite);
+        break;
+      }
+      case kTileDuplicate: c.IconMonitors(box, ic, true); break;
+      case kTileExtend: c.IconExtend(box, ic); break;
+      case kTileSpace: c.IconSpace(box, ic); break;
+    }
+  };
+  // The running mode: a panel across the top.
+  const int run = running_ != Mode::Menu ? (int)running_ - 1 : -1;
+  if (run >= 0) {
+    D2D1_RECT_F r = TileRect(run, kRunPanel);
+    Glass(c, r, 18, false, 0.82f);
+    rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), shown),
+                   nullptr);
+    float ih = r.bottom - r.top - 36, iw = ih * 1.25f;
+    icon(run, {r.left + 22, r.top + 18, r.left + 22 + iw, r.bottom - 18}, pal::kAccent);
+    float tx = r.left + 40 + iw;
+    c.Text(titles[run], {tx, r.top + 14, r.right - 20, r.top + 48}, 24, pal::kText, Align::Left, true);
+    D2D1_RECT_F pill{tx + c.TextWidth(titles[run], 24, true) + 12, r.top + 21, 0, r.top + 41};
+    pill.right = pill.left + c.TextWidth(L"En cours", 12, true) + 20;
+    c.Fill(pill, pal::Rgb(0x2fb04a), 10);
+    c.Text(L"En cours", pill, 12, pal::kWhite, Align::Center, true);
+    std::wstring detail = running_ == Mode::Duplicate
+                              ? (dupName_.empty() ? L"Écran du PC" : L"Écran : " + dupName_)
+                              : vpad_ ? L"Manette Switch Pro branchée sur le PC" : L"Manette virtuelle indisponible";
+    c.Text(detail, {tx, r.top + 48, r.right - 20, r.top + 70}, 14, pal::kTextDim);
+    for (auto& [id, b] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) {
+      Item it{b, id};
+      DrawFocus(c, it, 26);
+      GlossButton(c, b, 23, id == pressed_);
+      const wchar_t* label = id == kRunResume ? L"Reprendre" : id == kRunChange ? L"Changer d'écran" : L"Quitter";
+      c.Text(label, b, 17, id == kRunQuit ? pal::kRed : pal::kText, Align::Center, id == kRunResume);
+    }
+    rt_->PopLayer();
+  }
+  for (auto& it : BaseItems()) {
     bool focused = it.id == focus_ && !touchMode_, pressed = it.id == pressed_;
-    D2D1_RECT_F r = it.r;
     if (it.id == kSettings) {
       DrawFocus(c, it, 32);
-      GlossButton(c, r, 28, pressed);
-      c.IconGear({r.left + 18, r.top + 15, r.left + 48, r.top + 45}, pal::kTextDim);
-      c.Text(L"Paramètres", {r.left + 60, r.top, r.right - 10, r.bottom}, 19, pal::kText);
+      GlossButton(c, it.r, 28, pressed);
+      c.IconGear({it.r.left + 18, it.r.top + 15, it.r.left + 48, it.r.top + 45}, pal::kTextDim);
+      c.Text(L"Paramètres", {it.r.left + 60, it.r.top, it.r.right - 10, it.r.bottom}, 19, pal::kText);
       continue;
     }
+    if (it.id >= 4) continue;  // (panel buttons: above)
+    D2D1_RECT_F r = TileRect(it.id, it.r);
     bool avail = available_[(int)TileMode(it.id)];
     if (focused) {
       curTarget_ = Grow(r, 5);
@@ -1525,17 +1843,13 @@ void Shell::DrawMenu(Canvas& c) {
       curSeen_ = true;
     }
     Glass(c, r, 18, pressed);
+    // Laid out by proportion: the tiles shrink when a mode runs.
+    float h = r.bottom - r.top;
     D2D1_COLOR_F ic = avail ? pal::kAccent : pal::Rgb(0xb4b4b4);
-    D2D1_RECT_F icon{r.left + 38, r.top + 30, r.right - 38, r.top + 130};
-    switch (it.id) {
-      case kTileController: c.IconGamepad({r.left + 24, r.top + 40, r.right - 24, r.top + 120}, ic, pal::kWhite); break;
-      case kTileDuplicate: c.IconMonitors(icon, ic, true); break;
-      case kTileExtend: c.IconExtend(icon, ic); break;
-      case kTileSpace: c.IconSpace(icon, ic); break;
-    }
-    c.Text(titles[it.id], {r.left + 8, r.top + 140, r.right - 8, r.top + 172}, 21,
+    icon(it.id, {r.left + 38, r.top + h * 0.12f, r.right - 38, r.top + h * 0.54f}, ic);
+    c.Text(titles[it.id], {r.left + 8, r.top + h * 0.58f, r.right - 8, r.top + h * 0.72f}, 21,
            avail ? pal::kText : pal::kTextDim, Align::Center, true);
-    c.Text(subs[it.id], {r.left + 8, r.top + 172, r.right - 8, r.bottom - 12}, 14, pal::kTextDim, Align::Center);
+    c.Text(subs[it.id], {r.left + 8, r.top + h * 0.72f, r.right - 8, r.bottom - 8}, 14, pal::kTextDim, Align::Center);
     if (!avail) {
       D2D1_RECT_F b{r.right - 78, r.top + 10, r.right - 10, r.top + 32};
       c.Fill(b, pal::kOrange, 11);
@@ -1681,7 +1995,7 @@ void Shell::DrawScrollbar(Canvas& c) {
 
 void Shell::DrawBatteryGraph(Canvas& c) {
   D2D1_RECT_F card{30, 52, kW - 30, 468};
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.4f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  Dim(c, 0.4f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
   PushPopupAnim(card, nullptr);
   Glass(c, card, 20, false, 0.95f);
   c.Text(L"Batterie", {card.left + 24, 60, card.right - 24, 96}, 22, pal::kText, Align::Left, true);
@@ -1752,9 +2066,9 @@ void Shell::DrawBatteryGraph(Canvas& c) {
 void Shell::DrawPowerMenu(Canvas& c) {
   D2D1_RECT_F card = PowerCard();
   if (!confirm_) {
-    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+    Dim(c, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
     DrawStatusBar(c);  // not dimmed
-    PushPopupAnim(card, nullptr);
+    PushPopupAnim(card, nullptr, true);
   }
   Glass(c, card, 18, false, 0.94f);
   c.Text(L"GamePad", {card.left + 20, card.top + 10, card.right - 20, card.top + 36}, 13, pal::kTextDim, Align::Left, true);
@@ -1775,7 +2089,7 @@ void Shell::DrawPowerMenu(Canvas& c) {
 
 void Shell::DrawConfirm(Canvas& c) {
   D2D1_RECT_F card{167, 130, kW - 167, 340};
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  Dim(c, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
   DrawStatusBar(c);  // not dimmed
   PushPopupAnim(card, nullptr);
   Glass(c, card, 20, false, 0.95f);
@@ -1939,7 +2253,7 @@ void Shell::DrawPlaceholder(Canvas& c) {
 
 void Shell::DrawCapture(Canvas& c) {
   D2D1_RECT_F card{110, 110, kW - 110, 370};
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.5f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs)));
+  Dim(c, 0.5f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
   PushPopupAnim(card, nullptr);
   Glass(c, card, 20, false, 0.96f);
   c.Text(L"Nouvelle combinaison", {card.left, 130, card.right, 170}, 24, pal::kText, Align::Center, true);

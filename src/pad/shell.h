@@ -71,14 +71,21 @@ class Shell {
   // Camera / microphone in use: the green dots in the top right corner
   // (bit 0 camera, bit 1 mic). Drawn by the controller on duplicated frames.
   std::atomic<int> privacyDots{0};
+  // True while the virtual controller gets the pad's buttons (the running
+  // mode is on screen, no popup, awake); else it sees everything released.
+  std::atomic<bool> padInput{false};
   struct Host {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)
+    std::function<void(bool on)> setDisplay;        // LCD off/on (firmware screen off, sleep without AOD)
     std::function<void(int level)> saveBrightness;  // user changed the setting
     std::function<void(bool on)> saveSounds;
     std::function<void(Sfx)> sound;
     std::function<void(int ms)> wakeIn;             // call Tick() in ~ms
-    std::function<void(Mode)> modeChanged;
+    std::function<void(Mode)> modeChanged;     // screen shown
+    // What runs (Menu = nothing): keeps running under the home menu, until
+    // quit or replaced (controller mode, duplication).
+    std::function<void(Mode)> runningChanged;
     std::function<BatteryInfo()> batteryInfo;
     std::function<void()> resetBattery;
     std::function<void(PowerAction)> powerAction;
@@ -153,7 +160,8 @@ class Shell {
   void SetDebugLabel(const std::wstring& s) { debugLabel_ = s; Render(); }
   Mode mode() const { return mode_; }
   bool animating() const { return animating_; }
-  bool duplicating() const { return mode_ == Mode::Duplicate && dupStreaming_; }
+  bool duplicating() const { return dupStreaming_; }
+  Mode running() const { return running_; }
   uint64_t renders = 0;  // diagnostics
   uint64_t renderUs = 0, bgUs = 0, convertUs = 0;  // diagnostics: time spent (cumulative)
 
@@ -196,14 +204,27 @@ class Shell {
   // Duplication: screen picker, then the PC screen replaces the UI.
   std::vector<ScreenChoice> screens_;
   std::vector<ui::ComPtr<ID2D1Bitmap>> screenThumbs_;
-  bool dupStreaming_ = false;
+  bool dupStreaming_ = false;   // a screen is duplicated (runs, even under the menu)
+  bool picking_ = false;        // the screen picker is shown
+  std::wstring dupName_;        // duplicated screen
+  Mode running_ = Mode::Menu;   // what runs (Menu = nothing)
+  void SetRunning(Mode r);
+  void ChangeScreen();
+  void DrawLiveScreen(ui::Canvas& c);
+  // Home menu layout glide (a running mode takes the top, the others below).
+  std::map<int, D2D1_RECT_F> tileFrom_, tileNow_;
+  int64_t layoutAt_ = 0;
+  int layoutKey_ = -1;
+  uint64_t menuRender_ = 0;  // render that last drew the home menu
+  D2D1_RECT_F TileRect(int id, D2D1_RECT_F target);
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
   uint64_t screenUnderSeq_ = 0;
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
   bool ShowingScreen() const {
-    return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !asleep_ && !fadeAt_ && !OverlayAnimating();
+    return mode_ == Mode::Duplicate && dupStreaming_ && !picking_ && !Popup() && !asleep_ && !fadeAt_ &&
+           !OverlayAnimating();
   }
   void StartDuplicate(int index);
   void DrawScreenPicker(ui::Canvas& c);
@@ -242,7 +263,8 @@ class Shell {
   bool connected_ = false;  // nothing is rendered while the pad is away
   struct Indicator {
     bool on = false;
-    int64_t at = 0;  // when it turned on / off
+    int64_t at = 0;        // when it turned on / off
+    int64_t shownMs = -1;  // turned off: how long its popup had been up (-1: not up)
   };
   Indicator cam_, mic_;
   int64_t battAlertAt_ = 0;
@@ -262,6 +284,9 @@ class Shell {
   bool OverlayAnimating() const;  // indicator popup or battery alert on screen
   bool asleep_ = false;
   bool aod_ = true;
+  bool displayOff_ = false;    // LCD turned off by command (sleep without AOD)
+  int64_t wakeBarUntil_ = 0;   // woken in a mode without the bar: shown until then
+  void EndSleep();
   int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;
   ui::ComPtr<ID2D1Bitmap> sleepSnap_;  // what was shown, blurred away into the AOD
   ui::ComPtr<ID2D1Effect> blurFx_;
@@ -275,6 +300,9 @@ class Shell {
   ui::ComPtr<ID2D1Bitmap> bgBitmap_;
   std::vector<uint8_t> bgPixels_;
   int64_t bgReadyAt_ = 0, clock0_ = 0;
+  double bgTime_ = 0;       // animation time, advanced only while shown
+  int64_t bgLast_ = 0;
+  bool bgDrawn_ = false;    // drawn by the current frame (else unloaded)
   void DrawBackground(ui::Canvas& c);
   void ReleaseBackground();
   // Transitions: the previous frame fades out over the new one.
@@ -285,7 +313,14 @@ class Shell {
   // Popups scale and fade in.
   int64_t popupAt_ = 0;
   void PopupOpened();
-  void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha);
+  void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha, bool slide = false);
+  // Closing popups fade (and slide) out: drawn once into a layer.
+  ui::ComPtr<ID2D1Bitmap> popOut_;
+  int64_t popOutAt_ = 0;
+  bool popOutSlide_ = false;
+  bool layerOnly_ = false;  // drawing that layer: no dim, no status bar
+  void BeginPopupClose();
+  void Dim(ui::Canvas& c, float alpha);
   void PopPopupAnim();
   int64_t toastAt_ = 0;
   std::map<int, int64_t> toggleAt_;  // when each switch last flipped (slide animation)

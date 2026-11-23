@@ -64,6 +64,10 @@ class Session {
   void SetBrightness(int level);         // 1..5
   void SetSensorBar(bool on);
   void PowerOff();
+  // Screen off at the firmware level (the pad blanks its LCD, the POWER LED
+  // blinks blue) and back on: service 5 methods 0x08 (video) and 0x0a
+  // (sound), payload 0 off / 1 on, as the HOME Menu does (libdrc notes).
+  void SetDisplay(bool on, Reply cb = nullptr);
   void SetMicrophone(bool on);           // via UVC/UAC state
   void SetCamera(bool on);
   void SetVibration(bool on);            // through the astrm vibrate flag

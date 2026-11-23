@@ -60,7 +60,7 @@ std::vector<MonitorInfo> ListMonitors() {
         m.rect = mi.rcMonitor;
         m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
         auto it = c.names->find(mi.szDevice);
-        m.name = it != c.names->end() && !it->second.empty() ? it->second : std::wstring(L"Ã‰cran");
+        m.name = it != c.names->end() && !it->second.empty() ? it->second : std::wstring(L"Écran");
         c.v->push_back(m);
         return TRUE;
       },
@@ -156,7 +156,7 @@ void ScreenCapture::Run() {
                         D3D11_SDK_VERSION, &dev, nullptr, &ctx);
     HRESULT hr = dev ? output->DuplicateOutput(dev.Get(), &dup) : E_FAIL;
     if (FAILED(hr)) {
-      Log(std::format("capture d'Ã©cran : impossible de dupliquer l'Ã©cran (0x{:08x}), nouvel essai", (uint32_t)hr));
+      Log(std::format("capture d'écran : impossible de dupliquer l'écran (0x{:08x}), nouvel essai", (uint32_t)hr));
       for (int i = 0; i < 10 && !stop_; ++i) Sleep(100);
       continue;
     }
@@ -216,7 +216,7 @@ void ScreenCapture::Run() {
       vdev->CreateVideoProcessorInputView(composed.Get(), ven.Get(), &ivd, &iv);
     }
     if (!vp || !ov || !iv || !staging || !d2) {
-      Log("capture d'Ã©cran : processeur vidÃ©o indisponible");
+      Log("capture d'écran : processeur vidéo indisponible");
       for (int i = 0; i < 20 && !stop_; ++i) Sleep(100);
       continue;
     }

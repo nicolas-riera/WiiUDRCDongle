@@ -565,8 +565,9 @@ void EmulatorWindow::Paint() {
   c.Fill({kScreen.left - 14, kScreen.top - 14, kScreen.right + 14, kScreen.bottom + 14}, pal::Rgb(0x0c0c0d), 10);
   int bl = ctl_.backlight();
   if (on || real) {
-    if (screen_ && !bgra_.empty()) rt_->DrawBitmap(screen_.Get(), kScreen, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    else c.Fill(kScreen, pal::kBlack);
+    if (screen_ && !bgra_.empty() && !ctl_.displayOff())
+      rt_->DrawBitmap(screen_.Get(), kScreen, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    else c.Fill(kScreen, pal::kBlack);  // (LCD off by command: black, the POWER LED blinks)
     // Backlight: 0 off, 1 (controller mode) dim ... 5 full.
     static const float kDim[] = {1.f, 0.62f, 0.45f, 0.3f, 0.15f, 0.f};
     float dim = kDim[std::clamp(bl, 0, 5)];
@@ -617,7 +618,10 @@ void EmulatorWindow::Paint() {
   bool ledOn = alert == 1 || (alert == 2 && GetTickCount64() / 400 % 2 == 0);
   c.Circle({752, 614}, 3.5f, ledOn ? pal::Rgb(0xff3030) : pal::Rgb(0x3a2a2a));
   c.Text(L"BATTERY", {726, 624, 778, 640}, 9, pal::Rgb(0x8a8a90), Align::Center);
-  c.Circle({868, 640}, 3.f, on || real ? pal::Rgb(0x2fa8ff) : pal::Rgb(0x3a3a3a));
+  // POWER LED: blue; slowly blinking while the LCD is off by command.
+  float pw = on || real ? 1.f : 0.f;
+  if (pw > 0 && ctl_.displayOff()) pw = 0.15f + 0.85f * (0.5f + 0.5f * std::sin(GetTickCount64() / 1000.f * 3.1416f));
+  c.Circle({868, 640}, 3.f, pw > 0 ? pal::Rgb(0x2fa8ff, pw) : pal::Rgb(0x3a3a3a));
   if (ctl_.rumble() && (on || real)) c.Text(L"〰 vibration", {560, 52, 700, 80}, 14, pal::Rgb(0xffb040), Align::Center, true);
   // Hint.
   std::wstring hint = L"Souris : tactile et boutons · Clavier et manette Xbox : menu Commandes";

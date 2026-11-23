@@ -164,6 +164,16 @@ void Controller::Start(const ui::WiiAssets& assets) {
     backlight_ = level;
     if (dongle_ && dongle_->session().active()) dongle_->session().SetBrightness(level);
   };
+  h.setDisplay = [this](bool on) {
+    Log(on ? "GamePad: display on" : "GamePad: display off");
+    displayOff_ = !on;
+    if (dongle_ && dongle_->session().active()) {
+      dongle_->session().SetDisplay(on, [this, on](bool ok, const auto& r) {
+        Log(std::format("GamePad: display {} -> {} ({} bytes)", on ? "on" : "off", ok ? "ok" : "failed", r.size()));
+      });
+      if (on) dongle_->video().RequestIdr();  // the decoder restarts from a key frame
+    }
+  };
   h.saveBrightness = [this](int level) {
     settings_.brightness = level;
     settings_.Save();
@@ -218,10 +228,14 @@ void Controller::Start(const ui::WiiAssets& assets) {
   h.modeChanged = [this](pad::Mode m) {
     padMode_ = (int)m;
     if (m != pad::Mode::Settings) lastMode_ = m;
-    if (m != pad::Mode::Duplicate) StopDuplicate();
+  };
+  h.runningChanged = [this](pad::Mode r) {
+    // What runs keeps running under the home menu, until quit or replaced.
     // The duplication mode is the controller mode plus the screen: its
     // controller is plugged once a screen is chosen (startDuplicate).
-    SetVirtualPad(m == pad::Mode::Controller || (m == pad::Mode::Duplicate && duplicating_));
+    Log(std::format("running mode: {}", (int)r));
+    if (r != pad::Mode::Duplicate) StopDuplicate();
+    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_));
   };
   h.listScreens = [this] {
     monitors_ = win::ListMonitors();
@@ -736,6 +750,7 @@ void Controller::PadOffForPc(bool wakeAfter) {
   if (!real) return;
   Log("GamePad: fading out and turning off (PC power)");
   shell_->FadeToBlack(450);
+  if (displayOff_) dongle_->session().SetDisplay(true);  // (like Padcon: LCD back on before the shutdown)
   dongle_->session().PowerOff();
   Sleep(150);  // let the command go out
 }
@@ -839,6 +854,7 @@ void Controller::OnPadConnected() {
   if (emuPad_) {
     status_.padMac = L"émulateur";
     RefreshPadStatus(false);
+    displayOff_ = false;  // (a pad turned on has its LCD on)
     shell_->Start(fresh, lastMode_, sleepOnConnect_);
     sleepOnConnect_ = false;
     SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
@@ -863,7 +879,8 @@ void Controller::OnPadConnected() {
     return any;
   });
   RefreshPadStatus();
-  shell_->Start(fresh, lastMode_, sleepOnConnect_);
+  displayOff_ = false;  // (a pad turned on has its LCD on)
+    shell_->Start(fresh, lastMode_, sleepOnConnect_);
   if (sleepOnConnect_) Log("GamePad: turned on with the PC, going to sleep");
   sleepOnConnect_ = false;
   wakeTries_ = 0;
@@ -1230,9 +1247,10 @@ void Controller::OnInput(const drc::InputState& s) {
       } else {
         prevTouch_ = s.touched;
       }
-      if ((padMode_ == (int)pad::Mode::Controller || duplicating_) && vpad_) {
-        if (popup) {
-          // A popup has the buttons: the virtual controller sees everything released.
+      if (vpadWanted_ && vpad_) {
+        if (!(shell_ && shell_->padInput)) {
+          // The home menu or a popup has the buttons: the virtual controller
+          // sees everything released.
           drc::InputState n = s;
           n.buttons = 0;
           n.lx = n.ly = n.rx = n.ry = 0;
@@ -1385,7 +1403,10 @@ void Controller::DoPowerAction(pad::PowerAction a) {
   }
   if (a == pad::PowerAction::PadOff) {
     Log("GamePad : extinction demandée");
-    if (dongle_ && dongle_->session().active()) dongle_->session().PowerOff();
+    if (dongle_ && dongle_->session().active()) {
+      if (displayOff_) dongle_->session().SetDisplay(true);  // (like Padcon: LCD back on before the shutdown)
+      dongle_->session().PowerOff();
+    }
     return;
   }
   static const char* kNames[] = {"", "extinction", "redémarrage", "veille", "veille prolongée", "redémarrage"};
