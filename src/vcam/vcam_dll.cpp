@@ -99,6 +99,10 @@ class Shm {
     if (m_view) InterlockedExchange64(&m_view->lastRequestTick, (LONG64)GetTickCount64());
   }
   // The frame counter (odd while a frame is written), -1 without the section.
+  LONG LiveSeq() const {
+    if (!m_view || m_view->magic != vcam::kMagic) return 0;
+    return InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&m_view->liveSeq), 0, 0);
+  }
   LONG Seq() const {
     if (!m_view || m_view->magic != vcam::kMagic) return -1;
     return InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&m_view->seq), 0, 0);
@@ -162,12 +166,10 @@ void ScaleNv12(const uint8_t* src, int sw, int sh, uint8_t* dst) {
   }
 }
 
-void FillPlaceholder(uint8_t* dst, unsigned tick) {
+// Without a picture: black (a grey "no signal" pattern looked like a fault).
+void FillPlaceholder(uint8_t* dst, unsigned) {
   const int w = vcam::kOutWidth, h = vcam::kOutHeight;
-  memset(dst, 48, size_t(w) * h);  // dark gray
-  // A small moving bar so a frozen picture is distinguishable from a dead one.
-  int bx = int(tick * 4 % unsigned(w - 32));
-  for (int y = h - 24; y < h - 8; ++y) memset(dst + size_t(y) * w + bx, 90, 32);
+  memset(dst, 16, size_t(w) * h);
   memset(dst + size_t(w) * h, 128, size_t(w) * h / 2);
 }
 
@@ -334,6 +336,10 @@ class Stream final : public IMFMediaStream2 {
     LONG lastSeq = -1;
     LONGLONG lastOut = 0;
     unsigned tick = 0;
+    // Black until a new picture comes after the start (not the last one of
+    // an earlier use, which the app keeps repeating meanwhile).
+    const LONG live0 = m_shm->LiveSeq();
+    bool live = false;
     while (!m_quit) {
       if (timer) {
         LARGE_INTEGER due;
@@ -363,7 +369,8 @@ class Stream final : public IMFMediaStream2 {
       if (FAILED(buf->Lock(&p, nullptr, nullptr))) continue;
       int w = 0, h = 0;
       LONG got = -1;
-      if (m_shm->Read(m_tmp, w, h, &got)) {
+      if (!live && m_shm->LiveSeq() != live0) live = true;
+      if (live && m_shm->Read(m_tmp, w, h, &got)) {
         ScaleNv12(m_tmp.data(), w, h, p);
         lastSeq = got;
       } else {

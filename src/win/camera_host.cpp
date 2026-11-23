@@ -144,17 +144,29 @@ void CameraHost::Run() {
             lastY = my, lastU = mu, lastV = mv;
             minY = std::min(minY, my), maxY = std::max(maxY, my);
           }
+          // A camera starting: its first pictures are dark while its exposure
+          // comes up; black until they are steady (1 s at most).
+          if (heldY < 0 && !settling) {
+            settling = true;
+            settleSince = f.at;
+            silence = 0;
+            steady = 0;
+            settleFirstY = -1;
+          }
           if (settling) {
             const int prev = settleFirstY < 0 ? -1 : lastSettleY;
             if (settleFirstY < 0) settleFirstY = my;
             steady = prev >= 0 && std::abs(my - prev) <= 3 ? steady + 1 : 0;
             lastSettleY = my;
             const uint64_t held4 = f.at - settleSince;
-            // (Steady and back near the old brightness, or steady for longer: the
-            // scene itself changed.)
-            if ((steady >= 3 && std::abs(my - heldY) <= 20) || steady >= 8 || held4 > 1500) {
+            // (Steady and back near the old brightness; or 1.5 s: the scene
+            // itself changed. Steady alone was not enough: after a restart the
+            // exposure climbs back slowly, 72 -> 128 in small steps, 22:38.)
+            if (heldY < 0 ? steady >= 3 || held4 > 1000 : (steady >= 3 && std::abs(my - heldY) <= 20) || held4 > 1500) {
               settling = false;
-              if (log_)
+              if (log_ && heldY < 0)
+                log_(std::format("camera: first picture shown after {} ms (brightness {} -> {})", held4, settleFirstY, my));
+              else if (log_)
                 log_(std::format("camera: restarted by the pad after {} ms without frames; last picture kept {} ms "
                                  "while its exposure settled (brightness {} -> {}, was {})",
                                  silence, held4, settleFirstY, my, heldY));
@@ -170,7 +182,7 @@ void CameraHost::Run() {
           heldY = my;
           held.swap(nv12);
           heldW = w, heldH = h;
-          if (started) cam.PushFrame(held.data(), w, h);
+          if (started) cam.PushFrame(held.data(), w, h, true);
           lastPushed = GetTickCount64();
           break;
         }

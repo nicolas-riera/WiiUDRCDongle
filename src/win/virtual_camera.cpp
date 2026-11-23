@@ -240,7 +240,7 @@ void VirtualCamera::Stop() {
 
 bool VirtualCamera::Started() const { return m_->cam != nullptr; }
 
-void VirtualCamera::PushFrame(const uint8_t* nv12, int w, int h) {
+void VirtualCamera::PushFrame(const uint8_t* nv12, int w, int h, bool live) {
   if (!nv12 || w < 2 || h < 2 || (w & 1) || (h & 1) || w > vcam::kMaxWidth || h > vcam::kMaxHeight)
     return;
   std::lock_guard<std::mutex> l(m_->lock);
@@ -255,6 +255,7 @@ void VirtualCamera::PushFrame(const uint8_t* nv12, int w, int h) {
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   InterlockedExchange64(&f->lastQpc, now.QuadPart);
+  if (live) InterlockedIncrement(reinterpret_cast<volatile LONG*>(&f->liveSeq));
   InterlockedIncrement(seq);  // even: done
 }
 

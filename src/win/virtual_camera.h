@@ -44,7 +44,9 @@ class VirtualCamera {
 
   // NV12 frame (Y plane then interleaved UV, stride = width), even sizes up
   // to 1280x720. Any thread. Cheap no-op while the shared section is missing.
-  void PushFrame(const uint8_t* nv12, int width, int height);
+  // `live`: a new picture (not a repeat of the last one, not black); the
+  // webcam shows black from its start until it gets one.
+  void PushFrame(const uint8_t* nv12, int width, int height, bool live = false);
   // An app currently has the camera open (set by the DLL).
   bool InUse();
 

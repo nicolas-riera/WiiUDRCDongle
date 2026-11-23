@@ -44,7 +44,8 @@ struct SharedFrame {
   volatile int32_t consumers;  // 20  set by the DLL while a stream is started
   volatile int64_t lastQpc;  // 24  QueryPerformanceCounter of the last frame
   volatile int64_t lastRequestTick;  // 32  GetTickCount64 of the last sample an app asked for
-  uint8_t reserved[24];      // 40
+  volatile int32_t liveSeq;  // 40  counts pictures that are new (not a repeat, not black)
+  uint8_t reserved[20];      // 44
   uint8_t data[kMaxFrameBytes];  // 64  NV12: Y plane then interleaved UV
 };
 static_assert(offsetof(SharedFrame, lastQpc) == 24);
