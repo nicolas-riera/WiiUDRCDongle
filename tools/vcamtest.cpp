@@ -134,7 +134,7 @@ int Read() {
     UINT32 len = 0;
     devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len);
     printf("  %ls\n", name ? name : L"?");
-    if (name && wcscmp(name, vcam::kCameraName) == 0) found = devs[i];
+    if (name && wcsncmp(name, vcam::kCameraName, wcslen(vcam::kCameraName)) == 0) found = devs[i];  // (Windows appends " (Windows virtual camera)", localized)
     CoTaskMemFree(name);
   }
   if (!found) {

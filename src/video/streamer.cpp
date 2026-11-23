@@ -48,6 +48,8 @@ struct Knobs {
   int slot = -1;        // µs between chunks (-1: default 2780)
   int fmax = 0;         // P frame size cap in bytes (0: default)
   int pages = 0;        // synthetic page changes: a new random page every N ticks
+  int rate = 0;         // sustained frame size in bytes (0: default)
+  int burst = 0;        // extra bytes allowed at once (0: default)
   bool operator==(const Knobs&) const = default;
 };
 Knobs ReadKnobs(const std::string& path) {
@@ -78,6 +80,8 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "reinit") k.reinit = v;
     else if (s == "ext") k.ext = v;
     else if (s == "stress") k.stress = v;
+    else if (s == "rate") k.rate = v;
+    else if (s == "burst") k.burst = v;
     else if (s == "c0") k.c0 = v;
     else if (s == "slot") k.slot = v;
     else if (s == "fmax") k.fmax = v;
@@ -175,7 +179,14 @@ void Streamer::Run() {
   // kRateBytes; up to kBurstBytes more go through at once (page changes).
   // (28 KB / 40 KB: Ball x Pit still froze the pad after 24 frames at the
   // 28 KB cap, flight recording 00:25:38, 2026-11-23.)
-  constexpr double kRateBytes = 20000, kBurstBytes = 30000, kFullFrameBytes = 42000;
+  // Those freezes were the pad losing its vsync window after a late frame
+  // (fixed since by aiming at its vsync). Random pages every 3 ticks,
+  // 2026-11-23 20:34, 30 s each: 20 KB 9.6 Mbit/s, 28 KB 13.4 Mbit/s,
+  // 34 KB 16 Mbit/s, all with 0 IDR request; 34 KB doubled the frames
+  // skipped for radio backlog (visible repeats). 28 KB / 36 KB then: fewer
+  // artefacts when much moves.
+  constexpr double kRateBytes0 = 28000, kBurstBytes0 = 36000, kFullFrameBytes = 42000;
+  double kRateBytes = kRateBytes0, kBurstBytes = kBurstBytes0;
   double bucket = 0;
   bool lowLatency = !GetEnvironmentVariableA("DRC_LATE", nullptr, 0);  // diagnostics: DRC_LATE=1 sends one tick later
   constexpr int kIdrBytes0 = 5000;
@@ -612,6 +623,8 @@ void Streamer::Run() {
         onTimeScalePct = (int)(onTimeScale * 100 + 0.5);
         if (lagUs > maxLagUs) maxLagUs = lagUs;
       }
+      kRateBytes = knobs.rate > 0 ? knobs.rate : kRateBytes0;
+      kBurstBytes = knobs.burst > 0 ? knobs.burst : kBurstBytes0;
       const double rateScale = std::clamp((kRateBytes + kBurstBytes - bucket) / kFullFrameBytes, 0.3, 1.0);
       rateScalePct = (int)(rateScale * 100 + 0.5);
       // Frame sizes follow the radio's speed (per-frame TX delay ~0.5 ms
