@@ -331,6 +331,7 @@ bool Wifi::AddKey(uint8_t vifIdx, uint8_t staIdx, bool pairwise, const uint8_t* 
   r.key.length = keyLen;
   memcpy(r.key.array, key, std::min<size_t>(keyLen, sizeof(r.key.array)));
   r.cipher_suite = cipher;
+  if (pairwise) dataSinceKey = 0;
   mm_key_add_cfm c{};
   if (!Request(MM_KEY_ADD_REQ, TASK_MM, r, MM_KEY_ADD_CFM, &c)) return false;
   if (c.status) {
@@ -435,6 +436,7 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
   d.ac = HwQueue(tid);
   d.vif_idx = vifIdx;
   d.staid = staIdx;
+  if (staIdx != 0xFF && ethertype != 0x888E) ++dataSinceKey;
   int every = statusSampleEvery;
   bool sample = every > 0 && (dataFrames_++ % (uint32_t)every) == 0;
   if (wantStatus || statusAllData || sample || ethertype == 0x888E) {

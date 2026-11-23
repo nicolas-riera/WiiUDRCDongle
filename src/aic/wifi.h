@@ -143,6 +143,9 @@ class Wifi {
     return txLatAll_;
   }
   std::atomic<uint64_t> usbTxBytes{0}, usbRxBytes{0};  // bulk data, cumulative
+  // Unicast data frames handed to the firmware since the last pairwise key
+  // install (each one takes a CCMP packet number), for the stall diagnosis.
+  std::atomic<uint64_t> dataSinceKey{0};
   // Rate control statistics of a station: current rate (text) and success
   // probability of that rate (0-100). False if the firmware did not answer.
   bool RateInfo(uint8_t staIdx, std::string* rate, int* successPct);

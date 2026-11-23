@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <format>
 #include <string>
 #include <thread>
 #include <vector>
@@ -207,6 +208,10 @@ public:
   int VideoTid() const { return videoTid_; }
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
+  void NoteVideoStall() {
+    uint64_t n = ap_.DataSinceKey();
+    Log(std::format("video: pad refuses frames, {} data frames (0x{:x}) sent to it since its key", n, n));
+  }
   // Largest delay of a video packet behind its due time since last read (us).
   std::atomic<int64_t> maxVideoLagUs{0};
   // Writes the last ~6 s of stream traffic (video, video format, audio sent;

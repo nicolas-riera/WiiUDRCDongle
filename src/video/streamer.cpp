@@ -184,7 +184,10 @@ void Streamer::Run() {
         // (Smaller IDRs did not help: even 1.1 KB/chunk ones were refused
         // mid-session, and they made the startup look like 144p.)
         if (inited && sinceIdr < 120) {
-          if (!idrFails) failStart = frameNo;
+          if (!idrFails) {
+            failStart = frameNo;
+            session_.NoteVideoStall();
+          }
           idrFails = std::min(idrFails + 1, 3);
         } else {
           idrFails = 0;

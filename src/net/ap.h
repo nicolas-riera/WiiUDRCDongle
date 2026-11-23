@@ -54,6 +54,7 @@ class AccessPoint {
   // TSF - host clock offset taken from RX descriptors; host-side delays only
   // make a sample look later, so the largest offset of the last ~1 s wins.
   uint64_t TsfNow() const;
+  uint64_t DataSinceKey() const { return wifi_.dataSinceKey; }
   uint64_t TsfAtQpc(int64_t qpc) const;
   // Smoothed RSSI (dBm) of frames from associated stations, 0 if none yet.
   int StationRssi() const { return rssiX16_.load() / 16; }
