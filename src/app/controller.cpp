@@ -1166,9 +1166,9 @@ void Controller::RefreshPadStatus(bool periodic) {
                     dongle_->ap().tsfStepMaxUs.exchange(0), v.congestionSkips.load(), v.linkScalePct.load()));
     if (int64_t n = v.ageCount.exchange(0)) {
       // PC side of the latency: a new picture waits for its tick, is encoded,
-      // and its last chunk leaves at tick + 17.1 ms (the console's pacing).
+      // and its last chunk leaves at tick + 14.1 ms (3 ms + 4 chunk slots).
       int64_t age = v.ageSumUs.exchange(0) / n, enc = v.encSumUs.exchange(0) / n;
-      Log(std::format("latency: {} new pictures, wait for the tick avg {} us max {} us, tick -> encoded avg {} us, last chunk out at tick + 17.1 ms",
+      Log(std::format("latency: {} new pictures, wait for the tick avg {} us max {} us, tick -> encoded avg {} us, last chunk out at tick + 14.1 ms",
                       n, age, v.ageMaxUs.exchange(0), enc));
     }
     Log(std::format("interface : mode {}, animation {}, {} rendus", (int)shell_->mode(), shell_->animating() ? "oui" : "non",

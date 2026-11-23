@@ -3,7 +3,7 @@
 // (docs/console-stream.md): a 59.94 Hz thread takes the latest pushed frame at
 // each tick, stamps it with the radio TSF of that tick, sends its video format
 // packet 0.9 ms later, encodes it and has the session send its chunks from
-// 6 ms after the tick, one every 2.78 ms. Without a source it shows black.
+// 3 ms after the tick (6 ms on the console), one every 2.78 ms. Without a source it shows black.
 // Once a still picture is fully refined, the cached all-skip frame is sent
 // without encoding.
 #include "drc/session.h"

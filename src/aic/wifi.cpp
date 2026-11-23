@@ -646,6 +646,9 @@ bool Wifi::RateInfo(uint8_t staIdx, std::string* rate, int* successPct) {
   else
     *rate = std::format("{} MCS{} {}MHz{}", kFmt[fmt], mcs, 20 << bw, sgi ? " SGI" : "");
   *successPct = prob * 100 / 0xffff;
+  // Aggregation over the rate control's sample window (diagnostics).
+  *rate += std::format(", A-MPDU: {} of {} B, avg 0x{:x}", Get16(buf.data() + 6), Get16(buf.data() + 4),
+                       Get16(buf.data() + 8) | (uint32_t)Get16(buf.data() + 10) << 16);
   return true;
 }
 

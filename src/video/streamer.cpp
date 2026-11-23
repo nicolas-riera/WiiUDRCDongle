@@ -44,6 +44,8 @@ struct Knobs {
   int ext = 0;          // extended header variant (diagnostics)
   int stress = 0;       // synthetic moving picture: N px of scrolling per tick (big frames)
   int reinit = 0;       // changing it restarts the video sequence at 0 with an init IDR (no pause, same TID)
+  int c0 = -1;          // µs from the tick to the first chunk (-1: default)
+  int slot = -1;        // µs between chunks (-1: default 2780)
   bool operator==(const Knobs&) const = default;
 };
 Knobs ReadKnobs(const std::string& path) {
@@ -54,7 +56,7 @@ Knobs ReadKnobs(const std::string& path) {
   while (fgets(line, sizeof(line), f)) {
     char key[32] = {};
     int v = 0;
-    if (sscanf(line, "%31[a-zA-Z]=%d", key, &v) != 2) continue;
+    if (sscanf(line, "%31[a-zA-Z0-9]=%d", key, &v) != 2) continue;
     std::string s = key;
     if (s == "hold") k.hold = v;
     else if (s == "skip") k.skip = v;
@@ -74,6 +76,8 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "reinit") k.reinit = v;
     else if (s == "ext") k.ext = v;
     else if (s == "stress") k.stress = v;
+    else if (s == "c0") k.c0 = v;
+    else if (s == "slot") k.slot = v;
   }
   fclose(f);
   return k;
@@ -128,7 +132,7 @@ void Streamer::Run() {
   //   capture time; the stamps advance by exactly 16683.33 us and are slewed
   //   slowly toward the TSF estimate, whose offset jumps);
   // - its video format packet is queued for T + 0.9 ms;
-  // - it is encoded, and its chunks are queued from T + 6 ms (the session's
+  // - it is encoded, and its chunks are queued from T + 3 ms (the session's
   //   pacer sends chunk i at +2.78 ms * i, packets spread over the slot).
   // IDR frames: the first one, then one per request of the pad (it repeats
   // its request until an IDR is decoded, so requests within idrGap frames of
@@ -170,7 +174,7 @@ void Streamer::Run() {
   }();
   const int64_t freq = QpcFreq();
   const int64_t period = freq * 1001 / 60000;  // 59.94 Hz
-  const int64_t vfmtDelay = freq * 900 / 1000000, chunk0Delay = freq * 6000 / 1000000;
+  const int64_t vfmtDelay = freq * 900 / 1000000, chunk0Delay = freq * 3000 / 1000000;
   constexpr uint64_t kPeriod3 = 50050;  // 16683.33 us in thirds of us
   uint64_t ts3 = 0;
   bool anchored = false;
@@ -253,8 +257,8 @@ void Streamer::Run() {
           session_.audioTsShift = k.ashift;
           if (k.tid) session_.SetVideoTid(k.tid);
           session_.diagExt = k.ext;
-          session_.LogLine(std::format("diagnostics: hold {} skip {} delay {} post {} at {} %, resets {}, vfmtq {}, gap {}, shift {} us, audio shift {} us, drop {}, tid {}",
-                                       k.hold, k.skip, k.delay, k.post, k.postPct, k.resets, k.vfmtq, k.gap, k.shift, k.ashift, k.drop, k.tid));
+          session_.LogLine(std::format("diagnostics: hold {} skip {} delay {} post {} at {} %, resets {}, vfmtq {}, gap {}, shift {} us, audio shift {} us, drop {}, tid {}, c0 {} us, slot {} us, stress {}",
+                                       k.hold, k.skip, k.delay, k.post, k.postPct, k.resets, k.vfmtq, k.gap, k.shift, k.ashift, k.drop, k.tid, k.c0, k.slot, k.stress));
         }
       }
     }
@@ -314,17 +318,21 @@ void Streamer::Run() {
     // time, then chunk i from 6 ms + 2.78 ms * i, each sent as soon as the
     // encoder has it (DRC_OLD bit 8: libdrc timing, the whole frame one tick
     // later). Low latency (default): the chunks go out as the encoder
-    // finishes them, from tick + 6 ms like the console, but stamped 10.7 ms
-    // earlier, so that each one reaches the pad as long after its stamp as
-    // with the libdrc timing the pad accepts: 10.7 ms less latency.
+    // finishes them, from tick + 3 ms, but stamped 13.7 ms earlier, so that
+    // each one reaches the pad as long after its stamp as with the libdrc
+    // timing the pad accepts: 13.7 ms less latency. (From tick + 6 ms like
+    // the console until 2026-11-23; the first chunk of the heaviest frames is
+    // ready ~2 ms after the tick, and 2 and 3 ms gave 0 IDR requests in
+    // 90-120 s of 9.6 Mbit/s and static pictures.)
     // The video format packet goes out at every tick with the same stamp
     // series, frame or not: one with an unshifted stamp in ticks without a
     // frame (stamps +27.4 then +6 ms apart) put the pad in a state where it
     // decoded no IDR at all until it reconnected (2026-11-23 13:54).
     const bool oldTiming = drc::Session::OldMask() & 8;
     const bool early = oldTiming && lowLatency;
-    const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
-    const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
+    const int64_t c0Delay = knobs.c0 >= 0 ? freq * std::min(knobs.c0, 12000) / 1000000 : chunk0Delay;
+    const int64_t chunk0 = oldTiming && !early ? tick + period : tick + c0Delay;
+    const uint32_t vts = early ? ts - (uint32_t)((period - c0Delay) * 1000000 / freq) : ts;
     const int64_t vfmtDue = oldTiming ? chunk0 : tick + vfmtDelay;
     bool fresh = false;
     {
@@ -481,7 +489,7 @@ void Streamer::Run() {
         goto wait;
       }
       const bool burst = drc::Session::OldMask() & 4;
-      const int64_t slot = period / 6;
+      const int64_t slot = knobs.slot >= 0 ? freq * knobs.slot / 1000000 : period / 6;
       ++frameNo;
       session_.SendVideoFormat(vts, vfmtDue);
       uint64_t fb = 0;
