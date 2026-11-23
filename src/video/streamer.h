@@ -39,6 +39,16 @@ class Streamer {
     idrFrom_ = now + fromMs;
     idrTo_ = now + toMs;
   }
+  // No frame from `fromMs` to `toMs` from now: the pad's camera switching
+  // reconfigures its codec at some moment in there; a frame being decoded
+  // then comes out as garbage (a shifted band, coloured mush) and its
+  // decoder loses the reference picture. Without a frame it keeps showing
+  // the last one (and asks for an IDR if it needs one).
+  void HoldWindow(int fromMs, int toMs) {
+    const int64_t now = GetTickCount64();
+    holdFrom_ = now + fromMs;
+    holdTo_ = now + toMs;
+  }
   // Diagnostics: 0 = normal, 1 = answer every IDR request at once, 2 = IDR only.
   std::atomic<int> idrMode{0};
   // Diagnostics: shift added to the video timestamps (µs). 0 = capture time,
@@ -88,7 +98,7 @@ class Streamer {
   drc::Session& session_;
   std::thread thread_;
   std::atomic<bool> stop_{false};
-  std::atomic<int64_t> idrFrom_{0}, idrTo_{0};
+  std::atomic<int64_t> idrFrom_{0}, idrTo_{0}, holdFrom_{0}, holdTo_{0};
   std::atomic<bool> idr_{true};
   HANDLE timer_ = nullptr;
 

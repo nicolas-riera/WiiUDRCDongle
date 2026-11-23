@@ -513,13 +513,12 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         dongle_->session().SetMicrophone(rec);
         dongle_->session().SetCamera(cam);
         if (cam != padCamOn_) {
-          // The pad's decoder still loses its reference picture when the
-          // camera switches (it asks for an IDR ~100 ms after, 2026-11-23
-          // 22:12; the black flash was the anti-flicker byte, no longer
-          // switched): only IDRs from 80 to 350 ms, so nothing decodes
-          // against garbage (a band of the picture shifted otherwise).
+          // The pad reconfigures its codec 50-150 ms after the command: no
+          // video frame meanwhile (a frame decoded then came out as a band of
+          // the picture shifted, or coloured mush, and IDRs all along cost
+          // quality the user saw, 2026-11-23 22:12-22:30).
           padCamOn_ = cam;
-          dongle_->video().IdrWindow(80, 350);
+          dongle_->video().HoldWindow(0, 250);
         }
       }
       SetPrivacy(cam, rec);

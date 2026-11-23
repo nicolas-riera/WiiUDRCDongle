@@ -210,6 +210,7 @@ void Streamer::Run() {
   int quietTicks = 0, postLeft = 0, blockedTicks = 0, delayLeft = 0;
   bool delayArmed = false;
   int dropCount = 0;
+  int heldTicks = 0;  // (diagnostics: ticks without a frame for the camera switch)
   int64_t stressPos = 0;
   bool holdDone = false;
   // Recovery measurement (diagnostics): from the first IDR request to the
@@ -541,6 +542,12 @@ void Streamer::Run() {
     }
     if (!current.empty() && knobs.drop > 0 && ++dropCount % knobs.drop == 0 && !idr_) {
       ++sinceIdr;
+      if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
+      goto wait;
+    }
+    if (const int64_t ms = (int64_t)GetTickCount64(); !current.empty() && inited && ms >= holdFrom_ && ms < holdTo_) {
+      ++sinceIdr;  // (see HoldWindow)
+      ++heldTicks;
       if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
       goto wait;
     }
