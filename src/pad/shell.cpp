@@ -2740,7 +2740,9 @@ void Shell::DrawPowerMenu(Canvas& c) {
 }
 
 void Shell::DrawConfirm(Canvas& c) {
-  D2D1_RECT_F card{167, 130, kW - 167, 340};
+  // (Wider with three buttons: 3 x 176 + 2 x 10 would overflow the 520 px card.)
+  const float side = confirm_->alt.empty() ? 167.f : 120.f;
+  D2D1_RECT_F card{side, 130, kW - side, 340};
   Dim(c, 0.45f * EaseOut((NowMs() - popupAt_) / (float)kPopupMs));
   DrawStatusBar(c);  // not dimmed
   PushPopupAnim(card, nullptr);
