@@ -122,6 +122,10 @@ class Session {
   const DeviceInfo& device() const { return device_; }
   std::atomic<uint64_t> idrRequests{0}, audioPackets{0};  // diagnostics
   std::atomic<uint64_t> cameraFramesLost{0};  // camera frames with a packet missing
+  // The pad's camera frames (diagnostics: its clock vs ours): the capture
+  // stamp of the last one (pad TSF, low 32 bits), its receive TSF, a count.
+  std::atomic<uint32_t> camFrameTs{0};
+  std::atomic<uint64_t> camFrameRxTsf{0}, camFrames{0};
   std::atomic<uint64_t> lastIdrReqTsf{0};  // receive TSF of the last IDR request (sent at the pad's vsync)
   // Diagnostics: shift added to audio timestamps (µs); INT32_MIN = send 0.
   std::atomic<int32_t> audioTsShift{0};
@@ -172,7 +176,7 @@ class Session {
   void OnCmd(const uint8_t* p, size_t n);
   void OnInputPacket(const uint8_t* p, size_t n);
   void OnAstrm(const uint8_t* p, size_t n);
-  void OnVstrm(const uint8_t* p, size_t n);
+  void OnVstrm(const uint8_t* p, size_t n, uint64_t tsf);
   void SendUvcUac();
   void SendTime();
   void FetchDeviceInfo();

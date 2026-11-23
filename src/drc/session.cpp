@@ -125,7 +125,7 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
     }
   });
   ip_.BindUdp(PORT_ASTRM, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnAstrm(p, n); });
-  ip_.BindUdp(PORT_VSTRM, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnVstrm(p, n); });
+  ip_.BindUdp(PORT_VSTRM, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t tsf) { OnVstrm(p, n, tsf); });
 }
 
 Session::~Session() {
@@ -1056,7 +1056,7 @@ void Session::NoteUplink(Uplink which) {
                   other ? std::format("{} ms ago", now - other) : std::string("never")));
 }
 
-void Session::OnVstrm(const uint8_t* p, size_t n) {
+void Session::OnVstrm(const uint8_t* p, size_t n, uint64_t tsf) {
   // Camera from the pad: same vstrm framing. Reassemble one frame and hand the
   // concatenated payload over (decoding comes with the camera support).
   {
@@ -1083,6 +1083,9 @@ void Session::OnVstrm(const uint8_t* p, size_t n) {
   {
     std::lock_guard l(videoMutex_);
     if (begin) {
+      camFrameTs = (uint32_t)p[4] << 24 | (uint32_t)p[5] << 16 | (uint32_t)p[6] << 8 | p[7];
+      camFrameRxTsf = tsf;
+      ++camFrames;
       if (camLastSeq_ >= 0 && seq != (camLastSeq_ + 1) % 1024 && !idr) lost = true;
       camPackets_.clear();
       camFirst_ = seq;

@@ -222,6 +222,13 @@ void Streamer::Run() {
   bool sweeping = false;  // the send phase moves (stall)
   int linkReadyFrame = 0;  // the radio aggregates (picture shown from then)
   int64_t reqPhaseUs = 0;  // the pad's vsync in our period (from its IDR requests)
+  // Diagnostics: the pad's camera frames in our period (capture stamp and
+  // receive time), to see whether its display follows its camera's clock
+  // rather than our frames while the camera runs (its vsync drifted ~33 ppm
+  // then, and it reset its display and radio every minute or so, 2026-11-23
+  // 22:13-22:15).
+  uint64_t lastCamFrames = 0;
+  int64_t camStampPhaseUs = -1, camRxPhaseUs = -1, camLogAt = 0;
   int64_t phaseTargetUs = 0;
   int sweepStep = 0;
   uint64_t stallIdrs = 0;
@@ -309,6 +316,20 @@ void Streamer::Run() {
       if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
       lastReq = tick;
     }
+    if (const uint64_t cf = session_.camFrames; cf != lastCamFrames) {
+      lastCamFrames = cf;
+      auto inPeriod = [](int64_t d) { d %= 16683; return d < 0 ? d + 16683 : d; };
+      const uint64_t gridTsf = session_.TsfAtQpc(grid);
+      camStampPhaseUs = inPeriod((int32_t)(session_.camFrameTs.load() - (uint32_t)gridTsf));
+      camRxPhaseUs = inPeriod((int64_t)(session_.camFrameRxTsf.load() - gridTsf));
+      if (tick - camLogAt > freq * 5) {
+        camLogAt = tick;
+        session_.LogLine(std::format("video: pad camera frames stamped at +{:.2f} ms in our period, received at +{:.2f} ms "
+                                     "(pad vsync last seen at +{:.2f} ms), send phase +{:.2f} ms",
+                                     camStampPhaseUs / 1000.0, camRxPhaseUs / 1000.0, reqPhaseUs / 1000.0,
+                                     phaseUs / 1000.0));
+      }
+    }
     // The pad refusing every frame, IDRs included (after a radio blip, or
     // always after its video was turned off and on): it then only takes a
     // frame whose first chunk goes out between ~1.5 ms before its vsync and
@@ -336,8 +357,11 @@ void Streamer::Run() {
         if (phaseTargetUs > 16683 - 1200) phaseTargetUs = 0;  // (just before the grid: 0 is in the window, a period later costs a frame of latency)
         phaseUs = phaseTargetUs;
         ++phaseSteps;
-        session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms",
-                                     reqPhaseUs / 1000.0, phaseUs / 1000.0));
+        session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms{}",
+                                     reqPhaseUs / 1000.0, phaseUs / 1000.0,
+                                     camStampPhaseUs >= 0 && tick - camLogAt < freq * 10
+                                         ? std::format(" (camera frames stamped at +{:.2f} ms)", camStampPhaseUs / 1000.0)
+                                         : std::string()));
       } else if (const int64_t fresh = wrap(reqPhaseUs - 600 - baseUs),
                  moved = std::abs(wrap(fresh - phaseTargetUs + 8341) - 8341);
                  sweeping && moved > 400 && tick - lastPhaseStep > freq / 10) {

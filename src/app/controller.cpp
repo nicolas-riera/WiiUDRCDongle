@@ -512,9 +512,15 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       if (dongle_ && dongle_->session().active()) {
         dongle_->session().SetMicrophone(rec);
         dongle_->session().SetCamera(cam);
-        // (No IDR window at the switch any more: the pad's display reset then
-        // came from the anti-flicker byte, no longer switched.)
-        padCamOn_ = cam;
+        if (cam != padCamOn_) {
+          // The pad's decoder still loses its reference picture when the
+          // camera switches (it asks for an IDR ~100 ms after, 2026-11-23
+          // 22:12; the black flash was the anti-flicker byte, no longer
+          // switched): only IDRs from 80 to 350 ms, so nothing decodes
+          // against garbage (a band of the picture shifted otherwise).
+          padCamOn_ = cam;
+          dongle_->video().IdrWindow(80, 350);
+        }
       }
       SetPrivacy(cam, rec);
       break;
