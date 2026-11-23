@@ -47,6 +47,7 @@ struct Knobs {
   int c0 = -1;          // µs from the tick to the first chunk (-1: default)
   int slot = -1;        // µs between chunks (-1: default 2780)
   int fmax = 0;         // P frame size cap in bytes (0: default)
+  int camfmax = 0;      // the same while the pad's camera runs (0: default, kCamFrameBytes)
   int pages = 0;        // synthetic page changes: a new random page every N ticks
   int rate = 0;         // sustained frame size in bytes (0: default)
   int burst = 0;        // extra bytes allowed at once (0: default)
@@ -85,6 +86,7 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "c0") k.c0 = v;
     else if (s == "slot") k.slot = v;
     else if (s == "fmax") k.fmax = v;
+    else if (s == "camfmax") k.camfmax = v;
     else if (s == "pages") k.pages = v;
   }
   fclose(f);
@@ -719,7 +721,15 @@ void Streamer::Run() {
                                          std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.15, 1.0)});
       linkScalePct = (int)(linkScale * 100 + 0.5);
       encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
-      const double frameCap = knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0;
+      // While the pad's camera runs its codec also encodes the camera: big
+      // frames (4-6 Mbit/s, up to 35 KB) then made it reset its display
+      // every 3-10 s (refused frames, its camera restarting, then 2 s of
+      // radio silence), at the right vsync phase; none once the screen
+      // calmed down (2026-11-23 22:31-22:33). The console's frames are ~20 KB
+      // at most outside IDRs. So smaller frames then (refined over more).
+      constexpr double kCamFrameBytes = 16000;
+      const double camCap = camCtlAt ? std::min(1.0, (knobs.camfmax > 0 ? knobs.camfmax : kCamFrameBytes) / kFullFrameBytes) : 1.0;
+      const double frameCap = (knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0) * camCap;
       if (frameNo - speedChangedAt > 30 && speed < 2 && encEwmaUs > kEncSlowUs) {
         encp->SetSpeed(++speed);
         speedChangedAt = frameNo;
