@@ -75,7 +75,7 @@ add_custom_command(TARGET WiiUDRCDongle POST_BUILD
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)
 
 # Command-line tool for bring-up and driver management.
-add_executable(drcctl tools/drcctl.cpp)
+add_executable(drcctl tools/drcctl.cpp src/win/screen_capture.cpp)
 target_link_libraries(drcctl PRIVATE dongle)
 # Firmware is loaded from <exe dir>/firmware at runtime.
 add_custom_command(TARGET drcctl POST_BUILD

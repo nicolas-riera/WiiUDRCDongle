@@ -21,11 +21,13 @@
 #include "usb/modeswitch.h"
 #include "usb/winusb_device.h"
 #include "video/h264_encoder.h"
+#include "win/screen_capture.h"
 
 #include <windows.h>
 #include <shellapi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <condition_variable>
 #include <deque>
@@ -930,6 +932,7 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
   FILE* out = _wfopen(outPath.c_str(), L"wb");
   if (!in || !out) return 1;
   video::H264Encoder enc;
+  double bucket = 0;
   const uint8_t start[] = {0, 0, 0, 1};
   const uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac, 0x2b, 0x40, 0x6c, 0x1e, 0xf3, 0x68};
   const uint8_t pps[] = {0x68, 0xee, 0x06, 0x0c, 0xe8};
@@ -942,6 +945,9 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
     bool idr = n == 0 || (idrEvery > 0 && n % idrEvery == 0);
     video::Chunks c;
     auto t0 = std::chrono::steady_clock::now();
+    // The streamer's sustained rate cap (leaky bucket, 20 KB/frame average,
+    // 30 KB burst), so that the output is what the pad would get.
+    enc.SetBudgetScale(std::clamp((50000.0 - bucket) / 42000.0, 0.3, 1.0));
     if (!enc.Encode(img.data(), idr, c)) return 2;
     int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     maxUs = std::max(maxUs, us);
@@ -950,6 +956,7 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
     maxFrame = std::max(maxFrame, bytes);
     maxChunk = std::max(maxChunk, mc);
     total += bytes;
+    bucket = std::max(0.0, bucket + (double)bytes - 20000.0);
     const auto& st = enc.stats();
     printf("%4d %s %6zu B (chunk max %5zu) qpEntry %2d changed %4d refined %4d pending %4d %5lld us\n", n,
            idr ? "IDR" : "P  ", bytes, mc, st.qpEntry, st.changed, st.refined, st.pending, (long long)us);
@@ -984,6 +991,42 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
   return 0;
 }
 
+
+// ---------------------------------------------------------------- capture
+// Records what the Duplication mode would stream: monitor `index` (0 =
+// primary) through the app's own capture path, sampled at 59.94 Hz like the
+// streamer, as raw 854x480 I420 frames (input for encode-file).
+static int CmdCapture(int index, int seconds, const std::wstring& outPath) {
+  auto mons = win::ListMonitors();
+  if (index < 0 || index >= (int)mons.size()) return 1;
+  FILE* out = _wfopen(outPath.c_str(), L"wb");
+  if (!out) return 1;
+  std::mutex m;
+  std::vector<uint8_t> latest;
+  uint64_t got = 0;
+  win::ScreenCapture cap([](const std::string& s) { Out(s); });
+  cap.Start(mons[index], [&](std::vector<uint8_t>&& f) {
+    std::lock_guard l(m);
+    latest = std::move(f);
+    ++got;
+  });
+  const auto period = std::chrono::nanoseconds(16683333);
+  auto next = std::chrono::steady_clock::now();
+  int frames = 0;
+  while (frames < seconds * 60) {
+    next += period;
+    std::this_thread::sleep_until(next);
+    std::lock_guard l(m);
+    if (latest.empty()) continue;
+    fwrite(latest.data(), latest.size(), 1, out);
+    ++frames;
+  }
+  cap.Stop();
+  fclose(out);
+  Out(std::format("{} frames written, {} captured", frames, got));
+  return 0;
+}
+
 // ---------------------------------------------------------------- main
 
 int wmain(int argc, wchar_t** argv) {
@@ -1005,6 +1048,7 @@ int wmain(int argc, wchar_t** argv) {
     rc = CmdSniff(argc > 2 ? _wtoi(argv[2]) : 36, argc > 3 ? _wtoi(argv[3]) : 120, argc > 4 && std::wstring(argv[4]) == L"ap");
   else if (cmd == L"wiiu-pair") rc = CmdWiiuPair(argc > 2 ? usb::Narrow(argv[2]) : "", argc > 3 ? _wtoi(argv[3]) : 44);
   else if (cmd == L"encode-file" && argc > 3) rc = CmdEncodeFile(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 0);
+  else if (cmd == L"capture" && argc > 4) rc = CmdCapture(_wtoi(argv[2]), _wtoi(argv[3]), argv[4]);
   else if (cmd == L"encode-test") rc = CmdEncodeTest(argc > 2 ? argv[2] : L"drc-test.h264", argc > 3 ? usb::Narrow(argv[3]) : "slow");
   else if (cmd == L"run") rc = CmdRun(argc > 2 ? _wtoi(argv[2]) : 120, argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -16683,
                  argc > 5 ? _wtoi(argv[5]) : 0, argc > 6 ? argv[6] : L"");

@@ -1,8 +1,8 @@
 #pragma once
 // Screen capture for the GamePad "Duplication" mode: DXGI Desktop Duplication
-// of one monitor, scaled and converted to 854x480 I420 (BT.601 limited, black
-// bars when the aspect ratio differs) on the GPU, with the mouse pointer drawn
-// in. Frames are delivered only when the screen changes.
+// of one monitor, scaled to 854x480 on the GPU (Lanczos-3, black bars when
+// the aspect ratio differs) with the mouse pointer drawn in, then converted to
+// I420 (BT.601 limited). Frames are delivered only when the screen changes.
 #include <windows.h>
 
 #include <atomic>

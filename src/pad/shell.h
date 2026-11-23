@@ -162,6 +162,11 @@ class Shell {
   void Tick();  // timers (toast, clock)
   bool SaveSnapshot(const std::wstring& pngPath);  // last rendered frame (debug)
   void DebugSetMode(Mode m) { SetMode(m); Render(); }
+  void DebugDuplicate(int index) {
+    SetMode(Mode::Duplicate);
+    if (picking_ && index >= 0 && index < (int)screens_.size()) StartDuplicate(index);
+    Render();
+  }
   void DebugFocus(int id) {
     focus_ = id;
     if (mode_ == Mode::Settings) EnsureVisible(id);

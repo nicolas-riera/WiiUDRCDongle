@@ -117,6 +117,7 @@ void Streamer::PushFrame(std::vector<uint8_t> i420) {
   std::lock_guard l(frameMutex_);
   pending_ = std::move(i420);
   ++pushed_;
+  pushedQpc_ = QpcNow();
 }
 
 void Streamer::ShowBlack() { PushFrame(BlackFrame()); }
@@ -325,11 +326,19 @@ void Streamer::Run() {
     const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
     const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
     const int64_t vfmtDue = oldTiming ? chunk0 : tick + vfmtDelay;
+    bool fresh = false;
     {
       std::lock_guard l(frameMutex_);
       if (!pending_.empty()) {
         current = std::move(pending_);
         pending_.clear();
+        if (pushedQpc_) {
+          const int64_t age = (tick - pushedQpc_) * 1000000 / freq;
+          ageSumUs += age;
+          ++ageCount;
+          if (age > ageMaxUs) ageMaxUs = age;
+          fresh = true;
+        }
       }
     }
     if (knobs.stress > 0) {
@@ -503,6 +512,7 @@ void Streamer::Run() {
       if (congested ? (encp->EncodeUnchanged(sink) || encp->Encode(current.data(), false, sink))
                     : encp->Encode(current.data(), idr, sink)) {
         int64_t done = QpcNow();
+        if (fresh) encSumUs += (done - tick) * 1000000 / freq;
         lastEncodeUs = (done - t0) * 1000000 / freq;
         if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
         // How late the last chunk was handed over vs. its slot (diagnostics).

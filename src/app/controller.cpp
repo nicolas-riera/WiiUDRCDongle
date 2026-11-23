@@ -524,6 +524,19 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           Log("diagnostics: 3 s blackout");
         }
         RefreshPadStatus();
+        // Diagnostics: %APPDATA%/WiiUDRCDongle/diag-dup.txt holding a screen
+        // index starts the duplication of that screen, without the pad.
+        if (shell_) {
+          auto dup = Settings::Dir() / L"diag-dup.txt";
+          if (FILE* f = _wfopen(dup.c_str(), L"rb")) {
+            int idx = 0;
+            if (fscanf(f, "%d", &idx) != 1) idx = 0;
+            fclose(f);
+            DeleteFileW(dup.c_str());
+            Log(std::format("diagnostics: duplicating screen {}", idx));
+            shell_->DebugDuplicate(idx);
+          }
+        }
         if (shell_) shell_->Tick();  // clock
       } else if (w == kTimerAnim) {
         // Diagnostics (--anim): keep the picture moving without touching the pad.
@@ -1151,6 +1164,13 @@ void Controller::RefreshPadStatus(bool periodic) {
                     v.lastQpEntry.load(), v.pendingMbs.load(), v.refinedMbs.load(), v.skipFrames.load(), v.idrChunkBytes.load(),
                     v.streamResets.load(), v.padKicks.load(), dongle_->session().VideoTid(), v.onTimeScalePct.load(), v.rateScalePct.load(), v.maxLagUs.exchange(0), v.maxTsErrUs.exchange(0), v.tsReanchors.load(),
                     dongle_->ap().tsfStepMaxUs.exchange(0), v.congestionSkips.load(), v.linkScalePct.load()));
+    if (int64_t n = v.ageCount.exchange(0)) {
+      // PC side of the latency: a new picture waits for its tick, is encoded,
+      // and its last chunk leaves at tick + 17.1 ms (the console's pacing).
+      int64_t age = v.ageSumUs.exchange(0) / n, enc = v.encSumUs.exchange(0) / n;
+      Log(std::format("latency: {} new pictures, wait for the tick avg {} us max {} us, tick -> encoded avg {} us, last chunk out at tick + 17.1 ms",
+                      n, age, v.ageMaxUs.exchange(0), enc));
+    }
     Log(std::format("interface : mode {}, animation {}, {} rendus", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
                     shell_->renders - lastRenders_));
     lastRenders_ = shell_->renders;

@@ -52,6 +52,9 @@ class Streamer {
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
   std::atomic<uint64_t> congestionSkips{0};  // ticks without a frame because the radio was backed up
   std::atomic<int> linkScalePct{100};        // budget kept for the radio's current speed
+  // Latency (diagnostics, reset by the reader): age of each new picture when
+  // its tick takes it (push -> tick), and tick -> last chunk handed over.
+  std::atomic<int64_t> ageSumUs{0}, ageMaxUs{0}, ageCount{0}, encSumUs{0};
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
   std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};
@@ -82,6 +85,7 @@ class Streamer {
   std::mutex frameMutex_;
   std::vector<uint8_t> pending_;  // latest pushed frame, not yet encoded
   uint64_t pushed_ = 0;           // generation of pending_
+  int64_t pushedQpc_ = 0;         // when pending_ was pushed
 };
 
 }  // namespace video

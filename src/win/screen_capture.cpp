@@ -3,6 +3,7 @@
 
 #include <d2d1.h>
 #include <d3d11_1.h>
+#include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
@@ -13,6 +14,7 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace win {
 
@@ -39,6 +41,128 @@ std::map<std::wstring, std::wstring> FriendlyNames() {
   }
   return r;
 }
+
+// Downscaling for the GamePad picture: separable Lanczos-3 on the GPU (a
+// horizontal pass into a float texture, then a vertical one into the picture
+// area), with the kernel widened by the scale factor so that it filters out
+// what 854x480 cannot show. The D3D11 video processor scaled 1920x1080 with
+// barely any filtering: broken, jagged letters and shimmering edges in
+// motion (compared with ffmpeg's Lanczos on the same screenshot, 2026-11-23).
+const char kScaleHlsl[] = R"(
+cbuffer P : register(b0) {
+  float scale;     // source pixels per output pixel along the pass axis
+  int axis;        // 0 horizontal, 1 vertical
+  int2 srcSize;
+  int2 origin;     // top-left of the picture area in the render target
+  int2 pad;
+};
+Texture2D<float4> src : register(t0);
+void vs(uint id : SV_VertexID, out float4 pos : SV_Position) {
+  float2 t = float2((id << 1) & 2, id & 2);
+  pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float lanczos3(float x) {
+  x = abs(x);
+  if (x < 1e-4) return 1;
+  if (x >= 3) return 0;
+  float px = 3.14159265 * x;
+  return 3 * sin(px) * sin(px / 3) / (px * px);
+}
+float4 ps(float4 pos : SV_Position) : SV_Target {
+  int2 o = int2(pos.xy) - origin;
+  float s = max(scale, 1.0);
+  float c = ((axis == 0 ? o.x : o.y) + 0.5) * scale - 0.5;
+  int n = axis == 0 ? srcSize.x : srcSize.y;
+  int i0 = (int)ceil(c - 3 * s), i1 = (int)floor(c + 3 * s);
+  float4 acc = 0;
+  float wsum = 0;
+  [loop] for (int i = i0; i <= i1; ++i) {
+    float w = lanczos3((i - c) / s);
+    int k = clamp(i, 0, n - 1);
+    acc += w * src.Load(int3(axis == 0 ? int2(k, o.y) : int2(o.x, k), 0));
+    wsum += w;
+  }
+  return float4((acc / wsum).rgb, 1);
+}
+)";
+
+struct GpuScaler {
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11Buffer> cb[2];
+  ComPtr<ID3D11Texture2D> mid, out, staging;
+  ComPtr<ID3D11ShaderResourceView> srcView, midView;
+  ComPtr<ID3D11RenderTargetView> midRtv, outRtv;
+  RECT dst{};
+
+  bool Init(ID3D11Device* dev, ID3D11Texture2D* src, UINT W, UINT H, RECT d) {
+    dst = d;
+    const int dw = d.right - d.left, dh = d.bottom - d.top;
+    ComPtr<ID3DBlob> vsb, psb;
+    if (FAILED(D3DCompile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "scale", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vsb, nullptr)) ||
+        FAILED(D3DCompile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "scale", nullptr, nullptr, "ps", "ps_4_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psb, nullptr)))
+      return false;
+    if (FAILED(dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs)) ||
+        FAILED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps)))
+      return false;
+    struct Params {
+      float scale;
+      int axis;
+      int srcW, srcH, ox, oy, pad[2];
+    } prm[2] = {{(float)W / dw, 0, (int)W, (int)H, 0, 0, {}}, {(float)H / dh, 1, dw, (int)H, (int)d.left, (int)d.top, {}}};
+    for (int i = 0; i < 2; ++i) {
+      D3D11_BUFFER_DESC bd{sizeof(Params), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+      D3D11_SUBRESOURCE_DATA init{&prm[i], 0, 0};
+      if (FAILED(dev->CreateBuffer(&bd, &init, &cb[i]))) return false;
+    }
+    D3D11_TEXTURE2D_DESC md{(UINT)dw, H, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    D3D11_TEXTURE2D_DESC od{kW, kH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    D3D11_TEXTURE2D_DESC sd = od;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &mid)) && SUCCEEDED(dev->CreateTexture2D(&od, nullptr, &out)) &&
+           SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &staging)) &&
+           SUCCEEDED(dev->CreateShaderResourceView(src, nullptr, &srcView)) &&
+           SUCCEEDED(dev->CreateShaderResourceView(mid.Get(), nullptr, &midView)) &&
+           SUCCEEDED(dev->CreateRenderTargetView(mid.Get(), nullptr, &midRtv)) &&
+           SUCCEEDED(dev->CreateRenderTargetView(out.Get(), nullptr, &outRtv));
+  }
+
+  // Scales the source into `staging` (854x480 BGRA, black around the picture).
+  void Run(ID3D11DeviceContext* ctx, UINT H) {
+    ID3D11ShaderResourceView* none = nullptr;
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    ctx->OMSetDepthStencilState(nullptr, 0);
+    ctx->RSSetState(nullptr);
+    // Horizontal pass: source -> mid (picture width x source height).
+    D3D11_VIEWPORT vp{0, 0, (float)(dst.right - dst.left), (float)H, 0, 1};
+    ctx->OMSetRenderTargets(1, midRtv.GetAddressOf(), nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->PSSetConstantBuffers(0, 1, cb[0].GetAddressOf());
+    ctx->PSSetShaderResources(0, 1, srcView.GetAddressOf());
+    ctx->Draw(3, 0);
+    // Vertical pass: mid -> the picture area of the output.
+    const float black[4] = {0, 0, 0, 1};
+    ctx->OMSetRenderTargets(1, outRtv.GetAddressOf(), nullptr);
+    ctx->ClearRenderTargetView(outRtv.Get(), black);
+    vp = {(float)dst.left, (float)dst.top, (float)(dst.right - dst.left), (float)(dst.bottom - dst.top), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->PSSetConstantBuffers(0, 1, cb[1].GetAddressOf());
+    ctx->PSSetShaderResources(0, 1, midView.GetAddressOf());
+    ctx->Draw(3, 0);
+    ctx->PSSetShaderResources(0, 1, &none);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx->CopyResource(staging.Get(), out.Get());
+  }
+};
 }  // namespace
 
 std::vector<MonitorInfo> ListMonitors() {
@@ -244,6 +368,10 @@ void ScreenCapture::Run() {
     if (outDesc.DesktopCoordinates.right > outDesc.DesktopCoordinates.left) mon_.rect = outDesc.DesktopCoordinates;
     float s = std::min((float)kW / VW, (float)kH / VH);
     int dw = std::min(kW, (int)(VW * s + 0.5f)) & ~1, dh = std::min(kH, (int)(VH * s + 0.5f)) & ~1;
+    // A couple of pixels short of the frame (1920x1080 -> 852x480): fill it
+    // (a 0.2 % stretch) rather than leave a black line at the edge.
+    if (kW - dw <= 4) dw = kW;
+    if (kH - dh <= 4) dh = kH;
     RECT dst{((kW - dw) / 2) & ~1, ((kH - dh) / 2) & ~1, 0, 0};
     dst.right = dst.left + dw;
     dst.bottom = dst.top + dh;
@@ -263,6 +391,12 @@ void ScreenCapture::Run() {
     Log(std::format("screen capture: {}x{} rotation {}, desktop ({},{})-({},{}), picture {}x{} at ({},{}), {}", W, H,
                     (int)dd.Rotation, mon_.rect.left, mon_.rect.top, mon_.rect.right, mon_.rect.bottom, dw, dh,
                     dst.left, dst.top, bgraOut ? "BGRA out" : "NV12 out (fallback)"));
+    // Lanczos scaling on the GPU (upright screens; the video processor stays
+    // for rotated ones and as a fallback).
+    GpuScaler scaler;
+    const bool useScaler = !sideways && dd.Rotation != DXGI_MODE_ROTATION_ROTATE180 &&
+                           scaler.Init(dev.Get(), composed.Get(), W, H, dst);
+    Log(useScaler ? "screen capture: Lanczos scaling" : "screen capture: video processor scaling");
 
     // Pointer.
     bool ptrVisible = false;
@@ -273,10 +407,24 @@ void ScreenCapture::Run() {
     POINT hot{};
 
     bool have = false;
+    LARGE_INTEGER qf;
+    QueryPerformanceFrequency(&qf);
+    int64_t costSum = 0, costMax = 0, costN = 0;
+    ULONGLONG costLog = GetTickCount64();
     while (!stop_) {
       DXGI_OUTDUPL_FRAME_INFO fi;
       ComPtr<IDXGIResource> res;
       hr = dup->AcquireNextFrame(50, &fi, &res);
+      LARGE_INTEGER t0;
+      QueryPerformanceCounter(&t0);
+      if (GetTickCount64() - costLog >= 30000) {
+        // Diagnostics: desktop update -> picture handed to the streamer.
+        if (costN)
+          Log(std::format("screen capture: {} pictures in 30 s, processing avg {} us max {} us", costN,
+                          costSum / costN, costMax));
+        costSum = costMax = costN = 0;
+        costLog = GetTickCount64();
+      }
       if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
         if (repeat_.exchange(false) && have) {
           std::vector<uint8_t> f;
@@ -348,6 +496,25 @@ void ScreenCapture::Run() {
         d2->DrawBitmap(ptrBmp.Get(), {x, y, x + sz.width, y + sz.height});
         (void)hot;  // the position reported is already the shape's top-left
         d2->EndDraw();
+      }
+      if (useScaler) {
+        scaler.Run(ctx.Get(), H);
+        D3D11_MAPPED_SUBRESOURCE sm;
+        if (FAILED(ctx->Map(scaler.staging.Get(), 0, D3D11_MAP_READ, 0, &sm))) continue;
+        std::vector<uint8_t> i420;
+        video::BgraToI420((const uint8_t*)sm.pData, (int)sm.RowPitch, i420);
+        ctx->Unmap(scaler.staging.Get(), 0);
+        LARGE_INTEGER t1;
+        QueryPerformanceCounter(&t1);
+        const int64_t us = (t1.QuadPart - t0.QuadPart) * 1000000 / qf.QuadPart;
+        costSum += us, ++costN;
+        costMax = std::max(costMax, us);
+        {
+          std::lock_guard l(lastMutex_);
+          last_ = i420;
+        }
+        onFrame_(std::move(i420));
+        continue;
       }
       D3D11_VIDEO_PROCESSOR_STREAM st{TRUE};
       st.pInputSurface = iv.Get();
