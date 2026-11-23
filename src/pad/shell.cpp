@@ -1059,8 +1059,7 @@ void Shell::StartDuplicate(int index) {
   dupName_.clear();
   if (index < (int)screens_.size()) {
     const auto& sc = screens_[index];
-    dupName_ = (sc.name.empty() || sc.name == L"Écran" ? std::format(L"Écran {}", index + 1) : sc.name) +
-               std::format(L" · {} × {}", sc.width, sc.height);
+    dupName_ = sc.name.empty() || sc.name == L"Écran" ? std::format(L"Écran {}", index + 1) : sc.name;
   }
   coveredScreen_ = false;
   screenShown = ShowingScreen();
@@ -2218,7 +2217,7 @@ void Shell::DrawAod(Canvas& c) {
   if (running_ == Mode::Menu && !bgPack_.empty()) {
     // Nothing runs: the floating icons stay behind, very dark.
     DrawBackground(c);
-    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.9f));
+    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.7f));
   } else {
     c.Clear(pal::kBlack);
   }
