@@ -100,6 +100,15 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
       0x00, 0x01, 0x00, 0x02, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
       0x40, 0x40, 0x03, 0x00, 0x2d, 0x00, 0x00, 0x01, 0x80, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00};
   std::copy(std::begin(kConsoleUvc), std::end(kConsoleUvc), uvc_.begin());
+  // Byte 16, the camera's power line frequency (anti-flicker), at 2 from the
+  // start and never changed: with 1 the picture's brightness jumped 16-18
+  // times in 30 s under the user's lights (France, 50 Hz mains), with 2
+  // once; 0 stops the camera. And each change of it resets the pad's display
+  // timing: its vsync jumps, it refuses frames ~0.5 s, the screen flashes
+  // (black, or a band of green garbage). Switching the camera with it was
+  // the flash at each camera on / off; the other bytes (power 15, exposure
+  // 17, 14, 36, 37) switch it without (step by step, 2026-11-23 22:09).
+  uvc_[16] = 2;
   ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     Record(PAD_CMD, PORT_CMD, p, n);
@@ -430,11 +439,7 @@ void Session::SetCamera(bool on) {
     const bool change = uvc_[14] != (on ? 1 : 0);
     uvc_[14] = on ? 1 : 0;
     uvc_[15] = on ? 1 : 0;
-    // Power line frequency (anti-flicker): 2 here; with 1 the picture's
-    // brightness jumped 16-18 times in 30 s under the user's lights (France,
-    // 50 Hz mains), with 2 once; 0 stopped the camera (no frame for 30 s),
-    // 2026-11-23 22:03-22:05.
-    uvc_[16] = on ? 2 : 0;
+    // (Not byte 16: set once for good, see the constructor.)
     uvc_[17] = on ? 0 : 1;
     uvc_[36] = on ? 1 : 0;
     uvc_[37] = on ? 1 : 0;
