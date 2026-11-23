@@ -1,5 +1,6 @@
 // WiiUDRCDongle: tray application. Starts hidden in the notification area
 // (--tray, used at Windows startup) or with the settings window.
+#include "win/virtual_camera.h"
 #include "app/controller.h"
 #include "app/emulator_window.h"
 #include "app/settings_window.h"
@@ -486,6 +487,10 @@ int Screenshots(const std::wstring& dir) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   std::wstring args = cmdLine ? cmdLine : L"";
+  if (args.find(L"--register-camera") != std::wstring::npos) {  // once, as admin (UAC prompt): the webcam's DLL
+    win::VirtualCamera cam;
+    return cam.Register(true) ? 0 : 1;
+  }
   if (args.find(L"--install-driver") != std::wstring::npos) return RunSetup(true);
   if (args.find(L"--uninstall-driver") != std::wstring::npos) return RunSetup(false);
   bool trayOnly = args.find(L"--tray") != std::wstring::npos;

@@ -125,6 +125,8 @@ Controller::Controller() {
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
   mic_ = std::make_unique<win::VirtualMic>(Settings::Dir() / L"cable-restore.txt", [this](const std::string& s) { Log(s); });
   mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
+  cam_ = std::make_unique<win::CameraHost>([this](const std::string& s) { Log(s); });
+  cam_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
   WNDCLASSW wc{};
@@ -429,6 +431,7 @@ void Controller::StopDuplicate() {
 void Controller::Shutdown() {
   StopDuplicate();
   mic_.reset();  // (the cable back as it was)
+  cam_.reset();  // (the webcam removed)
   animStop_ = true;
   if (animWake_) SetEvent(animWake_);
   if (animThread_.joinable()) animThread_.join();
@@ -494,9 +497,13 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
     case kMsgInput: DrainInputEvents(); break;
     case kMsgPrivacy: {
       // The pad's microphone streams only while an app records it.
-      const bool rec = mic_ && mic_->inUse();
-      if (dongle_ && dongle_->session().active()) dongle_->session().SetMicrophone(rec);
-      SetPrivacy(camInUse_, rec);
+      // The pad's camera too, while an app uses the webcam.
+      const bool rec = mic_ && mic_->inUse(), cam = cam_ && cam_->inUse();
+      if (dongle_ && dongle_->session().active()) {
+        dongle_->session().SetMicrophone(rec);
+        dongle_->session().SetCamera(cam);
+      }
+      SetPrivacy(cam, rec);
       break;
     }
     case kMsgVolume:
@@ -1053,6 +1060,10 @@ void Controller::OnPadConnected() {
     mic_->SetPadPresent(true);
     dongle_->session().SetMicrophone(mic_->inUse());
   }
+  if (cam_) {
+    cam_->SetPadPresent(true);
+    dongle_->session().SetCamera(cam_->inUse());
+  }
   // Diagnostics: DRC_MIC_DUMP=path records the pad's microphone (raw s16), so
   // what the pad's speaker plays can be checked without a listener.
   {
@@ -1081,6 +1092,7 @@ void Controller::OnPadDisconnected() {
   status_.batteryMinutes = status_.chargeMinutes = -1;
   battery_->Disconnected();
   if (mic_) mic_->SetPadPresent(false);
+  if (cam_) cam_->SetPadPresent(false);
   StopDuplicate();
   shell_->Disconnected();
   // Nothing of the pad stays loaded or plugged while it is away: the virtual

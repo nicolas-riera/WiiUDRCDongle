@@ -12,6 +12,7 @@
 #include "win/switch_pro.h"
 #include "win/touch_inject.h"
 #include "win/usbip_client.h"
+#include "win/camera_host.h"
 #include "win/virtual_mic.h"
 
 #include <windows.h>
@@ -274,6 +275,7 @@ class Controller {
   std::unique_ptr<win::ScreenCapture> screenCap_;
   std::unique_ptr<win::AudioLoopback> pcAudio_;  // PC sound to the pad
   std::unique_ptr<win::VirtualMic> mic_;         // pad microphone to Windows (VB-CABLE)
+  std::unique_ptr<win::CameraHost> cam_;         // pad camera as a Windows webcam
   std::atomic<int> padVolume_{-1};               // volume slider (raw), RX thread
   void ApplyPcAudioRoute();
   std::vector<win::MonitorInfo> monitors_;
