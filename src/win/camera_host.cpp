@@ -46,7 +46,7 @@ void CameraHost::PushPadFrame(std::vector<uint8_t> frame, bool idr) {
       padFrames_.clear();
       lost_ = true;
     }
-    padFrames_.push_back({std::move(frame), idr});
+    padFrames_.push_back({std::move(frame), idr, GetTickCount64()});
   }
   cv_.notify_all();
 }
@@ -71,6 +71,13 @@ void CameraHost::Run() {
   // Flicker: frame-to-frame change of the mean brightness (and the U / V
   // balance: white balance swings).
   int lastY = -1, nJumps = 0, maxJump = 0, minY = 255, maxY = 0, lastU = -1, lastV = -1, maxUvJump = 0;
+  // The pad restarts its camera whenever its video decoder restarts (it
+  // refused frames: after a radio drop), ~375 ms without frames, then a key
+  // frame and pictures starting dark while its exposure comes back: the last
+  // picture stays until their brightness settles (1.5 s at most).
+  uint64_t lastArrival = 0, settleSince = 0, silence = 0;
+  bool settling = false;
+  int heldY = -1, steady = 0, settleFirstY = -1, lastSettleY = -1;
   for (;;) {
     bool present;
     std::deque<PadFrame> frames;
@@ -97,6 +104,14 @@ void CameraHost::Run() {
     }
     for (auto& f : frames) {
       ++nFrames;
+      if (lastArrival && f.at - lastArrival >= 200 && heldY >= 0) {
+        settling = true;
+        settleSince = f.at;
+        silence = f.at - lastArrival;
+        steady = 0;
+        settleFirstY = -1;
+      }
+      lastArrival = f.at;
       if (f.idr) {
         ++nKeys;
         if (log_) log_(std::format("camera: key frame ({} bytes)", f.data.size()));
@@ -108,8 +123,8 @@ void CameraHost::Run() {
       if (f.idr) waitIdr = false;
       int w = 0, h = 0;
       switch (dec.Decode(f.data, f.idr, nv12, w, h)) {
-        case CameraDecoder::kPicture:
-          ++nShown;
+        case CameraDecoder::kPicture: {
+          int my = -1;
           if (w > 0 && h > 0) {
             uint64_t sy = 0, su = 0, sv = 0;
             int ny = 0, nc = 0;
@@ -118,7 +133,8 @@ void CameraHost::Run() {
             const uint8_t* uv = nv12.data() + (size_t)w * h;
             for (int y = 0; y < h / 2; y += 8)
               for (int x = 0; x < w; x += 16) su += uv[(size_t)y * w + x], sv += uv[(size_t)y * w + x + 1], ++nc;
-            const int my = (int)(sy / ny), mu = (int)(su / nc), mv = (int)(sv / nc);
+            my = (int)(sy / ny);
+            const int mu = (int)(su / nc), mv = (int)(sv / nc);
             if (lastY >= 0) {
               const int d = std::abs(my - lastY);
               if (d >= 6) ++nJumps;
@@ -128,11 +144,36 @@ void CameraHost::Run() {
             lastY = my, lastU = mu, lastV = mv;
             minY = std::min(minY, my), maxY = std::max(maxY, my);
           }
+          if (settling) {
+            const int prev = settleFirstY < 0 ? -1 : lastSettleY;
+            if (settleFirstY < 0) settleFirstY = my;
+            steady = prev >= 0 && std::abs(my - prev) <= 3 ? steady + 1 : 0;
+            lastSettleY = my;
+            const uint64_t held4 = f.at - settleSince;
+            // (Steady and back near the old brightness, or steady for longer: the
+            // scene itself changed.)
+            if ((steady >= 3 && std::abs(my - heldY) <= 20) || steady >= 8 || held4 > 1500) {
+              settling = false;
+              if (log_)
+                log_(std::format("camera: restarted by the pad after {} ms without frames; last picture kept {} ms "
+                                 "while its exposure settled (brightness {} -> {}, was {})",
+                                 silence, held4, settleFirstY, my, heldY));
+            } else {
+              // Shown meanwhile: the last picture, at the pad's pace.
+              if (started && !held.empty()) cam.PushFrame(held.data(), heldW, heldH);
+              lastPushed = GetTickCount64();
+              ++nHeld;
+              break;
+            }
+          }
+          ++nShown;
+          heldY = my;
           held.swap(nv12);
           heldW = w, heldH = h;
           if (started) cam.PushFrame(held.data(), w, h);
           lastPushed = GetTickCount64();
           break;
+        }
         case CameraDecoder::kNoPicture:
           break;
         case CameraDecoder::kFailed:
@@ -165,7 +206,7 @@ void CameraHost::Run() {
       nFrames = nShown = nKeys = nSkipped = nFailed = nHeld = 0;
       nJumps = maxJump = maxUvJump = 0, minY = 255, maxY = 0;
     }
-    if (!present) held.clear();
+    if (!present) held.clear(), heldY = -1, settling = false;
     const uint64_t now = GetTickCount64();
     if (present) absentSince = 0;
     else if (!absentSince) absentSince = now;

@@ -322,8 +322,8 @@ void Streamer::Run() {
     // 20:03-20:08, 26 stalls: always won with chunk 0 at vsync -1.5..+0.3 ms,
     // vsync drifting +4.2 -> +14.1 ms in our period). So: chunk 0 at vsync
     // -0.6 ms once it refused for 50 ms, then 0.75 ms steps around it if it
-    // still refuses. Back to the normal phase once it has decoded for 3 s
-    // (it follows phase changes then). No change while a diagnostics cut
+    // still refuses. Back to the normal phase, slowly, once it has decoded
+    // for 3 s (see below). No change while a diagnostics cut
     // drops the frames anyway, nor while the radio queue is long (frames
     // are late then, whatever the phase).
     if (stallStart && tick - lastReq < freq / 10 && !session_.DiagCutting() && session_.TxDelayUs() < 3000) {
@@ -359,10 +359,18 @@ void Streamer::Run() {
                                      reqPhaseUs / 1000.0, phaseUs / 1000.0));
       }
     }
+    // Back to the normal phase gradually: decoding, the pad's vsync follows
+    // our frames slowly (no stall in 25 min while free running it drifts
+    // ~30 ppm), but not a jump: going back to 0 at once (3.6-5.3 ms earlier)
+    // made it refuse frames again 2-4 s later, over and over after a radio
+    // drop, each time also restarting its camera (dark frames: flicker),
+    // 2026-11-23 21:57-21:58. 1 us per frame (60 ppm): 5 ms in 83 s.
     if (!stallStart && phaseUs && phaseRestoreAt && tick >= phaseRestoreAt) {
-      phaseUs = 0;
-      phaseRestoreAt = 0;
-      session_.LogLine("video: send phase back to normal");
+      phaseUs = std::max<int64_t>(0, phaseUs - 1);
+      if (!phaseUs) {
+        phaseRestoreAt = 0;
+        session_.LogLine("video: send phase back to normal");
+      }
     }
     // Last resort, when a whole sweep of the phase did not bring it back:
     // make it reconnect, which always clears that state (~130 ms, then ~1 s

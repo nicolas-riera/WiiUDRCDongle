@@ -48,6 +48,7 @@ class CameraHost {
   struct PadFrame {
     std::vector<uint8_t> data;
     bool idr;
+    uint64_t at;  // GetTickCount64 when it arrived
   };
   std::deque<PadFrame> padFrames_;  // (under mutex_)
 };
