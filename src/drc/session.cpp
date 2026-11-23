@@ -90,9 +90,16 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
     : ip_(ip), ap_(ap), loop_(loop), log_(std::move(log)) {
   audioWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   pacerWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  // UVC/UAC defaults (libdrc): mic sampling rate 16 kHz, everything else off.
-  uvc_[12] = 16000 >> 8;
-  uvc_[13] = 16000 & 0xff;
+  // UVC/UAC state: the console's, byte for byte (decrypted capture
+  // 2026-11-22, sent every second): byte 0 = 1, mic volumes 0x1600 / 0x1900,
+  // mic rate 16000 little-endian (libdrc's big-endian order asked 32830 Hz),
+  // camera off with its default picture settings. The pad streams its
+  // microphone back with this.
+  static constexpr uint8_t kConsoleUvc[48] = {
+      0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x19, 0x00, 0x00, 0x80, 0x3e, 0x00, 0x00,
+      0x00, 0x01, 0x00, 0x02, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
+      0x40, 0x40, 0x03, 0x00, 0x2d, 0x00, 0x00, 0x01, 0x80, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00};
+  std::copy(std::begin(kConsoleUvc), std::end(kConsoleUvc), uvc_.begin());
   ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     Record(PAD_CMD, PORT_CMD, p, n);
@@ -561,7 +568,7 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
     // beacons); compare with the TSF we put on video frames.
     uint32_t padTs = (uint32_t)(p[4] | (p[5] << 8) | (p[6] << 16) | ((uint32_t)p[7] << 24));
     int64_t now = NowMs();
-    if (now - lastTsfLog_ > 2000) {
+    if (padTs && now - lastTsfLog_ > 2000) {
       lastTsfLog_ = now;
       uint32_t local = (uint32_t)ap_.TsfNow();
       Log(std::format("micro : horodatage pad {} / TSF local {} (écart {} µs)", padTs, local, (int32_t)(local - padTs)));
@@ -569,6 +576,12 @@ void Session::OnAstrm(const uint8_t* p, size_t n) {
   }
   uint16_t size = (uint16_t)((p[2] << 8) | p[3]);
   if (8 + (size_t)size > n) return;
+  // Format 6 (what the pad sends for the console's UVC/UAC state): 16 kHz
+  // mono s16, 256 samples every 16 ms, stamp 0.
+  if (format == 6) {
+    if (onMic) onMic((const int16_t*)(p + 8), size / 2, 16000, true);
+    return;
+  }
   if (format != 0 && format != 1) {
     static bool warned = false;
     if (!warned) Log(std::format("micro : format {} non géré", format));
@@ -863,7 +876,7 @@ void Session::DiagCommand(const std::string& line) {
   loop_.Post([this, svc, meth, pl, flags] {
     Generic((uint8_t)svc, (uint8_t)meth, pl, [this, svc, meth](bool ok, const Bytes& r) {
       std::string h;
-      for (size_t i = 0; i < std::min<size_t>(r.size(), 32); ++i) h += std::format("{:02x}", r[i]);
+      for (size_t i = 0; i < std::min<size_t>(r.size(), 1024); ++i) h += std::format("{:02x}", r[i]);
       Log(std::format("diagnostics: command svc {} meth 0x{:02x} -> {} {}", svc, meth, ok ? "ok" : "error", h));
     }, (uint8_t)flags);
   });

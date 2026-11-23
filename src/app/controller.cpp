@@ -34,6 +34,7 @@ constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / pr
 constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
+constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
                    kTimerDiagShell = 7;
@@ -122,6 +123,8 @@ Controller::Controller() {
               MOVEFILE_REPLACE_EXISTING);
   log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
+  mic_ = std::make_unique<win::VirtualMic>(Settings::Dir() / L"cable-restore.txt", [this](const std::string& s) { Log(s); });
+  mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
   WNDCLASSW wc{};
@@ -425,6 +428,7 @@ void Controller::StopDuplicate() {
 
 void Controller::Shutdown() {
   StopDuplicate();
+  mic_.reset();  // (the cable back as it was)
   animStop_ = true;
   if (animWake_) SetEvent(animWake_);
   if (animThread_.joinable()) animThread_.join();
@@ -488,6 +492,13 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       break;
     }
     case kMsgInput: DrainInputEvents(); break;
+    case kMsgPrivacy: {
+      // The pad's microphone streams only while an app records it.
+      const bool rec = mic_ && mic_->inUse();
+      if (dongle_ && dongle_->session().active()) dongle_->session().SetMicrophone(rec);
+      SetPrivacy(camInUse_, rec);
+      break;
+    }
     case kMsgVolume:
       ApplyPcAudioRoute();
       break;
@@ -1020,6 +1031,12 @@ void Controller::OnPadConnected() {
     if (GetEnvironmentVariableA("DRC_MIC", v, sizeof(v)) && v[0] == '1')
       dongle_->session().SetMicrophone(true);  // diagnostics: mic packets carry the pad's TSF
   }
+  // The pad's microphone, for Windows apps (VB-CABLE).
+  if (mic_) {
+    dongle_->session().onMic = [this](const int16_t* pcm, size_t n, int rate, bool) { mic_->Push(pcm, n, rate); };
+    mic_->SetPadPresent(true);
+    dongle_->session().SetMicrophone(mic_->inUse());
+  }
   // Diagnostics: DRC_MIC_DUMP=path records the pad's microphone (raw s16), so
   // what the pad's speaker plays can be checked without a listener.
   {
@@ -1047,6 +1064,7 @@ void Controller::OnPadDisconnected() {
   status_.charging = status_.batteryFull = false;
   status_.batteryMinutes = status_.chargeMinutes = -1;
   battery_->Disconnected();
+  if (mic_) mic_->SetPadPresent(false);
   StopDuplicate();
   shell_->Disconnected();
   // Nothing of the pad stays loaded or plugged while it is away: the virtual

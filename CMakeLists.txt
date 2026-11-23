@@ -92,6 +92,7 @@ add_executable(WiiUDRCDongle WIN32
   src/win/screen_capture.cpp
   src/win/touch_inject.cpp
   src/win/audio_loopback.cpp
+  src/win/virtual_mic.cpp
 )
 target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD
@@ -108,3 +109,7 @@ add_custom_command(TARGET drcctl POST_BUILD
 
 add_executable(selftest tests/selftest.cpp)
 target_link_libraries(selftest PRIVATE dongle)
+
+# Offline simulation of the battery estimator (no hardware).
+add_executable(battery_test tests/battery_test.cpp src/app/battery.cpp)
+target_include_directories(battery_test PRIVATE src)

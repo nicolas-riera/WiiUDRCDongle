@@ -12,6 +12,7 @@
 #include "win/switch_pro.h"
 #include "win/touch_inject.h"
 #include "win/usbip_client.h"
+#include "win/virtual_mic.h"
 
 #include <windows.h>
 #include <cfgmgr32.h>
@@ -272,6 +273,7 @@ class Controller {
   void StopDuplicate();
   std::unique_ptr<win::ScreenCapture> screenCap_;
   std::unique_ptr<win::AudioLoopback> pcAudio_;  // PC sound to the pad
+  std::unique_ptr<win::VirtualMic> mic_;         // pad microphone to Windows (VB-CABLE)
   std::atomic<int> padVolume_{-1};               // volume slider (raw), RX thread
   void ApplyPcAudioRoute();
   std::vector<win::MonitorInfo> monitors_;

@@ -41,6 +41,9 @@ class BatteryTracker {
 
   // Call on every change and periodically (every few seconds) while connected.
   BatteryView Update(uint8_t level, uint8_t raw, uint8_t power);
+  // Same with an explicit clock (unix seconds), for tests.
+  BatteryView UpdateAt(int64_t now, uint8_t level, uint8_t raw, uint8_t power);
+  void DisconnectedAt(int64_t now);
   // The pad left (turned off, out of range or empty).
   void Disconnected();
   // Forget everything learned, and the history.
@@ -56,7 +59,9 @@ class BatteryTracker {
     int chargeSessions = 0;
     double rawFull = 0, rawEmpty = 0;   // 0 = default calibration
   };
-  int PctFromRaw(int level) const;
+  double VoltSoc(double raw) const;       // Li-ion curve between the learned empty and full raw values
+  double ModelRate() const;               // drain rate the model integrates, % per minute
+  double ChargePctAt(int64_t now) const;  // charge-start % plus modelled charge, -1 unknown
   void CloseSession(int64_t endT);
   void Record(int64_t now, bool force);
   void Load();
@@ -70,7 +75,7 @@ class BatteryTracker {
   PowerState state_ = PowerState::Unknown;
   uint8_t level_ = 1;
   double rawEma_ = 0;
-  uint64_t rawTick_ = 0;
+  int64_t rawTick_ = 0;
   int pct_ = -1;              // displayed percentage on battery
   int64_t lastT_ = 0;         // last update while connected (unix s)
   PowerState lastState_ = PowerState::Unknown;  // persisted, for restarts
@@ -90,7 +95,13 @@ class BatteryTracker {
   int64_t pendingSince_ = 0;
   bool afterCharge_ = false;  // battery session right after a charge (readings inflated)
   int64_t lastDropT_ = 0;     // last time the displayed percentage went down
-  int64_t fullSinceT_ = 0;    // "full" reported since (it flaps at plug-in)
+  // Fused estimate on battery (Kalman-style): time x drain rate predicts, the
+  // relaxed voltage corrects. Variance in %^2.
+  double soc_ = -1, socVar_ = 0;
+  double lastSoc_ = -1, lastVar_ = 0;  // persisted for restarts
+  int64_t lastModelT_ = 0;
+  int64_t unplugT_ = 0;       // last unplug after a charge (the voltage relaxes for ~20 min)
+  int64_t fullSinceT_ = 0;   // "full" reported since (it flaps at plug-in)
 };
 
 }  // namespace app
