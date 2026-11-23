@@ -200,8 +200,17 @@ void Streamer::Run() {
         // (Begun in the first 15 s, when the pad normally recovers by
         // itself: after 10 s. One such state lasted 65 s, 2026-11-23.)
         const int kickAfter = failStart > 900 ? 240 : 600;
-        if (idrFails >= 2 && frameNo - failStart > kickAfter && frameNo - lastKick > 1200) {
+        // A reconnection starts over with the radio at 1 Mbit/s for a few
+        // seconds, where the pad refuses frames again: kicking at every
+        // startup looped (a reconnection every 10.5 s, 2026-11-23 13:09 and
+        // 13:12, and the pad turned itself off after 4 of them). So at most
+        // one startup kick per minute; later ones let the pad recover alone.
+        const bool startup = failStart <= 900;
+        const bool startupKickOk = GetTickCount64() - lastStartupKickMs_ > 60000;
+        if (idrFails >= 2 && frameNo - failStart > kickAfter && frameNo - lastKick > 1200 &&
+            (!startup || startupKickOk)) {
           lastKick = frameNo;
+          if (startup) lastStartupKickMs_ = GetTickCount64();
           ++padKicks;
           session_.KickPad();
         }
