@@ -5,6 +5,7 @@
 #include "net/crypto.h"
 #include "usb/devenum.h"
 #include "usb/driver_setup.h"
+#include "video/h264_encoder.h"
 
 #include <lmcons.h>
 #include <lm.h>
@@ -1345,6 +1346,7 @@ void Controller::RefreshPadStatus(bool periodic) {
                     v.lastQpEntry.load(), v.pendingMbs.load(), v.refinedMbs.load(), v.skipFrames.load(), v.idrChunkBytes.load(),
                     v.streamResets.load(), v.padKicks.load(), dongle_->session().VideoTid(), v.onTimeScalePct.load(), v.rateScalePct.load(), v.maxLagUs.exchange(0), v.maxTsErrUs.exchange(0), v.tsReanchors.load(),
                     dongle_->ap().tsfStepMaxUs.exchange(0), v.congestionSkips.load(), v.linkScalePct.load(), v.encSpeed.load(), v.loadScalePct.load()));
+    Log("stream: motion: " + video::TakeMvStats());
     if (int64_t n = v.ageCount.exchange(0)) {
       // PC side of the latency: a new picture waits for its tick, is encoded,
       // and its last chunk leaves at tick + 14.1 ms (3 ms + 4 chunk slots).

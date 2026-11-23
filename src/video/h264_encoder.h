@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 
 namespace video {
 
@@ -89,5 +90,7 @@ class H264Encoder {
 
 // Diagnostics: bounds the encoder's motion vectors (pixels; +-9999 = free).
 void SetMvBounds(int minX, int maxX, int minY, int maxY);
+// Diagnostics: motion vectors coded since the last call (any thread; approximate).
+std::string TakeMvStats();
 
 }  // namespace video

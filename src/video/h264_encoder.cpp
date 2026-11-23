@@ -10,9 +10,12 @@
 
 #include <windows.h>
 
+#include <format>
+
 extern "C" {
 #include <x264.h>
 extern int x264_drc_mv_lim[4];
+extern int x264_drc_mv_out, x264_drc_mv_absmax[2], x264_drc_mv_out_type[32], x264_drc_mv_clamped;  // (encoder/encoder.c)
 // drc-x264 (encoder/ratecontrol.c): per-macroblock QP and size callbacks.
 extern int (*x264_drc_mb_qp_cb)(void* opaque, int mb_xy);
 extern void (*x264_drc_mb_bits_cb)(void* opaque, int mb_xy, int bits, const uint8_t* cabac_start,
@@ -27,6 +30,16 @@ void SetMvBounds(int minX, int maxX, int minY, int maxY) {
   x264_drc_mv_lim[1] = maxX;
   x264_drc_mv_lim[2] = minY;
   x264_drc_mv_lim[3] = maxY;
+}
+
+std::string TakeMvStats() {
+  std::string s = std::format("{} macroblocks with vectors brought back within the pad's reach, {} coded outside it, "
+                              "largest |x| {:.2f} |y| {:.2f} px",
+                              x264_drc_mv_clamped, x264_drc_mv_out, x264_drc_mv_absmax[0] / 4.0, x264_drc_mv_absmax[1] / 4.0);
+  for (int t = 0; t < 32; ++t)
+    if (x264_drc_mv_out_type[t]) s += std::format(", type {}: {}", t, x264_drc_mv_out_type[t]), x264_drc_mv_out_type[t] = 0;
+  x264_drc_mv_out = x264_drc_mv_clamped = x264_drc_mv_absmax[0] = x264_drc_mv_absmax[1] = 0;
+  return s;
 }
 
 namespace {

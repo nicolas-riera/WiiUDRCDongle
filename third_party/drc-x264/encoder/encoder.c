@@ -30,6 +30,8 @@
 #include "set.h"
 #include "analyse.h"
 #include "ratecontrol.h"
+extern int x264_drc_mv_lim[4];
+int x264_drc_mv_out = 0, x264_drc_mv_absmax[2] = { 0, 0 }, x264_drc_mv_out_type[32], x264_drc_mv_clamped = 0; /* DRC diagnostics */
 #include "macroblock.h"
 #include "me.h"
 
@@ -2665,10 +2667,60 @@ static int x264_slice_write( x264_t *h )
             x264_macroblock_cache_load_progressive( h, i_mb_x, i_mb_y );
 
         x264_macroblock_analyse( h );
+        /* DRC: the pad's decoder only reaches x -70..64, y -55..50 px of the
+         * reference around a macroblock (vectors beyond: shifted, garbled blocks
+         * that stay, the pad reports nothing). The app's bounds hold in the motion
+         * search, but subpel refinement (hpel/qpel diamond and hex, RD refine) and
+         * the P-skip vector can step past them by a few pixels: clamp what was
+         * decided; the residual is then computed against the clamped vector. */
+        if( h->sh.i_type == SLICE_TYPE_P && !IS_INTRA( h->mb.i_type ) )
+        {
+            int lo[2] = { 4*x264_drc_mv_lim[0], 4*x264_drc_mv_lim[2] };
+            int hi[2] = { 4*x264_drc_mv_lim[1], 4*x264_drc_mv_lim[3] };
+            int out = 0;
+            for( int i = 0; i < 16; i++ )
+            {
+                int16_t *mv = h->mb.cache.mv[0][x264_scan8[i]];
+                out |= mv[0] < lo[0] || mv[0] > hi[0] || mv[1] < lo[1] || mv[1] > hi[1];
+            }
+            if( out )
+            {
+                if( h->mb.i_type == P_SKIP )
+                {
+                    h->mb.i_type = P_L0;
+                    h->mb.i_partition = D_16x16;
+                    x264_macroblock_cache_ref( h, 0, 0, 4, 4, 0, 0 );
+                }
+                for( int i = 0; i < 16; i++ )
+                {
+                    int16_t *mv = h->mb.cache.mv[0][x264_scan8[i]];
+                    mv[0] = x264_clip3( mv[0], lo[0], hi[0] );
+                    mv[1] = x264_clip3( mv[1], lo[1], hi[1] );
+                }
+                h->mb.b_skip_mc = 0;
+                x264_drc_mv_clamped++;
+            }
+        }
 
         /* encode this macroblock -> be careful it can change the mb type to P_SKIP if needed */
 reencode:
         x264_macroblock_encode( h );
+        /* DRC diagnostics: vectors actually coded outside the app's bounds. */
+        if( !IS_INTRA( h->mb.i_type ) )
+            for( int i = 0; i < 16; i++ )
+            {
+                int16_t *mv = h->mb.cache.mv[0][x264_scan8[i]];
+                for( int c = 0; c < 2; c++ )
+                {
+                    if( mv[c] < 4*x264_drc_mv_lim[2*c] || mv[c] > 4*x264_drc_mv_lim[2*c+1] )
+                    {
+                        x264_drc_mv_out++;
+                        x264_drc_mv_out_type[h->mb.i_type & 31]++;
+                    }
+                    if( abs( mv[c] ) > x264_drc_mv_absmax[c] )
+                        x264_drc_mv_absmax[c] = abs( mv[c] );
+                }
+            }
 
         if( h->param.b_cabac )
         {
