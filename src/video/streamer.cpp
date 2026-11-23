@@ -46,6 +46,8 @@ struct Knobs {
   int reinit = 0;       // changing it restarts the video sequence at 0 with an init IDR (no pause, same TID)
   int c0 = -1;          // µs from the tick to the first chunk (-1: default)
   int slot = -1;        // µs between chunks (-1: default 2780)
+  int fmax = 0;         // P frame size cap in bytes (0: default)
+  int pages = 0;        // synthetic page changes: a new random page every N ticks
   bool operator==(const Knobs&) const = default;
 };
 Knobs ReadKnobs(const std::string& path) {
@@ -78,6 +80,8 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "stress") k.stress = v;
     else if (s == "c0") k.c0 = v;
     else if (s == "slot") k.slot = v;
+    else if (s == "fmax") k.fmax = v;
+    else if (s == "pages") k.pages = v;
   }
   fclose(f);
   return k;
@@ -369,6 +373,18 @@ void Streamer::Run() {
       ++stressPos;
       for (int y = 0; y < kHeight; ++y) memcpy(current.data() + (size_t)y * kWidth, tex.data() + (size_t)y * kTexW + off, kWidth);
     }
+    if (knobs.pages > 0 && stressPos++ % knobs.pages == 0) {
+      // Diagnostics: a whole new page of text-like detail (big frames).
+      static uint32_t r = 777;
+      current.assign(kI420Size, (uint8_t)128);
+      for (int y = 0; y < kHeight; y += 2)
+        for (int x = 0; x < kWidth; x += 2) {
+          r = r * 1664525 + 1013904223;
+          const uint8_t v = (r >> 28) < 3 ? (uint8_t)(200 + (r >> 20) % 35) : (uint8_t)30;
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2 && x + dx < kWidth; ++dx) current[(size_t)(y + dy) * kWidth + x + dx] = v;
+        }
+    }
     if (!current.empty() && knobs.drop > 0 && ++dropCount % knobs.drop == 0 && !idr_) {
       ++sinceIdr;
       if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
@@ -513,7 +529,8 @@ void Streamer::Run() {
       const double linkScale = std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.25, 1.0);
       linkScalePct = (int)(linkScale * 100 + 0.5);
       encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
-      encp->SetBudgetScale(kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale}) *
+      const double frameCap = knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0;
+      encp->SetBudgetScale(frameCap * kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale}) *
                            (postLeft > 0 ? knobs.postPct / 100.0 : 1.0));
       if (postLeft > 0) --postLeft;
       int64_t t0 = QpcNow();
