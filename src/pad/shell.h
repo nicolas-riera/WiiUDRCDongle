@@ -199,6 +199,7 @@ class Shell {
   void ScheduleWake();
   std::vector<Item> Items() const;      // what input can reach (popup first)
   std::vector<Item> BaseItems() const;  // the screen under any popup
+  std::vector<Item> MenuItems() const;  // the home menu's
   void Activate(int id);
   void Back();
   void SetMode(Mode m);

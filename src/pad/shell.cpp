@@ -594,18 +594,23 @@ std::vector<Shell::Item> Shell::Items() const {
   return BaseItems();
 }
 
+// The home menu's items (also drawn while it fades away over a resumed mode).
+std::vector<Shell::Item> Shell::MenuItems() const {
+  std::vector<Item> v;
+  if (running_ != Mode::Menu)
+    for (auto& [id, r] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) v.push_back({r, id});
+  for (int i = 0; i < 4; ++i)
+    if (running_ == Mode::Menu || i != (int)running_ - 1) v.push_back({MenuTile(i, running_), i});
+  v.push_back({{20, 400, 230, 460}, kSettings});
+  return v;
+}
+
 // Items of the screen itself, under any popup (drawing).
 std::vector<Shell::Item> Shell::BaseItems() const {
   std::vector<Item> v;
   switch (mode_) {
-    case Mode::Menu: {
-      if (running_ != Mode::Menu)
-        for (auto& [id, r] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) v.push_back({r, id});
-      for (int i = 0; i < 4; ++i)
-        if (running_ == Mode::Menu || i != (int)running_ - 1) v.push_back({MenuTile(i, running_), i});
-      v.push_back({{20, 400, 230, 460}, kSettings});
-      break;
-    }
+    case Mode::Menu:
+      return MenuItems();
     case Mode::Settings: {
       // Only the visible part of the list can be touched.
       for (auto it : SettingsItems()) {
@@ -2061,7 +2066,7 @@ void Shell::DrawMenu(Canvas& c) {
     }
     rt_->PopLayer();
   }
-  for (auto& it : BaseItems()) {
+  for (auto& it : MenuItems()) {
     bool focused = it.id == focus_ && !touchMode_, pressed = it.id == pressed_;
     if (it.id == kSettings) {
       DrawFocus(c, it, 32);
