@@ -1517,9 +1517,16 @@ void Shell::Draw(Canvas& c) {
   barOffset_ = barPos();
   DrawScene(c);
   if (barWanted_ != barShown_) {
-    barFrom_ = barOffset_;
-    barShown_ = barWanted_;
-    barChangeAt_ = NowMs();
+    if (!barWanted_ && (zoomAt_ || transAt_ || transPending_)) {
+      // Into a mode without it through a zoom / cross-fade: the bar is in
+      // the picture going away (covered or faded with it), no slide on top.
+      barShown_ = false, barFrom_ = -kBarH - 1, barChangeAt_ = 0;
+      barOffset_ = barFrom_;
+    } else {
+      barFrom_ = barOffset_;
+      barShown_ = barWanted_;
+      barChangeAt_ = NowMs();
+    }
   }
   if (zoomAt_ && NowMs() - zoomAt_ >= kZoomMs) {
     zoomAt_ = 0;
