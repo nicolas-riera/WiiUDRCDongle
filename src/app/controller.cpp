@@ -115,7 +115,8 @@ Controller::Controller() {
   std::filesystem::create_directories(Settings::Dir(), ec);
   // A second instance (screenshots, settings window tests) must not truncate
   // the running app's log.
-  HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\WiiUDRCDongle.App");
+  HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\WiiUDRCDongle.App");
+  if (running) CloseHandle(running);
   log_ = _wfopen((Settings::Dir() / (running ? L"app-second.log" : L"app.log")).c_str(), L"wb");
   if (running) CloseHandle(running);
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
