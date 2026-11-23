@@ -115,7 +115,10 @@ Controller::Controller() {
   std::filesystem::create_directories(Settings::Dir(), ec);
   // (Only the running app builds a Controller: second instances, --wake,
   // --pad-off, --screenshots, return from main before, so they never touch
-  // its log.)
+  // its log.) The previous run's log is kept as app-prev.log (a session that
+  // ended with a PC restart can still be looked at).
+  MoveFileExW((Settings::Dir() / L"app.log").c_str(), (Settings::Dir() / L"app-prev.log").c_str(),
+              MOVEFILE_REPLACE_EXISTING);
   log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
