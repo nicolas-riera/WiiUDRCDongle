@@ -10,7 +10,7 @@ namespace app {
 
 class Tray {
  public:
-  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit, kCmdWake };
+  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit, kCmdWake, kCmdEmulator };
 
   Tray(HWND owner, UINT callbackMsg);
   ~Tray();

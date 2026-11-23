@@ -159,6 +159,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   };
   h.setBacklight = [this](int level) {
     Log(std::format("GamePad : rétroéclairage {}", level));
+    backlight_ = level;
     if (dongle_ && dongle_->session().active()) dongle_->session().SetBrightness(level);
   };
   h.saveBrightness = [this](int level) {
@@ -228,8 +229,10 @@ void Controller::Start(const ui::WiiAssets& assets) {
     Log("duplication : " + usb::Narrow(monitors_[i].name));
     duplicating_ = true;
     SetVirtualPad(true);
-    pcAudio_->Start();
-    ApplyPcAudioRoute();
+    if (!emuPad_) {  // (the emulator plays on the PC: no PC sound rerouting)
+      pcAudio_->Start();
+      ApplyPcAudioRoute();
+    }
     screenCap_->Start(monitors_[i], [this](std::vector<uint8_t>&& f) {
       // Not under a popup (power menu...): the shell's frames and the
       // captured ones alternated on the pad (flicker). The shell draws this
@@ -302,6 +305,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   pcAudio_ = std::make_unique<win::AudioLoopback>([this](const std::string& s) { Log(s); });
   vpad_ = std::make_unique<win::SwitchPro>();
   vpad_->onRumble = [this](bool on) {
+    rumble_ = on;
     if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
   };
   RefreshUsbIp();
@@ -714,19 +718,33 @@ void Controller::SetEnabled(bool on) {
 // ------------------------------------------------------------------ GamePad
 
 void Controller::OnPadConnected() {
-  if (!dongle_) return;
+  const bool real = dongle_ && dongle_->session().active();
+  if (!real && !emuPad_) return;
+  if (real && emuPad_) {  // the real pad takes over from the emulator
+    emuPad_ = false;
+    Log("emulator: the real GamePad connected, taking over");
+  }
   ULONGLONG now = GetTickCount64();
   bool fresh = !everConnected_ || now - disconnectedAt_ > kFreshAfterMs;
   everConnected_ = true;
   status_.pad = PadState::Connected;
-  const auto& mac = dongle_->pairing().pad;
-  status_.padMac = Widen(net::MacStr(mac));
   {
     std::lock_guard l(inMutex_);
     prevHeld_ = 0;
     prevTouch_ = false;
     comboLatched_ = false;
   }
+  if (emuPad_) {
+    status_.padMac = L"émulateur";
+    RefreshPadStatus(false);
+    shell_->Start(fresh, lastMode_);
+    SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
+    Log("emulator: fake GamePad connected");
+    Changed();
+    return;
+  }
+  const auto& mac = dongle_->pairing().pad;
+  status_.padMac = Widen(net::MacStr(mac));
   // Generic 5/0x01 ("sensor bar", unverified) is not sent on connect: sending it
   // with 0 at every connection coincided with the pad speaker going silent.
   // GamePad audio: Wii U menu sounds + the PC sound in the duplication mode.
@@ -768,6 +786,7 @@ void Controller::OnPadConnected() {
 }
 
 void Controller::OnPadDisconnected() {
+  if (emuPad_ && !emuDisconnecting_) return;  // the real pad was not the connected one
   disconnectedAt_ = GetTickCount64();
   KillTimer(hwnd_, kTimerStatus);
   if (status_.pad == PadState::Connected) status_.pad = PadState::Waiting;
@@ -781,21 +800,67 @@ void Controller::OnPadDisconnected() {
     capture_ = false;
     if (onComboCaptured) onComboCaptured(0);
   }
+  if (!dongle_) status_.pad = PadState::Off;
   Changed();
+  // The real pad left while the emulator is open: the fake pad stands in.
+  if (emu_ && emuPadOn_ && !emuPad_ && !emuDisconnecting_) {
+    emuPad_ = true;
+    OnPadConnected();
+  }
+}
+
+void Controller::SetEmulator(bool on) {
+  if (on == emu_) return;
+  emu_ = on;
+  Log(on ? "emulator: opened" : "emulator: closed");
+  SetEmulatedPadOn(on);
+}
+
+void Controller::SetEmulatedPadOn(bool on) {
+  emuPadOn_ = on && emu_;
+  if (emuPadOn_ && !emuPad_ && status_.pad != PadState::Connected) {
+    emuPad_ = true;
+    OnPadConnected();
+  } else if (!emuPadOn_ && emuPad_) {
+    emuDisconnecting_ = true;
+    OnPadDisconnected();
+    emuDisconnecting_ = false;
+    emuPad_ = false;
+    if (dongle_) status_.pad = dongle_->hasPairing() ? PadState::Waiting : PadState::NotPaired;
+    Log("emulator: fake GamePad off");
+    Changed();
+  }
+}
+
+void Controller::SetEmulatorPower(const EmuPower& p) {
+  emuPower_ = p;
+  if (emuPad_) RefreshPadStatus(false);
+}
+
+bool Controller::PullEmulatorAudio(int16_t* stereo, size_t frames) {
+  return emuPad_ && player_ && player_->Pull(stereo, frames);
 }
 
 void Controller::RefreshPadStatus(bool periodic) {
-  if (!dongle_) return;
-  int rssi = dongle_->ap().StationRssi();
+  if (!dongle_ && !emuPad_) return;
+  int rssi = emuPad_ ? -48 : dongle_->ap().StationRssi();
   status_.rssi = rssi;
   status_.signalPct = rssi ? std::clamp(2 * (rssi + 100), 0, 100) : 0;
-  BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_);
-  status_.charging = bv.state == PowerState::Charging;
-  status_.batteryFull = bv.state == PowerState::Full;
-  status_.batteryPct = bv.pct;
-  status_.batteryMinutes = bv.minutesLeft;
-  status_.chargeMinutes = bv.minutesToFull;
-  if (periodic) {
+  if (emuPad_) {  // the emulator's battery (the real pad's history stays untouched)
+    status_.charging = emuPower_.charging && !emuPower_.full;
+    status_.batteryFull = emuPower_.full;
+    status_.batteryPct = status_.charging ? -1 : emuPower_.full ? 100 : emuPower_.pct;
+    status_.batteryMinutes = status_.charging || emuPower_.full ? -1 : emuPower_.pct * 270 / 100;
+    status_.chargeMinutes = status_.charging ? (100 - emuPower_.pct) * 150 / 100 : -1;
+  } else {
+    BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_);
+    status_.charging = bv.state == PowerState::Charging;
+    status_.batteryFull = bv.state == PowerState::Full;
+    status_.batteryPct = bv.pct;
+    status_.batteryMinutes = bv.minutesLeft;
+    status_.chargeMinutes = bv.minutesToFull;
+  }
+  if (periodic && !emuPad_) {
     Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}, volume {}", (int)batteryLevel_,
                     (int)batteryRaw_, (int)power_, status_.batteryPct, rssi, padVolume_.load()));
     // Stream diagnostics over the last period.
@@ -1092,6 +1157,17 @@ DiagSnapshot Controller::Diag(bool rate) {
 }
 
 void Controller::DoPowerAction(pad::PowerAction a) {
+  if (emuPad_) {
+    static const wchar_t* kSim[] = {L"", L"extinction", L"redémarrage", L"veille", L"veille prolongée"};
+    if (a == pad::PowerAction::PadOff) {
+      Log("emulator: GamePad turned off");
+      SetEmulatedPadOn(false);
+    } else {
+      Log("emulator: PC power action simulated");
+      shell_->Notify(std::wstring(L"Émulateur : ") + kSim[(int)a] + L" du PC simulée");
+    }
+    return;
+  }
   if (a == pad::PowerAction::PadOff) {
     Log("GamePad : extinction demandée");
     if (dongle_ && dongle_->session().active()) dongle_->session().PowerOff();
@@ -1241,7 +1317,8 @@ void Controller::InstallUsbIp() {
 }
 
 void Controller::PlaySfx(pad::Sfx s) {
-  if (!settings_.sounds || !player_ || !dongle_ || !dongle_->session().active()) return;
+  if (!settings_.sounds || !player_) return;
+  if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
   const char* name = nullptr;
   switch (s) {
     case pad::Sfx::Cursor: name = "SE_CMN_SELECT_CURSOR"; break;

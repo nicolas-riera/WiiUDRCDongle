@@ -43,6 +43,8 @@ target_link_libraries(dongle PUBLIC x264 setupapi cfgmgr32 newdev winusb shell32
 # UI toolkit (Direct2D/DirectWrite) and the GamePad's own interface.
 add_library(ui STATIC
   src/ui/gfx.cpp
+  src/ui/float_icons.cpp
+  src/ui/float_bg.cpp
   src/ui/assets.cpp
   src/ui/wiisound.cpp
   src/pad/shell.cpp
@@ -62,6 +64,7 @@ add_executable(WiiUDRCDongle WIN32
   src/app/tray.cpp
   src/app/settings_window.cpp
   src/app/monitor_windows.cpp
+  src/app/emulator_window.cpp
   src/win/screen_capture.cpp
   src/win/touch_inject.cpp
   src/win/audio_loopback.cpp

@@ -132,6 +132,7 @@ Tray::Command Tray::ShowMenu(bool enabled, bool canWake) {
   AppendMenuW(m, MF_STRING, kCmdSettings, L"Paramètres");
   AppendMenuW(m, MF_STRING | (canWake ? 0 : MF_GRAYED), kCmdWake, L"Allumer le GamePad");
   AppendMenuW(m, MF_STRING, kCmdToggle, enabled ? L"Désactiver la connexion" : L"Activer la connexion");
+  AppendMenuW(m, MF_STRING, kCmdEmulator, L"Émulateur de GamePad");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING, kCmdQuit, L"Quitter");
   SetMenuDefaultItem(m, kCmdSettings, FALSE);

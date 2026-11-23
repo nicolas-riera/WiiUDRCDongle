@@ -84,9 +84,30 @@ class Controller {
   std::function<void(uint32_t combo)> onComboCaptured;
 
   void SetEnabled(bool on);
+  // GamePad emulator (testing without the pad): while on and no real pad is
+  // connected, a fake pad stands in; the emulator window shows the frames
+  // (LastFrame) and feeds input reports. PC power actions are only simulated.
+  void SetEmulator(bool on);
+  void SetEmulatedPadOn(bool on);  // the fake pad's POWER (connect/disconnect)
+  bool emulator() const { return emu_; }
+  bool emulatedPadOn() const { return emuPadOn_; }
+  bool emulatedPad() const { return emuPad_; }  // the fake pad is the one connected
+  void EmulatorInput(const drc::InputState& s) {  // any thread, ~180 Hz
+    if (emuPad_) OnInput(s);
+  }
+  struct EmuPower {
+    int pct = 80;
+    bool charging = false, full = false;
+  };
+  void SetEmulatorPower(const EmuPower& p);
+  EmuPower emulatorPower() const { return emuPower_; }
+  bool PullEmulatorAudio(int16_t* stereo, size_t frames);  // audio thread
+  int backlight() const { return backlight_; }  // last level sent to the pad (0..5)
+  bool rumble() const { return rumble_; }
   // Turns the GamePad on remotely (wake frame, repeated until it connects).
   bool CanWakePad() const;
   void WakePad();
+  void TurnPadOff() { DoPowerAction(pad::PowerAction::PadOff); }
   void StartPairing();
   void CancelPairing();
   void BeginComboCapture();  // shows the popup on the GamePad
@@ -153,6 +174,13 @@ class Controller {
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;
   int wakeTries_ = 0;  // wake bursts left
+  bool emu_ = false;
+  bool emuDisconnecting_ = false;
+  bool emuPadOn_ = false;  // the fake pad's power
+  std::atomic<bool> emuPad_{false};
+  EmuPower emuPower_;
+  std::atomic<int> backlight_{4};
+  std::atomic<bool> rumble_{false};
   ULONGLONG disconnectedAt_ = 0;
 
   // Input fast path (RX thread) -> UI thread.

@@ -1,6 +1,7 @@
 // WiiUDRCDongle: tray application. Starts hidden in the notification area
 // (--tray, used at Windows startup) or with the settings window.
 #include "app/controller.h"
+#include "app/emulator_window.h"
 #include "app/settings_window.h"
 #include "app/tray.h"
 #include "drc/input.h"
@@ -29,12 +30,19 @@ constexpr wchar_t kAppClass[] = L"WiiUDRCDongle.App";
 constexpr UINT kMsgTray = WM_APP + 100;
 constexpr UINT kMsgShow = WM_APP + 101;  // from a second instance
 constexpr UINT kMsgWake = WM_APP + 102;  // from a second instance (--wake)
+constexpr UINT kMsgPadOff = WM_APP + 103;  // from a second instance (--pad-off)
+constexpr UINT kMsgEmulator = WM_APP + 104;  // from a second instance (--emulator)
 UINT g_taskbarCreated = 0;
 
 struct App {
   std::unique_ptr<app::Controller> ctl;
   std::unique_ptr<app::Tray> tray;
   std::unique_ptr<app::SettingsWindow> settings;
+  std::unique_ptr<app::EmulatorWindow> emulator;
+  void ShowEmulator() {
+    if (!emulator) emulator = std::make_unique<app::EmulatorWindow>(*ctl);
+    emulator->Show();
+  }
   void Update() {
     tray->Update(ctl->status(), ctl->settings().enabled);
     settings->Refresh();
@@ -49,6 +57,7 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       case WM_RBUTTONUP:
         switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled, g_app.ctl->CanWakePad())) {
           case app::Tray::kCmdWake: g_app.ctl->WakePad(); break;
+          case app::Tray::kCmdEmulator: g_app.ShowEmulator(); break;
           case app::Tray::kCmdSettings: g_app.settings->Show(); break;
           case app::Tray::kCmdToggle: g_app.ctl->SetEnabled(!g_app.ctl->settings().enabled); break;
           case app::Tray::kCmdQuit: DestroyWindow(h); break;
@@ -56,6 +65,14 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     }
+    return 0;
+  }
+  if (m == kMsgEmulator) {
+    g_app.ShowEmulator();
+    return 0;
+  }
+  if (m == kMsgPadOff) {
+    g_app.ctl->TurnPadOff();
     return 0;
   }
   if (m == kMsgWake) {
@@ -519,6 +536,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND other = FindWindowW(kAppClass, nullptr);
     if (other && args.find(L"--wake") != std::wstring::npos) PostMessageW(other, kMsgWake, 0, 0);
+    else if (other && args.find(L"--pad-off") != std::wstring::npos) PostMessageW(other, kMsgPadOff, 0, 0);
+    else if (other && args.find(L"--emulator") != std::wstring::npos) PostMessageW(other, kMsgEmulator, 0, 0);
     else if (other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
     return 0;
   }
@@ -549,7 +568,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   g_app.ctl->onComboCaptured = [](uint32_t) { g_app.settings->Refresh(); };
   g_app.ctl->Start(assets);
   g_app.Update();
-  if (!trayOnly) g_app.settings->Show();
+  if (args.find(L"--emulator") != std::wstring::npos) g_app.ShowEmulator();
+  else if (!trayOnly) g_app.settings->Show();
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -557,6 +577,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     DispatchMessageW(&msg);
   }
   g_app.ctl->onStatusChanged = nullptr;
+  g_app.emulator.reset();
   g_app.settings.reset();
   g_app.tray.reset();
   g_app.ctl->Shutdown();
