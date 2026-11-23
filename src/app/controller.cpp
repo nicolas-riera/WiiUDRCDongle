@@ -110,7 +110,11 @@ Controller::Controller() {
   combo_ = settings_.combo();
   std::error_code ec;
   std::filesystem::create_directories(Settings::Dir(), ec);
-  log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
+  // A second instance (screenshots, settings window tests) must not truncate
+  // the running app's log.
+  HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\WiiUDRCDongle.App");
+  log_ = _wfopen((Settings::Dir() / (running ? L"app-second.log" : L"app.log")).c_str(), L"wb");
+  if (running) CloseHandle(running);
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 

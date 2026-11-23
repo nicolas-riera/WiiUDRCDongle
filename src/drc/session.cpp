@@ -5,6 +5,7 @@
 #include <cstring>
 #include <ctime>
 #include <cmath>
+#include <filesystem>
 #include <format>
 
 namespace drc {
@@ -586,7 +587,7 @@ std::string Session::DumpRecent(const char* tag) {
   std::deque<RecPkt> copy;
   {
     std::lock_guard l(recMutex_);
-    if (dumps_ >= 5 || rec_.empty()) return {};
+    if (dumps_ >= 30 || rec_.empty()) return {};
     ++dumps_;
     copy = rec_;
   }
@@ -595,6 +596,18 @@ std::string Session::DumpRecent(const char* tag) {
   SYSTEMTIME st;
   GetLocalTime(&st);
   std::string path = std::format("{}/WiiUDRCDongle/{}-{:02}{:02}{:02}.pcap", dir, tag, st.wHour, st.wMinute, st.wSecond);
+  {
+    // Keep the 40 most recent recordings.
+    std::vector<std::filesystem::path> old;
+    std::error_code ec;
+    for (auto& e : std::filesystem::directory_iterator(std::string(dir) + "/WiiUDRCDongle", ec))
+      if (e.path().extension() == ".pcap" && e.path().filename().string().rfind(tag, 0) == 0) old.push_back(e.path());
+    std::sort(old.begin(), old.end(), [](const auto& x, const auto& y) {
+      std::error_code e1, e2;
+      return std::filesystem::last_write_time(x, e1) < std::filesystem::last_write_time(y, e2);
+    });
+    for (size_t i = 0; i + 40 <= old.size(); ++i) std::filesystem::remove(old[i], ec);
+  }
   FILE* f = fopen(path.c_str(), "wb");
   if (!f) return {};
   // Wall clock of each packet from its QPC time.
