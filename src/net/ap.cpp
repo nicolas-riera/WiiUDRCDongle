@@ -250,8 +250,9 @@ void AccessPoint::OnMgmt(std::vector<uint8_t> f) {
     case FC_DEAUTH: {
       MacAddr src = MacAt(f.data() + 10);
       uint16_t reason = f.size() >= 26 ? (uint16_t)(f[24] | (f[25] << 8)) : 0;
-      Log(std::format("{} : {} (raison {})", MacStr(src), f[0] == FC_DEAUTH ? "désauthentification" : "dissociation",
-                      reason));
+      uint64_t sent = wifi_.dataSinceKey;
+      Log(std::format("{} : {} (raison {}), {} data frames (0x{:x}) sent to it since its key", MacStr(src),
+                      f[0] == FC_DEAUTH ? "désauthentification" : "dissociation", reason, sent, sent));
       RemoveStation(src, false);
       break;
     }
