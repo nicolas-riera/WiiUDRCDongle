@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <format>
+#include <functional>
 #include <map>
 
 #pragma comment(lib, "d3d11.lib")
@@ -17,6 +18,39 @@
 #pragma comment(lib, "d3dcompiler.lib")
 
 namespace win {
+
+namespace {
+// A game keeping the GPU busy made each capture pass (copy, pointer, scaling,
+// read back) wait behind its frames: 100-300 ms per picture, 3 pictures a
+// second (2026-11-23 20:33-20:35, the pad's own menus fine meanwhile). Like
+// screen recorders: our GPU work goes first (device thread priority, and the
+// process's GPU scheduling class: "high" works without admin rights,
+// "realtime" needs them).
+void RaiseGpuPriority(ID3D11Device* dev, const std::function<void(const std::string&)>& log) {
+  static bool processDone = false;
+  if (!processDone) {
+    processDone = true;
+    using SetClassFn = LONG(WINAPI*)(HANDLE, int);
+    auto fn = (SetClassFn)GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTSetProcessSchedulingPriorityClass");
+    if (fn) {
+      // D3DKMT_SCHEDULINGPRIORITYCLASS: 4 high, 5 realtime.
+      LONG st = fn(GetCurrentProcess(), 5);
+      if (st != 0) st = fn(GetCurrentProcess(), 4) == 0 ? 1 : st;
+      log(st == 0 ? "screen capture: GPU scheduling class realtime"
+                  : st == 1 ? "screen capture: GPU scheduling class high"
+                            : std::format("screen capture: GPU scheduling class unchanged (0x{:08x})", (uint32_t)st));
+    }
+  }
+  Microsoft::WRL::ComPtr<IDXGIDevice> dx;
+  if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dx)))) {
+    HRESULT hr = dx->SetGPUThreadPriority(7);
+    if (FAILED(hr)) hr = dx->SetGPUThreadPriority(2);
+    INT pr = 0;
+    dx->GetGPUThreadPriority(&pr);
+    log(std::format("screen capture: GPU thread priority {}", pr));
+  }
+}
+}  // namespace
 
 using Microsoft::WRL::ComPtr;
 
@@ -320,6 +354,7 @@ void ScreenCapture::Run() {
       D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                         D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
                         D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    if (dev) RaiseGpuPriority(dev.Get(), [this](const std::string& s) { Log(s); });
     HRESULT hr = dev ? output->DuplicateOutput(dev.Get(), &dup) : E_FAIL;
     if (FAILED(hr)) {
       Log(std::format("capture d'écran : impossible de dupliquer l'écran (0x{:08x}), nouvel essai", (uint32_t)hr));
