@@ -113,3 +113,13 @@ target_link_libraries(selftest PRIVATE dongle)
 # Offline simulation of the battery estimator (no hardware).
 add_executable(battery_test tests/battery_test.cpp src/app/battery.cpp)
 target_include_directories(battery_test PRIVATE src)
+
+# Virtual camera ("Wii U GamePad" webcam): COM media source DLL for
+# MFCreateVirtualCamera, plus a test tool. The DLL is built next to the exe.
+add_library(WiiUDRCCamera SHARED src/vcam/vcam_dll.cpp src/vcam/WiiUDRCCamera.def)
+target_include_directories(WiiUDRCCamera PRIVATE src)
+target_link_libraries(WiiUDRCCamera PRIVATE mfplat mf mfuuid ole32 advapi32 winmm)
+add_executable(vcamtest tools/vcamtest.cpp src/win/virtual_camera.cpp)
+target_include_directories(vcamtest PRIVATE src)
+target_link_libraries(vcamtest PRIVATE mfplat mf mfuuid mfsensorgroup mfreadwrite ole32 shell32 advapi32)
+add_dependencies(vcamtest WiiUDRCCamera)
