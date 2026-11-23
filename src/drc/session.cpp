@@ -430,7 +430,11 @@ void Session::SetCamera(bool on) {
     const bool change = uvc_[14] != (on ? 1 : 0);
     uvc_[14] = on ? 1 : 0;
     uvc_[15] = on ? 1 : 0;
-    uvc_[16] = on ? 1 : 0;
+    // Power line frequency (anti-flicker): 2 here; with 1 the picture's
+    // brightness jumped 16-18 times in 30 s under the user's lights (France,
+    // 50 Hz mains), with 2 once; 0 stopped the camera (no frame for 30 s),
+    // 2026-11-23 22:03-22:05.
+    uvc_[16] = on ? 2 : 0;
     uvc_[17] = on ? 0 : 1;
     uvc_[36] = on ? 1 : 0;
     uvc_[37] = on ? 1 : 0;
