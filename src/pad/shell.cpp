@@ -249,8 +249,11 @@ void Shell::Sleep() {
 
 void Shell::SetPrivacy(bool camera, bool mic) {
   int64_t now = NowMs();
+  bool wasAny = cam_.on || mic_.on;
   if (camera != cam_.on) cam_ = {camera, now};
   if (mic != mic_.on) mic_ = {mic, now};
+  if (wasAny && !camera && !mic) dotOffAt_ = now;
+  if (camera || mic) dotOffAt_ = 0;
   privacyDots = (camera ? 1 : 0) | (mic ? 2 : 0);
   UpdateAnimating();
   Render();
@@ -265,7 +268,9 @@ bool Shell::OverlayAnimating() const {
   auto busy = [&](const Indicator& i) {
     return i.at && (i.on ? now - i.at < kIndGrowMs + kIndHoldMs + kIndShrinkMs : now - i.at < kIndFadeMs);
   };
-  return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs));
+  bool barMoving = barOffset_ > -kBarH - 1 && barOffset_ < 0;
+  return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
+                        (dotOffAt_ && now - dotOffAt_ < kIndFadeMs));
 }
 
 // Camera / mic popups and corner dots (Android-like), over everything.
@@ -279,19 +284,20 @@ void Shell::DrawIndicators(Canvas& c) {
     const wchar_t* text;
     float dotX;
   };
-  const bool both = cam_.on && mic_.on;
-  Def defs[] = {{cam_, {kW / 2, 0}, true, L"La caméra est active", kW - 7},
-                {mic_, {kW / 2 - 90, kH}, false, L"Le micro est actif", both ? kW - 18.f : kW - 7}};
+  // One dot for both (like Android): shown once a popup has shrunk into it.
+  const D2D1_RECT_F dot{kW - 10.5f, 3.5f, kW - 3.5f, 10.5f};
+  const int kSettleMs = kIndGrowMs + kIndHoldMs + kIndShrinkMs;
+  bool settled = (cam_.on && now - cam_.at >= kSettleMs) || (mic_.on && now - mic_.at >= kSettleMs);
+  if (settled) c.Fill(dot, green, 3.5f);
+  else if (dotOffAt_ && now - dotOffAt_ < kIndFadeMs)
+    c.Fill(dot, pal::Rgb(0x2fd158, 1 - (now - dotOffAt_) / (float)kIndFadeMs), 3.5f);
+  Def defs[] = {{cam_, {kW / 2, 0}, true, L"La caméra est active", 0},
+                {mic_, {kW / 2 - 90, kH}, false, L"Le micro est actif", 0}};
   for (auto& d : defs) {
-    if (!d.ind.at) continue;
+    if (!d.ind.at || !d.ind.on) continue;
     const float t = (float)(now - d.ind.at);
-    const D2D1_RECT_F dot{d.dotX - 3.5f, 3.5f, d.dotX + 3.5f, 10.5f};
-    if (!d.ind.on) {  // fading out
-      float a = 1 - std::clamp(t / kIndFadeMs, 0.f, 1.f);
-      if (a > 0) c.Fill(dot, pal::Rgb(0x2fd158, a), 3.5f);
-      continue;
-    }
-    float tw = c.TextWidth(d.text, 15) + 46;
+    if (t >= kSettleMs) continue;
+    float tw = c.TextWidth(d.text, 15) + 70;
     D2D1_RECT_F pill = d.top ? D2D1_RECT_F{d.origin.x - tw / 2, 8, d.origin.x + tw / 2, 42}
                              : D2D1_RECT_F{d.origin.x - tw / 2, kH - 42, d.origin.x + tw / 2, kH - 8};
     D2D1_RECT_F seed = d.top ? D2D1_RECT_F{d.origin.x - 5, 3, d.origin.x + 5, 13}
@@ -314,16 +320,15 @@ void Shell::DrawIndicators(Canvas& c) {
       r = lerp(pill, dot, k);
       textA = std::clamp(1 - k * 3, 0.f, 1.f);
     } else {
-      c.Fill(dot, green, 3.5f);
       continue;
     }
     float rad = (r.bottom - r.top) / 2;
     bool isPill = r.right - r.left > 20;
     if (isPill) {
       c.Fill(r, pal::Rgb(0x1e1e1e, 0.86f), rad);
-      c.Circle({r.left + rad, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
+      c.Circle({r.left + rad + 4, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
       if (textA > 0)
-        c.Text(d.text, {r.left + 2 * rad + 2, r.top, r.right - 8, r.bottom}, 15, pal::Rgb(0xffffff, textA));
+        c.Text(d.text, {r.left + 2 * rad + 8, r.top, r.right - 18, r.bottom}, 15, pal::Rgb(0xffffff, textA));
     } else {
       c.Fill(r, green, rad);
     }
@@ -1166,7 +1171,17 @@ static void DrawToast(Canvas& c, const std::wstring& text, int64_t shownAt, int6
 
 void Shell::Draw(Canvas& c) {
   curSeen_ = false;
+  barWanted_ = false;
   DrawScene(c);
+  // Status bar slide: towards shown when the scene drew it, else out (drawn
+  // here while it leaves).
+  {
+    float target = barWanted_ ? 0.f : -kBarH - 1;
+    float k = 1 - std::exp(-std::max(animDt_, 0.001f) * 16);
+    barOffset_ += (target - barOffset_) * k;
+    if (std::abs(target - barOffset_) < 0.4f) barOffset_ = target;
+    if (!barWanted_) DrawStatusBarAt(c);
+  }
   DrawCursor(c);
   // Transition: the previous frame fades out over this one.
   if (transAt_) {
@@ -1400,7 +1415,22 @@ void Shell::DrawFocus(Canvas& c, const Item& it, float radius) {
   curSeen_ = true;
 }
 
+// The scenes call this where the bar belongs; it slides in from the top when
+// it was not shown, and slides out (DrawStatusBarAt from Draw) when a scene
+// stops drawing it.
 void Shell::DrawStatusBar(Canvas& c) {
+  barWanted_ = true;
+  DrawStatusBarAt(c);
+}
+
+void Shell::DrawStatusBarAt(Canvas& c) {
+  if (barOffset_ <= -kBarH - 0.5f) return;
+  rt_->SetTransform(D2D1::Matrix3x2F::Translation(0, barOffset_));
+  DrawStatusBarContent(c);
+  rt_->SetTransform(D2D1::IdentityMatrix());
+}
+
+void Shell::DrawStatusBarContent(Canvas& c) {
   c.VGradient({0, 0, kW, kBarH}, pal::Rgb(0xffffff), pal::Rgb(0xeeeeee));
   c.Line({0, kBarH}, {kW, kBarH}, pal::kCardBorder);
   // Left: user picture + signal.

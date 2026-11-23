@@ -50,6 +50,11 @@ class Archive {
     int volume = 127;
   };
   bool FindSound(const std::string& name, SoundRef& out);
+  std::vector<std::string> Names() const {
+    std::vector<std::string> v;
+    for (auto& [n, id] : names_) v.push_back(n);
+    return v;
+  }
   // Region for (bank, program, key); nullptr if none.
   const Region* FindRegion(int bank, int program, int key);
   const Wave* GetWave(int bank, int waveTableIndex);  // decoded on demand, cached

@@ -268,8 +268,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
                 v[(yy / 2) * (video::kWidth / 2) + xx / 2] = 60;
               }
         };
-        if (dots & 1) dot(video::kWidth - 7);
-        if (dots & 2) dot(dots & 1 ? video::kWidth - 18 : video::kWidth - 7);
+        dot(video::kWidth - 7);  // one dot for camera and microphone
       }
       {
         std::lock_guard l(frameMutex_);
@@ -1542,8 +1541,9 @@ void Controller::PlaySfx(pad::Sfx s) {
   if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
   if (padAsleep_) return;
   if (s == pad::Sfx::BatteryLow || s == pad::Sfx::BatteryCritical) {
-    PlayChime(s == pad::Sfx::BatteryCritical);
-    Log("sfx: battery chime");
+    // Melodies of our own on the Wii U "attention" instrument.
+    player_->Play(s == pad::Sfx::BatteryCritical ? "@BATTERY_CRITICAL" : "@BATTERY_LOW");
+    Log("sfx: battery alert");
     return;
   }
   const char* name = nullptr;

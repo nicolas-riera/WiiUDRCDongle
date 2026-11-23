@@ -478,8 +478,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     std::wstring dir = args.substr(p + 13);
     snd::Archive a;
     if (!a.Load(ui::FindWiiAssets().menuSounds)) return 2;
-    for (const char* name : {"SE_CMN_SELECT_TOUCH", "SE_CMN_DECIDE", "SE_CMN_CANCEL", "SE_CMN_UNSELECT",
-                             "SE_CMN_SELECT_CURSOR", "SE_MEN_DECIDE_APP", "SE_CMN_ERROR", "SE_MEN_RADIO_BTN"}) {
+    // DRC_SOUNDS=NAME,NAME... picks the sounds; the archive's names go to names.txt.
+    std::vector<std::string> list = {"SE_CMN_SELECT_TOUCH", "SE_CMN_DECIDE", "SE_CMN_CANCEL", "SE_CMN_UNSELECT",
+                                     "SE_CMN_SELECT_CURSOR", "SE_MEN_DECIDE_APP", "SE_CMN_ERROR", "SE_MEN_RADIO_BTN",
+                                     "@BATTERY_LOW", "@BATTERY_CRITICAL"};
+    {
+      char v[2048] = {};
+      if (GetEnvironmentVariableA("DRC_SOUNDS", v, sizeof(v))) {
+        list.clear();
+        for (char* t = strtok(v, ","); t; t = strtok(nullptr, ",")) list.push_back(t);
+      }
+      FILE* nf = _wfopen((dir + L"/names.txt").c_str(), L"w");
+      if (nf) {
+        for (auto& n : a.Names()) fprintf(nf, "%s\n", n.c_str());
+        fclose(nf);
+      }
+    }
+    for (const std::string& nameStr : list) {
+      const char* name = nameStr.c_str();
       // Pull mode, as the GamePad audio stream uses it (288 frames per packet).
       std::vector<int16_t> pcm;
       {

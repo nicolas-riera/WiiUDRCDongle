@@ -327,6 +327,15 @@ std::unique_ptr<Wave> Archive::DecodeWave(uint32_t warItem, uint32_t index) {
 
 // =================================================================== Player
 
+// Diagnostics: DRC_SEQ_TRACE=file logs the notes / program changes played.
+static FILE* SeqTrace() {
+  static FILE* f = [] {
+    char v[260] = {};
+    return GetEnvironmentVariableA("DRC_SEQ_TRACE", v, sizeof(v)) ? fopen(v, "w") : nullptr;
+  }();
+  return f;
+}
+
 struct Player::Voice {
   const Wave* wave;
   double pos = 0, step = 1;
@@ -338,6 +347,7 @@ struct Player::Voice {
 };
 
 struct Player::Track {
+  std::shared_ptr<std::vector<uint8_t>> own;  // our own sequences (custom sounds)
   const uint8_t* seq;
   size_t size;
   size_t pc;
@@ -378,7 +388,40 @@ bool Player::TakeRequests() {
     reqs.swap(requests_);
   }
   for (auto& name : reqs) {
+    // Custom sounds: short melodies of our own on the instrument of a menu
+    // sound (same timbre). Bytecode: 0x81 program, notes (key, velocity,
+    // length in ticks), 0x80 wait, 0xff end; 48 ticks per beat at 120 bpm.
+    struct Custom {
+      const char* name;
+      const char* base;
+      std::vector<uint8_t> seq;
+    };
+    static const std::vector<Custom> kCustom = {
+        // Battery low: two soft notes going down a fourth.
+        {"@BATTERY_LOW", "SE_SET_ATTENTION_DRC", {0x81, 12, 76, 124, 9, 0x80, 4, 71, 116, 18, 0xff}},
+        // Battery critical: three notes going down, twice.
+        {"@BATTERY_CRITICAL", "SE_SET_ATTENTION_DRC",
+         {0x81, 12, 79, 127, 6, 0x80, 2, 75, 122, 6, 0x80, 2, 71, 118, 12, 0x80, 16, 79, 120, 6, 0x80, 2, 75, 114, 6, 0x80, 2,
+          71, 110, 16, 0xff}},
+    };
+    if (!name.empty() && name[0] == '@') {
+      for (auto& c : kCustom) {
+        Archive::SoundRef s;
+        if (name != c.name || !archive_.FindSound(c.base, s)) continue;
+        auto t = std::make_unique<Track>();
+        t->own = std::make_shared<std::vector<uint8_t>>(c.seq);
+        t->seq = t->own->data();
+        t->size = t->own->size();
+        t->pc = 0;
+        t->bank = s.bank;
+        t->soundVolume = s.volume;
+        std::lock_guard l(mutex_);
+        tracks_.push_back(std::move(t));
+      }
+      continue;
+    }
     Archive::SoundRef s;
+    if (FILE* tf = SeqTrace()) fprintf(tf, "%s\n", name.c_str());
     if (!archive_.FindSound(name, s)) continue;
     auto t = std::make_unique<Track>();
     t->seq = s.seq;
@@ -465,6 +508,9 @@ bool Player::StepTrack(Track& t) {
       int len = lastArg(2);
       if (!execute) continue;
       int key = std::clamp(cmd + t.transpose, 0, 127);
+      if (FILE* tf = SeqTrace())
+        fprintf(tf, "  track %p bank %d prg %d key %d vel %d len %d tempo %d tb %d vol %d/%d pan %d\n", (void*)&t, t.bank,
+                t.program, key, vel, len, t.tempo, t.timebase, t.volume, t.volume2, t.pan), fflush(tf);
       if (const Region* r = archive_.FindRegion(t.bank, t.program, key)) {
         if (const Wave* w = archive_.GetWave(t.bank, r->wave)) {
           auto v = std::make_unique<Voice>();
@@ -498,6 +544,7 @@ bool Player::StepTrack(Track& t) {
     switch (cmd) {
       case 0x80: {  // wait
         int n = lastArg(2);
+        if (FILE* tf = SeqTrace()) fprintf(tf, "  track %p wait %d\n", (void*)&t, n);
         if (execute && n > 0) {
           t.wait = (int64_t)(n * t.samplesPerTick());
           return true;

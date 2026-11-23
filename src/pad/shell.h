@@ -246,6 +246,12 @@ class Shell {
   };
   Indicator cam_, mic_;
   int64_t battAlertAt_ = 0;
+  int64_t dotOffAt_ = 0;  // the corner dot fades out from here (camera and mic both off)
+  // Status bar: slides down when it appears, up when it goes.
+  float barOffset_ = -41;   // 0 shown, -41 hidden
+  bool barWanted_ = false;  // drawn by the current frame's scene
+  void DrawStatusBarAt(ui::Canvas& c);
+  void DrawStatusBarContent(ui::Canvas& c);
   int battAlert_ = 0;  // shown alert level (1 low, 2 critical)
   void DrawIndicators(ui::Canvas& c);
   void DrawBatteryAlert(ui::Canvas& c);
