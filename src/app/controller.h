@@ -247,7 +247,8 @@ class Controller {
   ULONGLONG powerSince_ = 0;  // POWER held since (RX thread)
   ULONGLONG wakeAskedAt_ = 0, padConnectedAt_ = 0;  // turn-on retry when it leaves at once
   bool wakeRetried_ = false;
-  bool freshInput_ = false;    // next input report is the connection's first (inMutex_)
+  bool freshInput_ = false;
+  float padGain_ = 1.f;  // pad sound fade (audio thread): out into sleep, in on waking    // next input report is the connection's first (inMutex_)
   int powerStage_ = 0;  // reports without contact since the last touch
   float prevTx_ = 0, prevTy_ = 0;
   std::atomic<uint32_t> combo_{0};

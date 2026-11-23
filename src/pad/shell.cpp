@@ -1034,8 +1034,7 @@ void Shell::Activate(int id) {
     auto t = tileNow_.find(id);
     D2D1_RECT_F from = t != tileNow_.end() ? t->second : MenuTile(id, running_);
     SetMode(m);
-    // Opening the screen picker is a menu click; launching is the screen choice.
-    host_.sound(mode_ == Mode::Duplicate && picking_ ? Sfx::Decide : Sfx::DecideApp);
+    host_.sound(Sfx::DecideApp);  // (the launch; a screen picked afterwards is a menu click)
     if (mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_)) StartZoom(from);
   } else if (id == kRunResume) {
     // What runs is already behind: the menu just fades away (over the live
@@ -1146,7 +1145,7 @@ void Shell::Activate(int id) {
       // black (the old screen never shows after the choice) into the new
       // one once its first frame is there.
       const bool same = index == dupIndex_ && screens_[index].name == dupNameRaw_;
-      host_.sound(same ? Sfx::HomeClose : Sfx::DecideApp);
+      host_.sound(same ? Sfx::HomeClose : Sfx::Decide);
       Snapshot(switchSnap_);  // the picker as it was
       switchSame_ = same;
       switchAt_ = NowMs();
@@ -1165,7 +1164,7 @@ void Shell::Activate(int id) {
       Render();
       return;
     }
-    host_.sound(Sfx::DecideApp);
+    host_.sound(Sfx::Decide);  // (the tile already played the launch sound)
     D2D1_RECT_F card = ScreenCard(index, (int)screens_.size());
     float cx = (card.left + card.right) / 2;
     StartDuplicate(index);

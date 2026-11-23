@@ -87,10 +87,12 @@ bool Archive::AddDsp(const std::string& name, const std::filesystem::path& path)
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   if (d.size() < 0x60) return false;
-  uint32_t frames = U32(d.data()), rate = U32(d.data() + 8);
-  if (U16(d.data() + 0xe) != 0 || rate < 8000 || rate > 96000 || frames == 0 ||
-      0x60 + (size_t)(frames + 13) / 14 * 8 > d.size())
+  uint32_t frames = U32(d.data()), nibbles = U32(d.data() + 4), rate = U32(d.data() + 8);
+  // (The last 8-byte frame may be cut short: the header's nibble count says
+  // what is really there; the rest decodes as silence.)
+  if (U16(d.data() + 0xe) != 0 || rate < 8000 || rate > 96000 || frames == 0 || 0x60 + (size_t)(nibbles + 1) / 2 > d.size())
     return false;
+  d.resize(std::max(d.size(), 0x60 + (size_t)(frames + 13) / 14 * 8));
   auto w = std::make_unique<Wave>();
   w->rate = (int)rate;
   w->pcm.resize(frames);

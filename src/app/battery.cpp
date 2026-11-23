@@ -91,13 +91,21 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
 
   if (st != state_) {
     PowerState prev = state_ != PowerState::Unknown ? state_ : (now - lastT_ < 600 ? lastState_ : PowerState::Unknown);
-    if (state_ == PowerState::Battery) CloseSession(now);
+    if (state_ == PowerState::Battery) {
+      CloseSession(now);
+      // Kept through the plug-in flap: the pad says "full" for an instant
+      // before "charging", which used to lose where the charge started (then
+      // unplugging showed the inflated voltage: 59 %, 33 s on the charger,
+      // 100 %, 2026-11-23 18:33).
+      plugPct_ = lastPct_;
+      plugT_ = now;
+    }
     if (st == PowerState::Charging) {
       bool resumed = (prev == PowerState::Charging && chargeT_ && now - chargeT_ < 12 * 3600) ||
                      (prev == PowerState::Full && chargeT_ && now - fullSinceT_ < kFullConfirmS);  // a plug-in flap
       if (!resumed && !(lastState_ == PowerState::Charging && chargeT_ && now - lastT_ < 12 * 3600)) {
         chargeT_ = now;
-        chargePct_ = prev == PowerState::Battery ? lastPct_ : -1;
+        chargePct_ = prev == PowerState::Battery ? lastPct_ : plugPct_ >= 0 && now - plugT_ < 120 ? plugPct_ : -1;
       }
     } else if (st == PowerState::Full && (prev == PowerState::Charging || lastState_ == PowerState::Charging)) {
       // End of a charge (learned once "full" holds, see below).
@@ -150,6 +158,14 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
       // most) so a reading catching up does not show as a fall.
       const bool settling = afterCharge_ && now - sessBegin_ < kWarmupS;
       if (pct_ < 0) {
+        // Right after a charge with no known starting point: the voltage
+        // reads ~9 raw units high and settles over a few minutes.
+        if (afterCharge_) {
+          const double inflated = 9.0 * std::exp(-(now - sessBegin_) / 150.0);
+          rawEma_ -= inflated;
+          p = PctFromRaw(level);
+          rawEma_ += inflated;
+        }
         pct_ = p;
       } else if (!settling) {
         int target = std::clamp(std::min(pct_, p), lo, hi);
@@ -176,7 +192,7 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
     }
     case PowerState::Full:
       v.pct = 100;
-      lastPct_ = 100;
+      if (fullSinceT_ && now - fullSinceT_ >= kFullConfirmS) lastPct_ = 100;  // (not the plug-in flap)
       // A real end of charge (full for a minute): learn its rate from a known
       // starting point.
       if (fullSinceT_ && now - fullSinceT_ >= kFullConfirmS && chargeT_) {

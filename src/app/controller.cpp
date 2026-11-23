@@ -239,7 +239,10 @@ void Controller::Start(const ui::WiiAssets& assets) {
     motionArmed_ = false;
     stillSince_ = 0;
     Log(asleep ? "GamePad: asleep" : "GamePad: awake");
-    if (asleep && player_) player_->StopAll();
+    // (The pad's sound fades out in the audio source; menu sounds still
+    // ringing fade with it.) Duplicating, the PC plays its own sound again
+    // while the pad sleeps.
+    ApplyPcAudioRoute();
   };
   h.wakeIn = [this](int ms) { SetTimer(hwnd_, kTimerShell, std::max(ms, 10), nullptr); };
   h.modeChanged = [this](pad::Mode m) {
@@ -412,7 +415,7 @@ void Controller::AnimClock() {
 // sound. Follows the slider live.
 void Controller::ApplyPcAudioRoute() {
   if (!pcAudio_ || !duplicating_) return;
-  bool padSilent = padVolume_ >= 0 && padVolume_ <= kPadVolumeMuted;
+  bool padSilent = (padVolume_ >= 0 && padVolume_ <= kPadVolumeMuted) || padAsleep_;
   pcAudio_->MutePc(!padSilent);
 }
 
@@ -975,9 +978,22 @@ void Controller::OnPadConnected() {
     if (!any) memset(o, 0, n * 4);
     if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
     if (MixChime(o, n, !any)) any = true;
-    if (padAsleep_) {  // asleep: no sound at all
-      memset(o, 0, n * 4);
-      any = false;
+    // Asleep: the sound fades out over ~0.8 s (not cut at once), and back in
+    // over ~0.1 s on waking.
+    const float target = padAsleep_ ? 0.f : 1.f;
+    if (padGain_ != target || target < 1.f) {
+      const float step = (float)n / 48000.f / (padAsleep_ ? 0.8f : 0.1f);
+      for (size_t i = 0; i < n; ++i) {
+        padGain_ = padGain_ < target ? std::min(target, padGain_ + step / n) : std::max(target, padGain_ - step / n);
+        o[2 * i] = (int16_t)(o[2 * i] * padGain_);
+        o[2 * i + 1] = (int16_t)(o[2 * i + 1] * padGain_);
+      }
+      if (padGain_ <= 0.f) {
+        memset(o, 0, n * 4);
+        any = false;
+        std::lock_guard sl(soundMutex_);
+        if (player_) player_->StopAll();  // (nothing left ringing on waking)
+      }
     }
     return any;
   });

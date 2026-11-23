@@ -12,3 +12,7 @@
 
 # Python caches
 __pycache__/
+
+# Wii U system files from the user's own Cemu dump (Nintendo's: never
+# committed; embedded in the exe at build time, see CMakeLists.txt)
+/assets/wiiu/

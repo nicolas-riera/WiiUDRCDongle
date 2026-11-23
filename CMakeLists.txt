@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(WiiUDRCDongle LANGUAGES C CXX)
+project(WiiUDRCDongle LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,8 +55,32 @@ add_library(ui STATIC
 target_include_directories(ui PUBLIC src)
 target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)
 
+# Wii U system files (font, menu sounds, floating icons, HOME Menu sounds),
+# taken from the user's own Cemu dump. Kept in assets/wiiu (git-ignored: never
+# committed) and embedded in the exe, which writes them out to
+# %APPDATA%\WiiUDRCDongle\wiiu on first use. Missing ones are copied from what
+# the app imported there before; a build without them falls back to Cemu at run time.
+set(WIIU_ASSETS CafeStd.ttf cafe_barista_men.bfsar Men2.pack
+    SE_HBM_APPER.dsp SE_HBM_DISAPPEAR.dsp SE_HBM_DISAPPEAR_OFF.dsp)
+set(WIIU_ASSET_DIR ${CMAKE_SOURCE_DIR}/assets/wiiu)
+set(WIIU_RC "")
+set(WIIU_ID 1000)  # resource id 1000 + index in WIIU_ASSETS (same order in src/ui/assets.cpp)
+foreach(f ${WIIU_ASSETS})
+  if(NOT EXISTS ${WIIU_ASSET_DIR}/${f} AND EXISTS "$ENV{APPDATA}/WiiUDRCDongle/wiiu/${f}")
+    file(COPY "$ENV{APPDATA}/WiiUDRCDongle/wiiu/${f}" DESTINATION ${WIIU_ASSET_DIR})
+  endif()
+  if(EXISTS ${WIIU_ASSET_DIR}/${f})
+    string(APPEND WIIU_RC "${WIIU_ID} RCDATA \"${WIIU_ASSET_DIR}/${f}\"\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${WIIU_ASSET_DIR}/${f})
+  endif()
+  math(EXPR WIIU_ID "${WIIU_ID} + 1")
+endforeach()
+file(WRITE ${CMAKE_BINARY_DIR}/wiiu_assets.rc "${WIIU_RC}")
+
 # The tray application.
+
 add_executable(WiiUDRCDongle WIN32
+  ${CMAKE_BINARY_DIR}/wiiu_assets.rc
   src/app/main.cpp
   src/app/controller.cpp
   src/app/battery.cpp

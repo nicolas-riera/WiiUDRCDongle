@@ -166,8 +166,39 @@ bool Import(const fs::path& from, const fs::path& to) {
 }
 }  // namespace
 
+// The files embedded in the exe at build time (RCDATA 1000 + index in this
+// list: the order of WIIU_ASSETS in CMakeLists.txt) are written out to `own`
+// when missing or different.
+static void WriteBundled(const fs::path& own) {
+  static const wchar_t* kBundled[] = {L"CafeStd.ttf",      L"cafe_barista_men.bfsar", L"Men2.pack",
+                                      L"SE_HBM_APPER.dsp", L"SE_HBM_DISAPPEAR.dsp",   L"SE_HBM_DISAPPEAR_OFF.dsp"};
+  for (int i = 0; i < (int)std::size(kBundled); ++i) {
+    const wchar_t* name = kBundled[i];
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1000 + i), RT_RCDATA);
+    if (!r) continue;
+    HGLOBAL g = LoadResource(nullptr, r);
+    const void* data = g ? LockResource(g) : nullptr;
+    const DWORD size = SizeofResource(nullptr, r);
+    if (!data || !size) continue;
+    const fs::path to = own / name;
+    std::error_code ec;
+    if (Exists(to) && fs::file_size(to, ec) == size) continue;
+    fs::create_directories(own, ec);
+    fs::path tmp = to;
+    tmp += L".part";
+    {
+      std::ofstream o(tmp, std::ios::binary);
+      o.write((const char*)data, size);
+      if (!o) continue;
+    }
+    fs::rename(tmp, to, ec);
+    if (ec) fs::remove(tmp, ec);
+  }
+}
+
 WiiAssets FindWiiAssets(const fs::path& hint) {
   const fs::path own = KnownFolder(FOLDERID_RoamingAppData) / "WiiUDRCDongle" / "wiiu";
+  WriteBundled(own);
   const fs::path font = own / "CafeStd.ttf", sounds = own / "cafe_barista_men.bfsar", pack = own / "Men2.pack";
   auto homeSoundsThere = [&] {
     for (const char* n : kHomeSounds)

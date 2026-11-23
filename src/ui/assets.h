@@ -1,10 +1,10 @@
 #pragma once
-// Optional Wii U system files (font, menu sounds, floating icons). Nothing
-// from the console is shipped with the app: they are imported once from the
-// user's own Cemu installation into the app's folder
-// (%APPDATA%\WiiUDRCDongle\wiiu) and read from there only, so Cemu can go
-// away afterwards. Without them, the UI falls back to Windows fonts and stays
-// silent.
+// Wii U system files (font, menu sounds, floating icons, HOME Menu sounds),
+// from the user's own Cemu dump. The build embeds them in the exe (from
+// assets/wiiu, git-ignored), which writes them out to the app's folder
+// (%APPDATA%\WiiUDRCDongle\wiiu) and reads them from there. A build without
+// them imports them once from a Cemu installation instead; without either, the
+// UI falls back to Windows fonts and stays silent.
 #include <filesystem>
 #include <optional>
 #include <vector>

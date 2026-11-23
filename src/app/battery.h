@@ -81,6 +81,8 @@ class BatteryTracker {
   bool sessFromFull_ = false, fullLearned_ = false;
   int64_t chargeT_ = 0;       // charge session start
   int chargePct_ = -1;        // percentage when the charge started (-1 unknown)
+  int plugPct_ = -1;          // percentage when it left the battery (plug-in)
+  int64_t plugT_ = 0;
   int64_t lastRecord_ = 0;
   // Power state debouncing: plugging/unplugging flaps between charging, full
   // and battery for a few seconds.

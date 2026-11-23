@@ -493,7 +493,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     // Debug: renders a few Wii U menu sounds to WAV files in the given folder.
     std::wstring dir = args.substr(p + 13);
     snd::Archive a;
-    if (!a.Load(ui::FindWiiAssets().menuSounds)) return 2;
+    const ui::WiiAssets assets = ui::FindWiiAssets();
+    if (!a.Load(assets.menuSounds)) return 2;
+    for (const auto& f : assets.homeSounds) a.AddDsp(f.stem().string(), f);
     // DRC_SOUNDS=NAME,NAME... picks the sounds; the archive's names go to names.txt.
     std::vector<std::string> list = {"SE_CMN_SELECT_TOUCH", "SE_CMN_DECIDE", "SE_CMN_CANCEL", "SE_CMN_UNSELECT",
                                      "SE_CMN_SELECT_CURSOR", "SE_MEN_DECIDE_APP", "SE_CMN_ERROR", "SE_MEN_RADIO_BTN",
