@@ -41,6 +41,7 @@ class Streamer {
   // still being refined, totals of refined macroblocks and reused skip frames.
   std::atomic<int> lastQpEntry{0}, pendingMbs{0}, idrChunkBytes{0};
   std::atomic<uint64_t> streamResets{0};
+  std::atomic<uint64_t> phaseSteps{0};  // send phase moves to bring a stuck pad back
   std::atomic<int> onTimeScalePct{100};
   std::atomic<int> rateScalePct{100};
   std::atomic<int32_t> maxTsErrUs{0};      // largest stamp error vs the TSF estimate (diagnostics)

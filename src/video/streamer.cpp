@@ -206,6 +206,9 @@ void Streamer::Run() {
   uint64_t lastReqCount = session_.idrRequests;
   int64_t stallStart = 0, lastReq = 0;
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
+  // Send phase moved while the pad refuses frames (see the stall handling).
+  int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
+  bool sweeping = false;  // the send phase moves (stall)
   uint64_t stallIdrs = 0;
   bool stallDumped = false;
   while (!stop_) {
@@ -285,18 +288,43 @@ void Streamer::Run() {
       if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
       lastReq = tick;
     }
-    // Last resort: once the pad has refused everything for 1.5 s in the
-    // middle of a session (a lost frame normally costs 0.3-1.3 s; the state
-    // where it takes no IDR at all lasts until it turns itself off, ~40 s),
+    // The pad refusing every frame, IDRs included (it asks at each of its
+    // own vsyncs; after a radio blip, or always after its video was turned
+    // off and on): it then only takes frames sent at some phase of the
+    // period, a narrow window that differs each time. Moving the send phase
+    // (chunk 0 and the stamps together) by 1.5 ms (every 0.6 s then, 0.3 s now) brought it
+    // back each time, 0.5-1.7 s after the right step (2026-11-23 19:10:38
+    // after 352 s stuck, 19:12:04, 19:12:58), where only a reconnection did
+    // before (and that shows the pad's connection error). Back to the normal
+    // phase once it has decoded for 3 s (it follows phase changes then).
+    // Each stall starts at +1.5 ms (where it most often came back: 8 of 12
+    // stalls, 2026-11-23 19:14-19:25), not where the last one ended; no step
+    // while a diagnostics cut drops the frames anyway.
+    // (Nor while the radio queue is long: frames are late then, whatever
+    // the phase.)
+    if (stallStart && tick - stallStart > freq / 4 && tick - lastPhaseStep > freq * 3 / 10 && tick - lastReq < freq / 10 &&
+        !session_.DiagCutting() && session_.TxDelayUs() < 3000) {
+      lastPhaseStep = tick;
+      phaseUs = sweeping ? (phaseUs + 1500) % 15000 : 1500;
+      ++phaseSteps;
+      sweeping = true;
+      session_.LogLine(std::format("video: pad refusing frames, send phase moved to +{:.1f} ms", phaseUs / 1000.0));
+    }
+    if (!stallStart && phaseUs && phaseRestoreAt && tick >= phaseRestoreAt) {
+      phaseUs = 0;
+      phaseRestoreAt = 0;
+      session_.LogLine("video: send phase back to normal");
+    }
+    // Last resort, when a whole sweep of the phase did not bring it back:
     // make it reconnect, which always clears that state (~130 ms, then ~1 s
-    // to decode again). Not in a connection's first 20 s (startup loop: a
-    // reconnection every 10 s, then the pad turned itself off, 2026-11-23
-    // 13:09:34, 13:17:58), at most every 10 s. In those first 20 s only after
-    // 4 s of refusals (the pad's own startup refusal lasts < 0.3 s; after the
-    // dongle restarted under a pad still on, it refused everything for 17 s,
-    // 2026-11-23 18:00:04), twice at most until it decodes.
+    // to decode again, but the pad shows its connection error meanwhile).
+    // Not in a connection's first 20 s (startup loop: a reconnection every
+    // 10 s, then the pad turned itself off, 2026-11-23 13:09:34, 13:17:58)
+    // unless it refused frames for 10 s there too (after the dongle restarted
+    // under a pad still on: 17 s, 2026-11-23 18:00:04), twice at most until it
+    // decodes; at most every 10 s.
     const bool kickEarly = frameNo <= 1200;
-    if (knobs.kick && stallStart && tick - stallStart > (kickEarly ? freq * 4 : freq * 3 / 2) &&
+    if (knobs.kick && stallStart && tick - stallStart > freq * 10 &&
         (!kickEarly || earlyKicks < 2) && GetTickCount64() - lastKickMs_ > 10000) {
       lastKickMs_ = GetTickCount64();
       if (kickEarly) ++earlyKicks;
@@ -310,10 +338,13 @@ void Streamer::Run() {
       std::string path = session_.DumpRecent("stall");
       if (!path.empty()) session_.LogLine("video: recording written to " + path);
     } else if (stallStart && tick - lastReq > freq / 2) {
-      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent",
-                                   (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs));
+      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent{}",
+                                   (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs,
+                                   phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : ""));
       stallStart = 0;
       earlyKicks = 0;
+      sweeping = false;
+      if (phaseUs) phaseRestoreAt = tick + freq * 3;
       if (knobs.dumps) {
         std::string path = session_.DumpRecent("recover");
         if (!path.empty()) session_.LogLine("video: recording written to " + path);
@@ -353,7 +384,8 @@ void Streamer::Run() {
     // decoded no IDR at all until it reconnected (2026-11-23 13:54).
     const bool oldTiming = drc::Session::OldMask() & 8;
     const bool early = oldTiming && lowLatency;
-    const int64_t c0Delay = knobs.c0 >= 0 ? freq * std::min(knobs.c0, 12000) / 1000000 : chunk0Delay;
+    const int64_t c0Delay = (knobs.c0 >= 0 ? freq * std::min(knobs.c0, 12000) / 1000000 : chunk0Delay) +
+                            freq * phaseUs / 1000000;
     const int64_t chunk0 = oldTiming && !early ? grid + period : grid + c0Delay;
     const uint32_t vts = early ? ts - (uint32_t)((period - c0Delay) * 1000000 / freq) : ts;
     const int64_t vfmtDue = oldTiming ? chunk0 : grid + vfmtDelay;
@@ -436,7 +468,9 @@ void Streamer::Run() {
       } else {
         blockedTicks = 0;
       }
-      const int gapNow = knobs.gap >= 0 ? knobs.gap : idrGap;
+      // While the send phase moves (pad refusing everything), an IDR every
+      // 6 frames: ~3 tries at each phase instead of one (small IDRs).
+      const int gapNow = knobs.gap >= 0 ? knobs.gap : (sweeping && session_.TxDelayUs() < 3000 ? std::min(idrGap, 6) : idrGap);
       bool idr = !inited;
       if (idr_ && sinceIdr >= gapNow) idr = true;
       if (idr && inited && knobs.hold > 0 && !holdDone) {
@@ -551,8 +585,20 @@ void Streamer::Run() {
       // -55 dBm the frames shrink with the signal (-60: 70 %, -65: 40 %).
       const int rssi = session_.StationRssi();
       const double signalScale = rssi < 0 && rssi < -55 ? std::clamp(1.0 - (-55 - rssi) * 0.06, 0.4, 1.0) : 1.0;
-      const double linkScale =
-          std::min(signalScale, std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.25, 1.0));
+      // The firmware aggregates its frames to the pad only ~5 s after the
+      // association (A-MPDU 1 of 1 until then, 2026-11-23 19:24:53 and
+      // 19:26:45): each packet then costs ~1.2 ms instead of ~0.45, and big
+      // frames queued up to 9 ms on average (48 ms max), came late, and the
+      // pad refused them for 3 s (and the IDRs answering it loaded the link
+      // more). Small frames until then (the picture refines over the next
+      // frames anyway), back to full over 1 s.
+      constexpr int kStartFrames = 360, kRampFrames = 60;
+      const double startScale = frameNo < kStartFrames ? 0.15
+                                : frameNo < kStartFrames + kRampFrames
+                                    ? 0.15 + 0.85 * (frameNo - kStartFrames) / kRampFrames
+                                    : 1.0;
+      const double linkScale = std::min({startScale, signalScale,
+                                         std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.15, 1.0)});
       linkScalePct = (int)(linkScale * 100 + 0.5);
       encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
       const double frameCap = knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0;

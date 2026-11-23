@@ -395,9 +395,11 @@ void Session::SetSensorBar(bool on) { Generic(5, 0x01, {(uint8_t)(on ? 1 : 0)});
 // (Service 4 method 0x01 payload 6, used before, is a deeper off: no wake on
 // WLAN, HOME only blinks the power LED red, only the power button works.)
 void Session::PowerOff() { Generic(4, 0x1a, {}, nullptr, 0x42); }
+// Display and sound on are payload ff, as the console (decrypted capture,
+// HOME Menu screen off / on): the pad refuses 01 for the sound.
 void Session::SetDisplay(bool on, Reply cb) {
-  Generic(5, 0x08, {(uint8_t)(on ? 1 : 0)}, std::move(cb));
-  Generic(5, 0x0a, {(uint8_t)(on ? 1 : 0)});
+  Generic(5, 0x08, {(uint8_t)(on ? 0xff : 0)}, std::move(cb));
+  Generic(5, 0x0a, {(uint8_t)(on ? 0xff : 0)});
 }
 void Session::SetMicrophone(bool on) {
   loop_.Post([this, on] { uvc_[4] = on ? 1 : 0; });
@@ -846,6 +848,8 @@ void Session::DiagCut(int ms, bool videoOnly, int mode) {
   (videoOnly ? videoCutUntilMs : blackoutUntilMs) = NowMs() + ms;
   Log(std::format("diagnostics: {} cut for {} ms", videoOnly ? "video" : "everything", ms));
 }
+
+bool Session::DiagCutting() const { return NowMs() < blackoutUntilMs || NowMs() < videoCutUntilMs; }
 
 void Session::DiagCommand(const std::string& line) {
   unsigned svc = 0, meth = 0, flags = 0x40;

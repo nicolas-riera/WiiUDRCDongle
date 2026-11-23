@@ -36,7 +36,7 @@ constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI a
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
-                   kTimerDisplayKick = 6, kTimerDiagShell = 7;
+                   kTimerDiagShell = 7;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
@@ -175,12 +175,9 @@ void Controller::Start(const ui::WiiAssets& assets) {
       dongle_->session().SetDisplay(on, [this, on](bool ok, const auto& r) {
         Log(std::format("GamePad: display {} -> {} ({} bytes)", on ? "on" : "off", ok ? "ok" : "failed", r.size()));
       });
-      // Back on, the pad's decoder never takes a frame again (it asks for
-      // key frames and refuses them all until a reconnection; 2026-11-23
-      // 18:17:07, 18:17:25): reconnect it right away (~130 ms, the mode
-      // resumes), instead of after 1.5 s of refusals and an error.
-      // (Once the display command had time to land.)
-      if (on) SetTimer(hwnd_, kTimerDisplayKick, 150, nullptr);
+      // Back on, a key frame right away (the pad may refuse frames for a
+      // while then: the streamer moves its send phase until it takes them).
+      if (on) dongle_->video().RequestIdr();
     }
   };
   h.saveBrightness = [this](int level) {
@@ -586,6 +583,21 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           Log("diagnostics: pad input " + c);
           if (c == "home") shell_->GoHome();
           else if (c == "power") shell_->ToggleSleep();          // POWER click
+          else if (c == "cmd" && diagShell_.size() >= 3 && dongle_) {  // cmd SVC METH HEX|-
+            std::string line = diagShell_[0] + " " + diagShell_[1] + " " + diagShell_[2];
+            diagShell_.erase(diagShell_.begin(), diagShell_.begin() + 3);
+            dongle_->session().DiagCommand(line);
+          } else if (c == "blackout" && dongle_) {  // blackout MS: nothing sent (video, audio)
+            dongle_->session().DiagCut((int)num(), false);
+          } else if (c == "vcut" && dongle_) {  // vcut MS: video dropped
+            dongle_->session().DiagCut((int)num(), true);
+          } else if (c == "kick" && dongle_) {
+            dongle_->session().KickPad();
+          } else if (c == "idr" && dongle_) {
+            dongle_->video().RequestIdr();
+          } else if (c == "vreset" && dongle_) {  // video sequence back to 0, init flag
+            dongle_->session().DiagResetVideo();
+          }
           else if (c == "aod0" || c == "aod1") shell_->SetAod(c == "aod1");  // (not saved)
           else if (c == "a") shell_->OnButtons(drc::BTN_A, 0);
           else if (c == "b") shell_->OnButtons(drc::BTN_B, 0);
@@ -682,13 +694,6 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             shell_->SetDebugLabel(std::format(L"{} · A+V +{} ms", stepIdx, st.lead / 1000));
             Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
           }
-        }
-      } else if (w == kTimerDisplayKick) {
-        KillTimer(hwnd_, kTimerDisplayKick);
-        if (dongle_ && dongle_->session().active() && !displayOff_) {
-          Log("GamePad: display back on, reconnecting it (its decoder stays stuck after the LCD was off)");
-          dongle_->video().lastKickMs_ = GetTickCount64();  // (turned on again if it leaves for good)
-          dongle_->session().KickPad();
         }
       } else if (w == kTimerWake) {
         // The pad may only listen now and then while off (and not at all for

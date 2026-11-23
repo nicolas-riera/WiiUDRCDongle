@@ -28,9 +28,10 @@ constexpr int kDropStepS = 20;          // the displayed percentage drops 1 poin
 
 int64_t Now() { return (int64_t)time(nullptr); }
 
-// Percentage range each 3-bit level can stand for (very low .. full).
+// Percentage range each 3-bit level can stand for (very low .. full). The
+// pad's own warnings: level 3 (red LED) is ~15 %, level 2 (blinking) ~5 %.
 void Band(int level, int* lo, int* hi) {
-  static const int kLo[] = {0, 0, 0, 8, 25, 45, 70}, kHi[] = {100, 100, 15, 35, 60, 85, 100};
+  static const int kLo[] = {0, 0, 0, 5, 15, 45, 70}, kHi[] = {100, 100, 5, 15, 60, 85, 100};
   level = std::clamp(level, 0, 6);
   *lo = kLo[level];
   *hi = kHi[level];
@@ -167,6 +168,9 @@ BatteryView BatteryTracker::Update(uint8_t level, uint8_t raw, uint8_t power) {
           rawEma_ += inflated;
         }
         pct_ = p;
+      } else if (pct_ > hi) {
+        pct_ = hi;  // the pad's level says lower (its red LED came on: 15 %, blinking: 5 %)
+        lastDropT_ = now;
       } else if (!settling) {
         int target = std::clamp(std::min(pct_, p), lo, hi);
         if (target > pct_) {

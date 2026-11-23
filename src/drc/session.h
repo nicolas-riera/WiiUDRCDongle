@@ -126,7 +126,13 @@ class Session {
   // Diagnostics: nothing goes out (video, audio) until this tick (ms), like a radio stall.
   std::atomic<int64_t> blackoutUntilMs{0};
   std::atomic<int64_t> videoCutUntilMs{0};  // diagnostics: video packets dropped until then
+  bool DiagCutting() const;  // a diagnostics cut drops video packets now
   void DiagCut(int ms, bool videoOnly, int mode = 0);
+  void DiagResetVideo() {  // diagnostics: vstrm sequence back to 0, next frame flagged init
+    std::lock_guard l(videoMutex_);
+    vstrmSeq_ = 0;
+    vstrmInit_ = false;
+  }
   std::atomic<int> cutState_{0};
   std::atomic<int> diagExt{0};
   std::atomic<int64_t> videoCutNoSeqUntilMs_{0};
