@@ -322,6 +322,9 @@ void Streamer::Run() {
     const int64_t grid = std::min(next, tick);
     if (uint64_t rc = session_.idrRequests; rc != lastReqCount) {
       lastReqCount = rc;
+      // A camera switch's pause ends when the pad asks for its IDR: its
+      // decoder has restarted then (see HoldWindow).
+      if (const int64_t ms = (int64_t)GetTickCount64(); ms < holdTo_) holdTo_ = ms;
       // Where the pad's vsync falls in our period (its requests go out at
       // its vsyncs): receive TSF vs this tick's grid TSF, modulo a period.
       if (uint64_t rt = session_.lastIdrReqTsf; rt) {

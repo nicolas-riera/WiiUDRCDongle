@@ -39,11 +39,11 @@ class Streamer {
     idrFrom_ = now + fromMs;
     idrTo_ = now + toMs;
   }
-  // No frame from `fromMs` to `toMs` from now: the pad's camera switching
-  // reconfigures its codec at some moment in there; a frame being decoded
-  // then comes out as garbage (a shifted band, coloured mush) and its
-  // decoder loses the reference picture. Without a frame it keeps showing
-  // the last one (and asks for an IDR if it needs one).
+  // No frame from `fromMs` to `toMs` from now, or until the pad asks for an
+  // IDR: a camera switch restarts its decoder (it asks for an IDR 60-90 ms
+  // after the command, with the console too, 2026-11-23 22:50); a frame
+  // decoded meanwhile came out as garbage (a shifted band, coloured mush).
+  // Without a frame it keeps showing the last one; the IDR follows at once.
   void HoldWindow(int fromMs, int toMs) {
     const int64_t now = GetTickCount64();
     holdFrom_ = now + fromMs;

@@ -100,15 +100,6 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
       0x00, 0x01, 0x00, 0x02, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
       0x40, 0x40, 0x03, 0x00, 0x2d, 0x00, 0x00, 0x01, 0x80, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00};
   std::copy(std::begin(kConsoleUvc), std::end(kConsoleUvc), uvc_.begin());
-  // Byte 16, the camera's power line frequency (anti-flicker), at 2 from the
-  // start and never changed: with 1 the picture's brightness jumped 16-18
-  // times in 30 s under the user's lights (France, 50 Hz mains), with 2
-  // once; 0 stops the camera. And each change of it resets the pad's display
-  // timing: its vsync jumps, it refuses frames ~0.5 s, the screen flashes
-  // (black, or a band of green garbage). Switching the camera with it was
-  // the flash at each camera on / off; the other bytes (power 15, exposure
-  // 17, 14, 36, 37) switch it without (step by step, 2026-11-23 22:09).
-  uvc_[16] = 2;
   ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     Record(PAD_CMD, PORT_CMD, p, n);
@@ -309,7 +300,26 @@ void Session::Generic(uint8_t service, uint8_t method, const Bytes& payload, Rep
 
 void Session::SendUvcUac() {
   if (!active_) return;
-  Query(Q_UVCUAC, Bytes(uvc_.begin(), uvc_.end()), nullptr);
+  // The pad answers with its own state, as the console's capture shows
+  // (2026-11-23 22:50): microphone volumes, and while its camera runs the
+  // exposure and white balance its automatic control settled on; the console
+  // copies them into its next command (bytes 6-9, 20-23, 40-43). Sending
+  // fixed values instead set them back every second: the camera's picture
+  // pumped (flicker) and its white balance never settled.
+  Query(Q_UVCUAC, Bytes(uvc_.begin(), uvc_.end()), [this](bool ok, const Bytes& r) {
+    if (ok && r.size() >= 12) {
+      std::copy(r.begin(), r.begin() + 4, uvc_.begin() + 6);
+      std::copy(r.begin() + 4, r.begin() + 8, uvc_.begin() + 20);
+      std::copy(r.begin() + 8, r.begin() + 12, uvc_.begin() + 40);
+    }
+    // The second step of a camera switch goes once the first is answered.
+    if (camStep2_ >= 0 && active_) {
+      uvc_[17] = (uint8_t)camStep2_;
+      camStep2_ = -1;
+      loop_.Cancel(uvcTimer_);
+      SendUvcUac();
+    }
+  });
   uvcTimer_ = loop_.After(1s, [this] { SendUvcUac(); });
 }
 
@@ -434,44 +444,46 @@ void Session::SetMicrophone(bool on) {
 // pad's codec away from its decoder, whose reference picture is then lost
 // (the frames after showed a green garbage band, then it asked for an IDR
 // ~200 ms later); the caller sends IDRs right after.
+// Camera on / off as the console does it (capture of Mii Maker taking a
+// photo, 2026-11-23 22:50): on, it reads then sets the pad's service 4
+// value 8 (0x00020fbc; the pad says 0x000207de before the first time), then
+// UVC/UAC byte 16 0 -> 1, and once the pad has answered (~60 ms) byte 17
+// 1 -> 0; off, 16 1 -> 0 then 17 0 -> 1. Bytes 14, 15, 36 and 37 stay as
+// they are (switching those too, and 16 to 2, reset the pad's display: a
+// black flash, then a freeze of its software now and then).
 void Session::SetCamera(bool on) {
   loop_.Post([this, on] {
-    const bool change = uvc_[14] != (on ? 1 : 0);
-    uvc_[14] = on ? 1 : 0;
-    uvc_[15] = on ? 1 : 0;
-    // (Not byte 16: set once for good, see the constructor.)
-    uvc_[17] = on ? 0 : 1;
-    uvc_[36] = on ? 1 : 0;
-    uvc_[37] = on ? 1 : 0;
-    if (change) {
+    if ((uvc_[16] != 0) == on) return;
+    {
       std::lock_guard l(videoMutex_);
       camLastSeq_ = -1;  // (a new camera stream)
     }
-    if (change && active_) {
+    auto first = [this, on] {
+      uvc_[16] = on ? 1 : 0;
+      camStep2_ = on ? 0 : 1;
+      if (!active_) {
+        uvc_[17] = (uint8_t)camStep2_;
+        camStep2_ = -1;
+        return;
+      }
       loop_.Cancel(uvcTimer_);
       SendUvcUac();
+    };
+    if (on && active_) {
+      Generic(4, 0x09, {}, [this, first](bool, const Bytes& r) {
+        std::string h;
+        for (uint8_t c : r) h += std::format("{:02x} ", c);
+        Log("camera: pad value 4/8 was " + h);
+        Generic(4, 0x08, {0x00, 0x02, 0x0f, 0xbc}, [first](bool, const Bytes&) { first(); });
+      });
+    } else {
+      first();
     }
   });
 }
-// The pad's camera sends a key frame when its exposure goes from automatic
-// to manual (byte 17 1 -> 0, seen 2026-11-23 21:31-21:32, also a power
-// frequency change); it sends none by itself (1 in 29 s). Manual for a
-// moment, then back.
-void Session::RequestCameraKeyFrame() {
-  loop_.Post([this] {
-    if (!active_ || !uvc_[14] || NowMs() - lastCamKeyReq_ < 1500) return;
-    lastCamKeyReq_ = NowMs();
-    uvc_[17] = 1;
-    loop_.Cancel(uvcTimer_);
-    SendUvcUac();
-    loop_.After(std::chrono::milliseconds(250), [this] {
-      if (!uvc_[14]) return;
-      uvc_[17] = 0;
-      loop_.Cancel(uvcTimer_);
-      SendUvcUac();
-    });
-  });
-}
+// (No key frame request: the console makes none, and the one we had, byte
+// 17 back to 1 for a moment, is half of switching the camera off.)
+void Session::RequestCameraKeyFrame() {}
 void Session::DiagUvc(int index, int value) {
   if (index < 0 || index >= (int)uvc_.size()) return;
   loop_.Post([this, index, value] {

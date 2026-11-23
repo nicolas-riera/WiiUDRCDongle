@@ -513,12 +513,11 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         dongle_->session().SetMicrophone(rec);
         dongle_->session().SetCamera(cam);
         if (cam != padCamOn_) {
-          // The pad reconfigures its codec 50-150 ms after the command: no
-          // video frame meanwhile (a frame decoded then came out as a band of
-          // the picture shifted, or coloured mush, and IDRs all along cost
-          // quality the user saw, 2026-11-23 22:12-22:30).
+          // The pad restarts its decoder 60-90 ms after the command (it asks
+          // for an IDR then, with the console too): no video frame until it
+          // asks (200 ms at most), then the IDR (see HoldWindow).
           padCamOn_ = cam;
-          dongle_->video().HoldWindow(0, 250);
+          dongle_->video().HoldWindow(0, 200);
         }
       }
       SetPrivacy(cam, rec);

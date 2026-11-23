@@ -289,6 +289,7 @@ private:
   std::map<uint16_t, Bytes> camPackets_;
   int camFirst_ = -1, camLastSeq_ = -1;
   int64_t lastCamKeyReq_ = 0;
+  int camStep2_ = -1;  // byte 17's value to send once the pad answered the first step of a camera switch
   uint8_t camFrameNum_ = 0;
   // Diagnostics: silences in what the pad sends (input, mic, camera), logged
   // when they end, to tell a radio drop (all three) from the pad pausing its
