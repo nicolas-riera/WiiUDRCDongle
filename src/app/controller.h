@@ -78,6 +78,7 @@ class Controller {
   // offline: for --screenshots and previews (no log, no virtual mic / webcam:
   // the running app's must not be touched).
   explicit Controller(bool offline = false);
+  void Log(const std::string& s);
   ~Controller();
 
   void Start(const ui::WiiAssets& assets);  // after the UI is up
@@ -172,7 +173,6 @@ class Controller {
   void Changed();
   void PlaySfx(pad::Sfx s);
   std::filesystem::path FirmwareDir() const;
-  void Log(const std::string& s);
   bool rawTouchPrev_ = false;  // RX thread, diagnostics
 
   HWND hwnd_ = nullptr;
@@ -226,6 +226,7 @@ class Controller {
   std::atomic<bool> displayOff_{false};  // LCD off by command (sleep without AOD)
   std::atomic<bool> rumble_{false};
   bool camInUse_ = false, micInUse_ = false;
+  bool padCamOn_ = false;  // camera asked of the pad
   // Synthesized chimes (battery alerts have no Wii U sound): mixed into the
   // pad's audio (or the emulator's).
   std::mutex chimeMutex_;

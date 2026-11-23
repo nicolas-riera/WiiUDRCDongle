@@ -56,6 +56,7 @@ void CameraHost::Run() {
   CameraDecoder dec(log_);
   std::vector<uint8_t> nv12;
   bool waitIdr = false;
+  uint64_t waitSince = 0, askedAt = 0;
   for (;;) {
     bool present;
     std::deque<PadFrame> frames;
@@ -65,6 +66,19 @@ void CameraHost::Run() {
       if (stop_) break;
       present = wantPresent_;
       frames.swap(padFrames_);
+    }
+    const uint64_t nowMs = GetTickCount64();
+    if (lost_.exchange(false) && !waitIdr) {
+      waitIdr = true;
+      waitSince = askedAt = nowMs;
+      if (onNeedKeyFrame) onNeedKeyFrame();
+    }
+    if (waitIdr && nowMs - askedAt > 1500) {
+      // Still none: ask again; after 4 s decode on anyway (a damaged picture
+      // that moves beats a still one).
+      askedAt = nowMs;
+      if (nowMs - waitSince > 4000) waitIdr = false;
+      else if (onNeedKeyFrame) onNeedKeyFrame();
     }
     for (auto& f : frames) {
       if (f.idr && log_) log_(std::format("camera: key frame ({} bytes)", f.data.size()));

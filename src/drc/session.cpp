@@ -416,14 +416,46 @@ void Session::SetMicrophone(bool on) {
 // (auto exposure?) cleared, on top of the console's state; the pad then
 // streams 640x480 at 29.97 Hz (found 2026-11-23 20:37; enable and power
 // alone, or 17 / 37 alone, give nothing). Off: the console's values.
+// Sent at once (not at the next 1 s send): switching the camera takes the
+// pad's codec away from its decoder, whose reference picture is then lost
+// (the frames after showed a green garbage band, then it asked for an IDR
+// ~200 ms later); the caller sends IDRs right after.
 void Session::SetCamera(bool on) {
   loop_.Post([this, on] {
+    const bool change = uvc_[14] != (on ? 1 : 0);
     uvc_[14] = on ? 1 : 0;
     uvc_[15] = on ? 1 : 0;
     uvc_[16] = on ? 1 : 0;
     uvc_[17] = on ? 0 : 1;
     uvc_[36] = on ? 1 : 0;
     uvc_[37] = on ? 1 : 0;
+    if (change) {
+      std::lock_guard l(videoMutex_);
+      camLastSeq_ = -1;  // (a new camera stream)
+    }
+    if (change && active_) {
+      loop_.Cancel(uvcTimer_);
+      SendUvcUac();
+    }
+  });
+}
+// The pad's camera sends a key frame when its exposure goes from automatic
+// to manual (byte 17 1 -> 0, seen 2026-11-23 21:31-21:32, also a power
+// frequency change); it sends none by itself (1 in 29 s). Manual for a
+// moment, then back.
+void Session::RequestCameraKeyFrame() {
+  loop_.Post([this] {
+    if (!active_ || !uvc_[14] || NowMs() - lastCamKeyReq_ < 1500) return;
+    lastCamKeyReq_ = NowMs();
+    uvc_[17] = 1;
+    loop_.Cancel(uvcTimer_);
+    SendUvcUac();
+    loop_.After(std::chrono::milliseconds(250), [this] {
+      if (!uvc_[14]) return;
+      uvc_[17] = 0;
+      loop_.Cancel(uvcTimer_);
+      SendUvcUac();
+    });
   });
 }
 void Session::DiagUvc(int index, int value) {
@@ -1009,27 +1041,43 @@ void Session::OnVstrm(const uint8_t* p, size_t n) {
   bool idr = false;
   for (int i = 8; i < 16; ++i)
     if (p[i] == 0x80) idr = true;
-  std::lock_guard l(videoMutex_);
-  if (begin) {
-    camPackets_.clear();
-    camFirst_ = seq;
-  }
-  if (camFirst_ < 0) return;
-  camPackets_[seq] = Bytes(p + 16, p + 16 + sz);
-  if (!end) return;
-  Bytes frame;
-  for (int s = camFirst_;; s = (s + 1) % 1024) {
-    auto it = camPackets_.find((uint16_t)s);
-    if (it == camPackets_.end()) {
-      camFirst_ = -1;
-      ++cameraFramesLost;
-      return;  // incomplete
+  // A frame missing a packet, or a frame missing altogether (its first
+  // packet's seq not following the last frame's end), breaks the pad's P
+  // frame chain: the next ones decode against a picture we don't have.
+  bool lost = false;
+  {
+    std::lock_guard l(videoMutex_);
+    if (begin) {
+      if (camLastSeq_ >= 0 && seq != (camLastSeq_ + 1) % 1024 && !idr) lost = true;
+      camPackets_.clear();
+      camFirst_ = seq;
     }
-    frame.insert(frame.end(), it->second.begin(), it->second.end());
-    if (s == seq) break;
+    if (camFirst_ >= 0) {
+      camPackets_[seq] = Bytes(p + 16, p + 16 + sz);
+      if (end) {
+        Bytes frame;
+        bool complete = true;
+        for (int s = camFirst_;; s = (s + 1) % 1024) {
+          auto it = camPackets_.find((uint16_t)s);
+          if (it == camPackets_.end()) {
+            complete = false;
+            break;
+          }
+          frame.insert(frame.end(), it->second.begin(), it->second.end());
+          if (s == seq) break;
+        }
+        camFirst_ = -1;
+        camLastSeq_ = seq;
+        if (!complete) lost = true;
+        else if (!lost && onCameraFrame) onCameraFrame(frame, idr);
+        else if (lost && idr && onCameraFrame) onCameraFrame(frame, idr), lost = false;
+      }
+    }
   }
-  camFirst_ = -1;
-  if (onCameraFrame) onCameraFrame(frame, idr);
+  if (lost) {
+    ++cameraFramesLost;
+    if (onCameraFrameLost) onCameraFrameLost();
+  }
 }
 
 }  // namespace drc

@@ -334,6 +334,7 @@ void Streamer::Run() {
         sweepStep = 0;
         lastPhaseStep = tick;
         phaseTargetUs = wrap(reqPhaseUs - 600 - baseUs);
+        if (phaseTargetUs > 16683 - 1200) phaseTargetUs = 0;  // (just before the grid: 0 is in the window, a period later costs a frame of latency)
         phaseUs = phaseTargetUs;
         ++phaseSteps;
         session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms",
@@ -344,7 +345,7 @@ void Streamer::Run() {
         // Its vsync moved (its display restarted: turned back on): aim again.
         lastPhaseStep = tick;
         sweepStep = 0;
-        phaseTargetUs = phaseUs = fresh;
+        phaseTargetUs = phaseUs = fresh > 16683 - 1200 ? 0 : fresh;
         ++phaseSteps;
         session_.LogLine(std::format("video: pad vsync moved to +{:.2f} ms: send phase +{:.2f} ms", reqPhaseUs / 1000.0,
                                      phaseUs / 1000.0));
@@ -522,6 +523,7 @@ void Streamer::Run() {
       const int gapNow = knobs.gap >= 0 ? knobs.gap : (sweeping && session_.TxDelayUs() < 3000 ? std::min(idrGap, 6) : idrGap);
       bool idr = !inited;
       if (idr_ && sinceIdr >= gapNow) idr = true;
+      if (const int64_t ms = (int64_t)GetTickCount64(); ms >= idrFrom_ && ms < idrTo_) idr = true;
       if (idr && inited && knobs.hold > 0 && !holdDone) {
         holdDone = true;
         quietTicks = knobs.hold - 1;

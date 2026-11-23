@@ -27,6 +27,11 @@ class CameraHost {
   void PushFrame(const uint8_t* nv12, int width, int height);
   // A camera frame as the pad sends it (any thread): decoded on its thread.
   void PushPadFrame(std::vector<uint8_t> frame, bool idr);
+  // A pad frame was lost: the picture holds still until the next key frame
+  // (asked for by the caller), rather than decoding against a missing one.
+  void PadFrameLost() { lost_ = true; }
+  // Called (from its thread) while it waits for a key frame, every 1.5 s.
+  std::function<void()> onNeedKeyFrame;
   // Called (from its thread) when an app starts / stops using the camera.
   std::function<void(bool inUse)> onUsage;
   bool inUse() const { return inUse_; }
@@ -38,7 +43,7 @@ class CameraHost {
   std::mutex mutex_;
   std::condition_variable cv_;
   bool stop_ = false, wantPresent_ = false;
-  std::atomic<bool> inUse_{false};
+  std::atomic<bool> inUse_{false}, lost_{false};
   std::atomic<void*> cam_{nullptr};  // VirtualCamera*, while started
   struct PadFrame {
     std::vector<uint8_t> data;

@@ -589,6 +589,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WiiUDRCDongle.App");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND other = FindWindowW(kAppClass, nullptr);
+    if (other && args.find(L"--quit") != std::wstring::npos) {  // clean exit (cable put back, webcam removed)
+      DWORD pid = 0;
+      GetWindowThreadProcessId(other, &pid);
+      HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+      PostMessageW(other, WM_CLOSE, 0, 0);
+      if (h) WaitForSingleObject(h, 10000), CloseHandle(h);
+      return 0;
+    }
     if (other && args.find(L"--wake") != std::wstring::npos) PostMessageW(other, kMsgWake, 0, 0);
     else if (other && args.find(L"--pad-off") != std::wstring::npos) PostMessageW(other, kMsgPadOff, 0, 0);
     else if (other && args.find(L"--emulator") != std::wstring::npos) PostMessageW(other, kMsgEmulator, 0, 0);
@@ -648,6 +656,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     DispatchMessageW(&msg);
   }
   WTSUnRegisterSessionNotification(hwnd);
+  g_app.ctl->Log("quit requested");
   g_app.ctl->onStatusChanged = nullptr;
   g_app.emulator.reset();
   g_app.settings.reset();

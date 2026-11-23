@@ -34,6 +34,7 @@ constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / pr
 constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
+constexpr UINT kMsgCamKey = WM_APP + 16;     // the webcam waits for a key frame from the pad
 constexpr UINT kMsgStick = WM_APP + 15;      // left stick moved (battery graph scrolling)
 constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
@@ -132,6 +133,7 @@ Controller::Controller(bool offline) {
     mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
     cam_ = std::make_unique<win::CameraHost>([this](const std::string& s) { Log(s); });
     cam_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
+    cam_->onNeedKeyFrame = [this] { PostMessageW(hwnd_, kMsgCamKey, 0, 0); };
   }
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
@@ -435,9 +437,11 @@ void Controller::StopDuplicate() {
 }
 
 void Controller::Shutdown() {
+  Log("quitting");
   StopDuplicate();
   mic_.reset();  // (the cable back as it was)
   cam_.reset();  // (the webcam removed)
+  Log("quitting: cable and webcam put back");
   animStop_ = true;
   if (animWake_) SetEvent(animWake_);
   if (animThread_.joinable()) animThread_.join();
@@ -508,12 +512,23 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       if (dongle_ && dongle_->session().active()) {
         dongle_->session().SetMicrophone(rec);
         dongle_->session().SetCamera(cam);
+        if (cam != padCamOn_) {
+          // The pad's decoder loses its reference picture when the camera
+          // switches, 130-175 ms after the command (it asked for an IDR then,
+          // 2026-11-23 20:53): only IDRs from 80 to 350 ms, so the first
+          // frame after the switch is one and nothing decodes against garbage.
+          padCamOn_ = cam;
+          dongle_->video().IdrWindow(80, 350);
+        }
       }
       SetPrivacy(cam, rec);
       break;
     }
     case kMsgVolume:
       ApplyPcAudioRoute();
+      break;
+    case kMsgCamKey:
+      if (dongle_ && dongle_->session().active()) dongle_->session().RequestCameraKeyFrame();
       break;
     case kMsgStick:
       stickPosted_ = false;
@@ -1072,8 +1087,10 @@ void Controller::OnPadConnected() {
   }
   if (cam_) {
     dongle_->session().onCameraFrame = [this](const std::vector<uint8_t>& f, bool idr) { cam_->PushPadFrame(f, idr); };
+    dongle_->session().onCameraFrameLost = [this] { cam_->PadFrameLost(); };
     cam_->SetPadPresent(true);
-    dongle_->session().SetCamera(cam_->inUse());
+    padCamOn_ = cam_->inUse();
+    dongle_->session().SetCamera(padCamOn_);
   }
   // Diagnostics: DRC_MIC_DUMP=path records the pad's microphone (raw s16), so
   // what the pad's speaker plays can be checked without a listener.
@@ -1311,6 +1328,8 @@ void Controller::RefreshPadStatus(bool periodic) {
     lastTxHist_ = hist;
     uint64_t bytes = v.bytesSent - lastStreamBytes_;
     lastStreamBytes_ = v.bytesSent;
+    if (const uint64_t lost = dongle_->session().cameraFramesLost.exchange(0); lost)
+      Log(std::format("camera: {} frames lost on the way (a packet missing)", lost));
     Log(std::format("flux : débit {} kbit/s, image max {} o, tranche max {} o", bytes * 8 / 5000,
                     v.maxFrameBytes.exchange(0), v.maxChunkBytes.exchange(0)));
     Log(std::format("flux : {} envoyées, {} encodées, {} IDR ({} ignorées), {} demandes IDR, encodage max {} µs, "

@@ -57,6 +57,7 @@ class Session {
   std::function<void()> onIdrRequest;
   std::function<void(const int16_t* pcm, size_t samples, int rate, bool mono)> onMic;
   std::function<void(const Bytes& annexB, bool idr)> onCameraFrame;
+  std::function<void()> onCameraFrameLost;  // (radio RX thread)
   std::function<void(const DeviceInfo&)> onDeviceInfo;
   std::function<void()> onTimeout;  // no input for a while
 
@@ -71,6 +72,7 @@ class Session {
   void SetDisplay(bool on, Reply cb = nullptr);
   void SetMicrophone(bool on);           // via UVC/UAC state
   void SetCamera(bool on);
+  void RequestCameraKeyFrame();  // (at most every 1.5 s)
   void DiagUvc(int index, int value);   // diagnostics: one byte of the UVC/UAC state
   void SetVibration(bool on);            // through the astrm vibrate flag
   void SetTvRemoteIds(const std::array<uint8_t, 5>& id1, const std::array<uint8_t, 5>& id2);
@@ -281,7 +283,8 @@ private:
   std::atomic<bool> replaying_{false};
   std::thread replayThread_;
   std::map<uint16_t, Bytes> camPackets_;
-  int camFirst_ = -1;
+  int camFirst_ = -1, camLastSeq_ = -1;
+  int64_t lastCamKeyReq_ = 0;
   uint8_t camFrameNum_ = 0;
 };
 

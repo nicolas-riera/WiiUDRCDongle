@@ -135,9 +135,9 @@ void VirtualMic::Push(const int16_t* pcm, size_t samples, int rate) {
   buf_.insert(buf_.end(), pcm, pcm + samples);
   pushed_ += samples;
   for (size_t i = 0; i < samples; ++i) peak_ = std::max(peak_, std::abs((int)pcm[i]));
-  // More than 200 ms queued (the reader stopped, or the pad's clock runs
-  // ahead): keep the last 60 ms.
-  const size_t maxQ = (size_t)rate / 5, keep = (size_t)rate * 6 / 100;
+  // More than 100 ms queued (the reader stopped, or the pad's clock runs
+  // ahead): keep the last 40 ms.
+  const size_t maxQ = (size_t)rate / 10, keep = (size_t)rate * 4 / 100;
   if (buf_.size() > maxQ) buf_.erase(buf_.begin(), buf_.end() - keep);
 }
 
@@ -230,6 +230,13 @@ void VirtualMic::Run() {
         loggedMissing = !found_;
       }
 
+      // On, but an endpoint got disabled meanwhile (by hand, or another
+      // program): on again (the states are read every 3 s).
+      if (present && enabled && found_ && (in.state != DEVICE_STATE_ACTIVE || out.state != DEVICE_STATE_ACTIVE) &&
+          now - lastFind < 100) {
+        Log("virtual mic: the cable was disabled meanwhile, on again");
+        enabled = false;
+      }
       if (present && !enabled && found_) {
         // Pad here: both endpoints on, remembering which ones were off.
         for (Endpoint* e : {&in, &out}) {
@@ -240,7 +247,7 @@ void VirtualMic::Run() {
         saveRestore();
         enabled = true;
         lastFind = 0;  // (states changed)
-        Log(std::format("virtual mic: cable on for the GamePad ({} endpoint(s) were disabled)", toRestore.size()));
+        Log(std::format("virtual mic: cable on for the GamePad ({} endpoint(s) to disable again when it leaves)", toRestore.size()));
         continue;
       }
       // Gone for 15 s (short reconnections keep the cable for the apps using it).
@@ -267,7 +274,7 @@ void VirtualMic::Run() {
         // (Windows converts 16 kHz mono to the cable's format.)
         if (SUCCEEDED(hr))
           hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-                                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0,
+                                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 300000, 0,
                                   &wf, nullptr);
         if (SUCCEEDED(hr)) hr = client->GetBufferSize(&bufFrames);
         if (SUCCEEDED(hr)) hr = client->GetService(IID_PPV_ARGS(&render));
@@ -286,15 +293,16 @@ void VirtualMic::Run() {
         UINT32 padding = 0;
         HRESULT hr = client->GetCurrentPadding(&padding);
         if (SUCCEEDED(hr)) {
-          // Keep ~40 ms in the device buffer; silence when the pad's packets
-          // are late (after 48 ms queued again, back to its sound).
+          // Keep ~20 ms in the device buffer; silence when the pad's packets
+          // are late (after 32 ms queued again, back to its sound). (40 + 48
+          // ms before: the user heard the latency.)
           std::vector<int16_t> chunk;
           {
             std::lock_guard l(mutex_);
-            const UINT32 target = (UINT32)rate_ * 40 / 1000;
+            const UINT32 target = (UINT32)rate_ * 20 / 1000;
             UINT32 want = padding < target ? target - padding : 0;
             want = std::min(want, bufFrames - padding);
-            if (!primed && buf_.size() >= (size_t)rate_ * 48 / 1000) primed = true;
+            if (!primed && buf_.size() >= (size_t)rate_ * 32 / 1000) primed = true;
             if (primed && buf_.empty()) primed = false;
             const size_t take = primed ? std::min<size_t>(want, buf_.size()) : 0;
             chunk.assign(buf_.begin(), buf_.begin() + take);
