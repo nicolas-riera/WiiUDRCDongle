@@ -555,7 +555,8 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           }
         }
         // Diagnostics: diag-shell.txt, pad input played one step every 400 ms:
-        // home, a, b, up, down, left, right, tap X Y (pad pixels), snap NAME
+        // home, power, aod0 / aod1 (not saved), a, b, up, down, left, right,
+        // tap X Y (pad pixels), snap NAME
         // (the pad's picture to NAME.png in the app folder), wait.
         if (shell_) {
           auto path = Settings::Dir() / L"diag-shell.txt";
@@ -581,6 +582,8 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           };
           Log("diagnostics: pad input " + c);
           if (c == "home") shell_->GoHome();
+          else if (c == "power") shell_->ToggleSleep();          // POWER click
+          else if (c == "aod0" || c == "aod1") shell_->SetAod(c == "aod1");  // (not saved)
           else if (c == "a") shell_->OnButtons(drc::BTN_A, 0);
           else if (c == "b") shell_->OnButtons(drc::BTN_B, 0);
           else if (c == "up") shell_->OnButtons(drc::BTN_UP, 0);
@@ -685,8 +688,9 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           dongle_->session().KickPad();
         }
       } else if (w == kTimerWake) {
-        // The pad may only listen now and then while off: a burst every 500 ms
-        // for 30 s, until it connects.
+        // The pad may only listen now and then while off (and not at all for
+        // a while after turning off): a burst every 500 ms for 60 s, until it
+        // connects.
         if (status_.pad == PadState::Connected || !dongle_ || --wakeTries_ <= 0) {
           KillTimer(hwnd_, kTimerWake);
           if (status_.pad != PadState::Connected && wakeTries_ <= 0) Log("GamePad: no answer to the wake frames");
@@ -904,7 +908,9 @@ void Controller::WakePad() {
   }
   Log("GamePad: turning on (wake frames)");
   dongle_->WakePad();
-  wakeTries_ = 60;
+  wakeTries_ = 120;
+  wakeAskedAt_ = GetTickCount64();
+  wakeRetried_ = false;  // (a new request: one automatic retry again)
   SetTimer(hwnd_, kTimerWake, 500, nullptr);
 }
 
@@ -932,6 +938,7 @@ void Controller::OnPadConnected() {
   }
   ULONGLONG now = GetTickCount64();
   bool fresh = !everConnected_ || now - disconnectedAt_ > kFreshAfterMs;
+  padConnectedAt_ = now;
   everConnected_ = true;
   status_.pad = PadState::Connected;
   LoadSounds();
@@ -1055,6 +1062,13 @@ void Controller::OnPadDisconnected() {
   if (dongle_ && dongle_->video().lastKickMs_ && GetTickCount64() - dongle_->video().lastKickMs_ < 15000) {
     Log("GamePad: left right after a forced reconnection, turning it on again");
     WakePad();
+  } else if (dongle_ && wakeAskedAt_ && disconnectedAt_ - wakeAskedAt_ < 90000 &&
+             disconnectedAt_ - padConnectedAt_ < 3000 && !wakeRetried_) {
+    // Turned on from here, it connected and left within a second (2026-11-23
+    // 17:59:33, then ~20 clicks got no answer): once more, by itself.
+    Log("GamePad: left right after being turned on, turning it on again");
+    WakePad();
+    wakeRetried_ = true;
   }
 }
 
@@ -1588,6 +1602,7 @@ DiagSnapshot Controller::Diag(bool rate) {
 }
 
 void Controller::DoPowerAction(pad::PowerAction a) {
+  wakeAskedAt_ = 0;  // (turned off on purpose: no automatic turn-on retry)
   if (emuPad_) {
     static const wchar_t* kSim[] = {L"", L"extinction", L"redémarrage", L"veille", L"veille prolongée",
                                     L"redémarrage (sans le GamePad)"};

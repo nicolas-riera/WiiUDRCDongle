@@ -245,6 +245,8 @@ class Controller {
   bool prevTouch_ = false;
   int touchOff_ = 0, touchOn_ = 0;
   ULONGLONG powerSince_ = 0;  // POWER held since (RX thread)
+  ULONGLONG wakeAskedAt_ = 0, padConnectedAt_ = 0;  // turn-on retry when it leaves at once
+  bool wakeRetried_ = false;
   bool freshInput_ = false;    // next input report is the connection's first (inMutex_)
   int powerStage_ = 0;  // reports without contact since the last touch
   float prevTx_ = 0, prevTy_ = 0;
