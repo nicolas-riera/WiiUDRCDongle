@@ -34,7 +34,7 @@ void Settings::Load() {
   startMode = std::clamp(GetInt(L"startMode", 0), 0, 4);
   aod = GetInt(L"aod", 1) != 0;
   autoSleepMin = std::clamp(GetInt(L"autoSleepMin", 3), 0, 24 * 60);
-  autoOffMin = std::clamp(GetInt(L"autoOffMin", 15), 0, 24 * 60);
+  autoOffMin = std::clamp(GetInt(L"autoOffMin", 30), 0, 24 * 60);
   wakeOnStart = GetInt(L"wakeOnStart", 0) != 0;
   wchar_t buf[MAX_PATH] = {};
   GetPrivateProfileStringW(L"app", L"cemuDir", L"", buf, MAX_PATH, Ini().c_str());

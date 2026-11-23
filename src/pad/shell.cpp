@@ -476,6 +476,8 @@ void Shell::ToggleSleep() {
   else Sleep();
 }
 
+void Shell::NoteInUse() { lastActivity_ = NowMs(); }
+
 void Shell::UserActivity() {
   lastActivity_ = NowMs();
   WakeScreen();
@@ -965,7 +967,8 @@ void Shell::Activate(int id) {
       transAt_ = 0;
       menuOutAt_ = NowMs();
     } else {
-      transMs_ = 320;
+      transMs_ = 360;
+      transForward_ = true;  // like unlocking a phone into an app
     }
     Render();
   } else if (id == kRunChange) {
@@ -1547,14 +1550,21 @@ void Shell::Draw(Canvas& c) {
   // Transition: the previous frame fades out over this one.
   bool trans = false;
   if (transAt_) {
-    float k = (NowMs() - transAt_) / (float)(transMs_ ? transMs_ : kTransMs);
+    float k = TransProgress();
     if (k >= 1 || !snap_) {
       transAt_ = 0;
       transMs_ = 0;
+      transForward_ = false;
       snap_.Reset();  // (never shown again by mistake)
       if (mode_ == Mode::Controller) ApplyBacklight();  // (bright until the fade is done)
     } else {
-      c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k)), trans = true;
+      float e = EaseOut(k);
+      if (transForward_) {  // the old picture grows a little as it goes (moving past)
+        float s = 1 + 0.05f * e;
+        rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {kW / 2, kH / 2}));
+      }
+      c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - e), trans = true;
+      rt_->SetTransform(D2D1::IdentityMatrix());
     }
   }
   // Leaving, or sliding in during a cross-fade: drawn over it, so the slide shows.
@@ -1600,6 +1610,12 @@ void Shell::DrawScene(Canvas& c) {
       c.Fill({0, 0, kW, kH}, pal::kBlack);
       DrawController(c);
       PopZoom();
+    } else if (transForward_ && transAt_) {  // resumed: comes in from slightly smaller
+      float s = 0.96f + 0.04f * EaseOut(TransProgress());
+      c.Fill({0, 0, kW, kH}, pal::kBlack);
+      rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {kW / 2, kH / 2}));
+      DrawController(c);
+      rt_->SetTransform(D2D1::IdentityMatrix());
     } else {
       DrawController(c);
     }
@@ -1676,6 +1692,10 @@ void Shell::DrawScene(Canvas& c) {
   if (powerMenu_) DrawPowerMenu(c);
   if (confirm_) DrawConfirm(c);
   if (capture_) DrawCapture(c);
+}
+
+float Shell::TransProgress() const {
+  return transAt_ ? (NowMs() - transAt_) / (float)(transMs_ ? transMs_ : kTransMs) : 1.f;
 }
 
 void Shell::StartZoom(D2D1_RECT_F from) {

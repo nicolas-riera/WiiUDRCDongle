@@ -127,6 +127,7 @@ class Shell {
   void Sleep();            // short POWER press, power menu, 3 min without input
   void ToggleSleep();
   void UserActivity();     // significant motion: wakes, resets the sleep timer
+  void NoteInUse();  // gentle motion / held input: not idle (no wake)
   bool asleep() const { return asleep_; }
   // PC locked: the pad is forced asleep and nothing on it wakes it; unlocking
   // wakes it only if the lock put it to sleep. The AOD shows a padlock.
@@ -238,6 +239,8 @@ class Shell {
   // Resuming the duplicated screen: the home menu fades away over it.
   int64_t menuOutAt_ = 0;
   int transMs_ = 0;  // length of the current cross-fade (0 = the default)
+  bool transForward_ = false;  // the cross-fade moves forward (old grows away, new grows in)
+  float TransProgress() const;
   D2D1_RECT_F TileRect(int id, D2D1_RECT_F target);
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
@@ -308,7 +311,7 @@ class Shell {
   bool aod_ = true;
   bool displayOff_ = false;    // LCD turned off by command (sleep without AOD)
   bool pcLocked_ = false;
-  int autoSleepMin_ = 3, autoOffMin_ = 15;
+  int autoSleepMin_ = 3, autoOffMin_ = 30;
   bool wakeOnUnlock_ = false;  // the lock put the pad to sleep: unlocking wakes it
   int64_t lockChangeAt_ = 0;   // padlock fade in / out on the AOD
   int64_t wakeBarUntil_ = 0;   // woken in a mode without the bar: shown until then
@@ -335,7 +338,7 @@ class Shell {
   ui::ComPtr<ID2D1Bitmap> snap_;
   bool transPending_ = false;
   int64_t transAt_ = 0;
-  void BeginTransition() { transPending_ = true; }
+  void BeginTransition() { transPending_ = true, transMs_ = 0, transForward_ = false; }
   // Popups scale and fade in.
   int64_t popupAt_ = 0;
   void PopupOpened();

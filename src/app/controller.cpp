@@ -42,6 +42,7 @@ constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
 constexpr uint32_t kPowerOffRequest = 0x20000000u;   // POWER held 3 s
 constexpr uint32_t kPowerShortRequest = 0x10000000u; // POWER clicked: sleep / wake
 constexpr uint32_t kActivityRequest = 0x08000000u;   // significant motion
+constexpr uint32_t kInUseRequest = 0x04000000u;      // any motion / held input: not idle (no wake)
 
 std::wstring Widen(const std::string& s) {
   if (s.empty()) return {};
@@ -1172,6 +1173,13 @@ void Controller::OnInput(const drc::InputState& s) {
           bool still = d < mag * 0.04f, moved = d > mag * 0.18f;
           if (!still) stillSince_ = 0;
           else if (!stillSince_) stillSince_ = now;
+          // Any motion, gentle or not, means the pad is in hand: not idle
+          // (only waking up needs a clear movement).
+          if (!still && now - lastUsePost_ >= 1000) {
+            lastUsePost_ = now;
+            inEvents_.push_back({kInUseRequest, held, false, 0, 0, false});
+            post = true;
+          }
           if (padAsleep_ && !motionArmed_ && stillSince_ && now - stillSince_ > 2000) motionArmed_ = true;
           if (moved && now - lastMotionPost_ > 1000 && (!padAsleep_ || motionArmed_)) {
             lastMotionPost_ = now;
@@ -1186,9 +1194,9 @@ void Controller::OnInput(const drc::InputState& s) {
         ULONGLONG now = GetTickCount64();
         bool use = held || std::abs(s.lx) > 0.3f || std::abs(s.ly) > 0.3f || std::abs(s.rx) > 0.3f ||
                    std::abs(s.ry) > 0.3f;
-        if (use && !padAsleep_ && now - lastUsePost_ >= 1000) {
+        if (use && now - lastUsePost_ >= 1000) {
           lastUsePost_ = now;
-          inEvents_.push_back({kActivityRequest, held, false, 0, 0, false});
+          inEvents_.push_back({kInUseRequest, held, false, 0, 0, false});
           post = true;
         }
       }
@@ -1307,6 +1315,10 @@ void Controller::DrainInputEvents() {
     }
     if (e.pressed == kPowerShortRequest) {
       shell_->ToggleSleep();
+      continue;
+    }
+    if (e.pressed == kInUseRequest) {
+      shell_->NoteInUse();
       continue;
     }
     if (e.pressed == kActivityRequest) {
