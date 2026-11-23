@@ -206,6 +206,9 @@ class Session {
   std::map<uint16_t, CmdState> cmds_;
   uint16_t cmdSeq_ = 0;
   core::EventLoop::TimerId uvcTimer_ = 0;
+  core::EventLoop::TimerId beatTimer_ = 0;
+  uint16_t beatSeq_ = 0;
+  void SendBeat();
   std::array<uint8_t, 48> uvc_{};
 
   // input

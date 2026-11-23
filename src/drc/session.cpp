@@ -141,6 +141,7 @@ void Session::Start(net::Ipv4 padIp) {
     SendTime();
     FetchDeviceInfo();
     SendUvcUac();
+    SendBeat();
     ArmWatchdog();
   });
   EnsureAudioThread();
@@ -167,7 +168,8 @@ void Session::Stop() {
   loop_.Post([this] {
     loop_.Cancel(uvcTimer_);
     loop_.Cancel(watchdog_);
-    uvcTimer_ = watchdog_ = 0;
+    loop_.Cancel(beatTimer_);
+    uvcTimer_ = watchdog_ = beatTimer_ = 0;
     std::lock_guard l(cmdMutex_);
     for (auto& [seq, st] : cmds_) {
       loop_.Cancel(st.timer);
@@ -327,6 +329,29 @@ void Session::SendUvcUac() {
     }
   });
   uvcTimer_ = loop_.After(1s, [this] { SendUvcUac(); });
+}
+
+// The console sends this every 1.035 s, always the same 96 bytes but a
+// counter, from UDP 50025 to the pad's 50125, camera or not (captures of
+// 2026-11-22 and 2026-11-23 22:50); its meaning is unknown, we sent nothing
+// there. Sent the same way.
+void Session::SendBeat() {
+  if (!active_) return;
+  static const uint8_t kBeat[96] = {
+      0x00, 0x00, 0x00, 0x00, 0x58, 0x00, 0x00, 0x00, 0x5a, 0xa5, 0x58, 0x00, 0x00, 0x03, 0x00, 0x00,
+      0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00,
+      0x10, 0x00, 0x18, 0x00, 0x20, 0x00, 0x28, 0x00, 0x30, 0x00, 0x38, 0x00, 0x40, 0x00, 0x48, 0x00,
+      0x50, 0x00, 0x58, 0x00, 0x60, 0x00, 0x68, 0x00, 0x70, 0x00, 0x78, 0x00, 0x80, 0x00, 0x88, 0x00,
+      0x90, 0x00, 0x98, 0x00, 0xa0, 0x00, 0xa8, 0x00, 0xb0, 0x00, 0xb8, 0x00, 0xc0, 0x00, 0xc8, 0x00,
+      0xd0, 0x00, 0xd8, 0x00, 0xe0, 0x00, 0xe8, 0x00, 0xeb, 0x00, 0xeb, 0x00, 0xeb, 0x00, 0x00, 0x00};
+  uint8_t b[96];
+  memcpy(b, kBeat, sizeof(b));
+  b[6] = (uint8_t)beatSeq_;
+  b[7] = (uint8_t)(beatSeq_ >> 8);
+  ++beatSeq_;
+  ip_.SendUdp(padIp_, 50025, 50125, b, sizeof(b), 1);
+  Record(50025, 50125, b, sizeof(b));
+  beatTimer_ = loop_.After(std::chrono::milliseconds(1035), [this] { SendBeat(); });
 }
 
 void Session::SendTime() {
