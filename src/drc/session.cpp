@@ -706,7 +706,8 @@ void Session::PacerThread() {
       p = std::move(paced_.front());
       paced_.pop_front();
     }
-    if (NowMs() >= blackoutUntilMs) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
+    if (NowMs() >= blackoutUntilMs && !(p.dstPort == PAD_VSTRM && NowMs() < videoCutUntilMs))
+      ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
     lastSent = QpcNow();
     if (int64_t lag = (lastSent - p.due) * 1000000 / f; lag > maxVideoLagUs.load()) maxVideoLagUs = lag;
     Record(p.srcPort, p.dstPort, p.data.data(), p.data.size());
@@ -812,6 +813,11 @@ void Session::StartReplay(const std::string& path, int leadUs) {
       if (onIdrRequest) onIdrRequest();
     });
   });
+}
+
+void Session::DiagCut(int ms, bool videoOnly) {
+  (videoOnly ? videoCutUntilMs : blackoutUntilMs) = NowMs() + ms;
+  Log(std::format("diagnostics: {} cut for {} ms", videoOnly ? "video" : "everything", ms));
 }
 
 void Session::SendVideoFormat(uint32_t ts, int64_t dueQpc) {

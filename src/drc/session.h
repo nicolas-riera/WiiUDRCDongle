@@ -124,7 +124,9 @@ class Session {
   std::atomic<uint64_t> audioSoundPackets{0};  // diagnostics: packets carrying sound
   std::atomic<int> audioPeak{0};
   // Diagnostics: nothing goes out (video, audio) until this tick (ms), like a radio stall.
-  std::atomic<int64_t> blackoutUntilMs{0};               // diagnostics: max |sample| sent (reset by the reader)  // diagnostics: PC clock vs TSF
+  std::atomic<int64_t> blackoutUntilMs{0};
+  std::atomic<int64_t> videoCutUntilMs{0};  // diagnostics: video packets dropped until then
+  void DiagCut(int ms, bool videoOnly);               // diagnostics: max |sample| sent (reset by the reader)  // diagnostics: PC clock vs TSF
   const InputState& lastInput() const { return lastInput_; }
 
  private:
