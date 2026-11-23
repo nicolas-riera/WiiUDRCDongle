@@ -13,10 +13,10 @@ namespace app {
 using namespace ui;
 
 namespace {
-constexpr float kW = 780, kH = 750;
+constexpr float kW = 780, kH = 780;
 enum Id {
   kPair = 1, kCancelPair, kEditCombo, kCancelCombo, kResetCombo, kInstall, kUninstall, kAutostart, kSounds, kToggle,
-  kPreview, kDiag, kUsbIp
+  kPreview, kDiag, kUsbIp, kWake, kWakeOnStart
 };
 
 D2D1_COLOR_F DongleColor(DongleState s) {
@@ -182,6 +182,8 @@ void SettingsWindow::Click(int id) {
     case kSounds: ctl_.SetSounds(!ctl_.settings().sounds); break;
     case kToggle: ctl_.SetEnabled(!ctl_.settings().enabled); break;
     case kUsbIp: ctl_.InstallUsbIp(); break;
+    case kWake: ctl_.WakePad(); break;
+    case kWakeOnStart: ctl_.SetWakeOnStart(!ctl_.settings().wakeOnStart); break;
     case kPreview:
       if (!preview_) preview_ = std::make_unique<PreviewWindow>(ctl_);
       preview_->Show();
@@ -288,13 +290,15 @@ void SettingsWindow::Layout(Canvas& c) {
     } else {
       line1 = PadText(s.pad);
       line2 = s.pad == PadState::NotPaired ? L"Appaire ton GamePad pour commencer."
-              : s.dongle == DongleState::Ready ? L"Allume le GamePad : il se connecte tout seul."
+              : s.dongle == DongleState::Ready ? L"Allume le GamePad (ou « Allumer ») : il se connecte tout seul."
                                                : L"La clé doit être branchée et prête.";
     }
     c.Text(line1, {40, y + 48, kW - 260, y + 80}, 16, pal::kText);
     c.Text(line2, {40, y + 80, kW - 260, y + 110}, 15, pal::kTextDim);
     buttons_.push_back({{kW - 240, y + 56, kW - 40, y + 100}, kPair, L"Appairer un GamePad",
                         s.dongle == DongleState::Ready, true});
+    if (s.pad != PadState::Connected)
+      buttons_.push_back({{kW - 240, y + 12, kW - 40, y + 48}, kWake, L"Allumer le GamePad", ctl_.CanWakePad()});
     c.Text(L"L'appairage dissocie le GamePad de la Wii U à laquelle il était lié.", {40, y + 124, kW - 290, y + 156},
            13, pal::kTextDim);
     buttons_.push_back({{kW - 270, y + 118, kW - 160, y + 154}, kPreview, L"Aperçu"});
@@ -363,7 +367,10 @@ void SettingsWindow::Layout(Canvas& c) {
   buttons_.push_back({{30, y, 300, y + 30}, kAutostart, L"Lancer avec Windows", true, false, true, st.autostart});
   buttons_.push_back({{kW - 250, y - 2, kW - 30, y + 32}, kToggle,
                       st.enabled ? L"Désactiver la connexion" : L"Activer la connexion", true, !st.enabled});
-  y += 40;
+  y += 36;
+  buttons_.push_back({{30, y, 420, y + 30}, kWakeOnStart, L"Allumer le GamePad au démarrage de l'appli", true, false, true,
+                      st.wakeOnStart});
+  y += 38;
   // Only operation feedback (install progress, errors) goes there.
   if (!s.message.empty()) c.Text(s.message, {30, y, kW - 30, y + 24}, 13, pal::kTextDim);
 

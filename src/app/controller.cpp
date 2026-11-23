@@ -956,6 +956,14 @@ void Controller::RefreshPadStatus(bool periodic) {
     status_.batteryMinutes = bv.minutesLeft;
     status_.chargeMinutes = bv.minutesToFull;
   }
+  if (periodic && shell_) {
+    static uint64_t r0 = 0, u0 = 0, b0 = 0, c0 = 0;
+    uint64_t n = shell_->renders - r0;
+    if (n)
+      Log(std::format("interface: {} renders, draw {} us, of which background {} us, I420 {} us (average)", n,
+                      (shell_->renderUs - u0) / n, (shell_->bgUs - b0) / n, (shell_->convertUs - c0) / n));
+    r0 = shell_->renders, u0 = shell_->renderUs, b0 = shell_->bgUs, c0 = shell_->convertUs;
+  }
   if (periodic && !emuPad_) {
     Log(std::format("GamePad : batterie niveau {} brut {} alim 0x{:02x} -> {} %, rssi {}, volume {}", (int)batteryLevel_,
                     (int)batteryRaw_, (int)power_, status_.batteryPct, rssi, padVolume_.load()));

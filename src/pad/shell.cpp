@@ -165,6 +165,7 @@ Shell::Shell(Host host) : host_(std::move(host)) {
 Shell::~Shell() = default;
 
 void Shell::Start(bool fresh, Mode resume, bool sleep) {
+  connected_ = true;
   capture_ = false;
   pressed_ = -1;
   touchDown_ = false;
@@ -188,10 +189,19 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
 }
 
 void Shell::Disconnected() {
+  connected_ = false;
   ReleaseBackground();
   asleep_ = false;
   sleeping = false;
   transAt_ = 0;
+  transPending_ = false;
+  // Free every picture kept for effects (they are rebuilt when needed).
+  snap_.Reset();
+  sleepSnap_.Reset();
+  screenUnder_.Reset();
+  screenThumbs_.clear();
+  blurFx_.Reset();
+  if (host_.setThumbsLive) host_.setThumbsLive(false);
   UpdateAnimating();
 }
 
@@ -902,6 +912,7 @@ void Shell::SetCaptureHeld(uint32_t held) {
 }
 
 void Shell::Tick() {
+  if (!connected_) return;
   int64_t now = NowMs();
   bool dirty = animating_, toastGone = false;
   if (!toast_.empty() && now >= toastUntil_) {
@@ -970,7 +981,7 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 void Shell::Render() {
   screenShown = ShowingScreen();
   popupShown = Popup();
-  if (!rt_) return;
+  if (!rt_ || !connected_) return;  // no pad: nothing to draw
   if (ShowingScreen()) {
     // The duplicated screen is on the pad: draw nothing over it. After a
     // popup, put the last screen frame back.
@@ -992,6 +1003,9 @@ void Shell::Render() {
   }
   StepAnim();
   ++renders;
+  LARGE_INTEGER q0, q1, q2, qf;
+  QueryPerformanceFrequency(&qf);
+  QueryPerformanceCounter(&q0);
   rt_->BeginDraw();
   Canvas c(rt_.Get());
   Draw(c);
@@ -1010,9 +1024,13 @@ void Shell::Render() {
   BYTE* data = nullptr;
   lock->GetStride(&stride);
   lock->GetDataPointer(&size, &data);
+  QueryPerformanceCounter(&q1);
   std::vector<uint8_t> i420;
   video::BgraToI420(data, (int)stride, i420);
   lock.Reset();
+  QueryPerformanceCounter(&q2);
+  renderUs += (q1.QuadPart - q0.QuadPart) * 1000000 / qf.QuadPart;
+  convertUs += (q2.QuadPart - q1.QuadPart) * 1000000 / qf.QuadPart;
   host_.pushFrame(std::move(i420));
 }
 
@@ -1182,7 +1200,13 @@ void Shell::DrawBackground(Canvas& c) {
   if (!bgReadyAt_) bgReadyAt_ = now;
   const int stride = video::kWidth * 4;
   if (bgPixels_.size() != (size_t)stride * video::kHeight) bgPixels_.resize((size_t)stride * video::kHeight);
-  if (!bg_->Render((now - clock0_) / 1000.0, bgPixels_.data(), stride)) return;
+  LARGE_INTEGER b0, b1, bf;
+  QueryPerformanceFrequency(&bf);
+  QueryPerformanceCounter(&b0);
+  bool rendered = bg_->Render((now - clock0_) / 1000.0, bgPixels_.data(), stride);
+  QueryPerformanceCounter(&b1);
+  bgUs += (b1.QuadPart - b0.QuadPart) * 1000000 / bf.QuadPart;
+  if (!rendered) return;
   if (!bgBitmap_)
     rt_->CreateBitmap({(UINT32)video::kWidth, (UINT32)video::kHeight}, bgPixels_.data(), stride,
                       D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
@@ -1228,6 +1252,14 @@ void Shell::DrawCursor(Canvas& c) {
 }
 
 void Shell::UpdateAnimating() {
+  if (!connected_) {
+    if (animating_) {
+      animating_ = false;
+      animLast_ = 0;
+      if (host_.setAnimating) host_.setAnimating(false);
+    }
+    return;
+  }
   bool popup = capture_ || powerMenu_ || confirm_;
   bool want = (!asleep_ && (mode_ != Mode::Controller || popup || transAt_) && !ShowingScreen()) || (asleep_ && aod_);
   if (want == animating_) return;
@@ -1348,7 +1380,6 @@ void Shell::DrawMenu(Canvas& c) {
       c.Text(L"Bientôt", b, 13, pal::kWhite, Align::Center, true);
     }
   }
-  c.Text(L"Ⓐ Choisir", {kW - 220, 400, kW - 24, 460}, 17, pal::kTextDim, Align::Right);
 }
 
 void Shell::DrawSettings(Canvas& c) {

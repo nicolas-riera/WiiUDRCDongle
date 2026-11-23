@@ -145,6 +145,7 @@ class Shell {
   bool animating() const { return animating_; }
   bool duplicating() const { return mode_ == Mode::Duplicate && dupStreaming_; }
   uint64_t renders = 0;  // diagnostics
+  uint64_t renderUs = 0, bgUs = 0, convertUs = 0;  // diagnostics: time spent (cumulative)
 
  private:
   struct Item {
@@ -226,6 +227,7 @@ class Shell {
   int powerReturnFocus_ = 0;
   // Sleep: black (backlight off) or the always-on display (clock, date,
   // battery); any input wakes. On battery the pad turns off after 5 min.
+  bool connected_ = false;  // nothing is rendered while the pad is away
   bool asleep_ = false;
   bool aod_ = true;
   int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;
