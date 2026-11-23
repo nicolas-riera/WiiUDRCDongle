@@ -217,6 +217,14 @@ void Controller::Start(const ui::WiiAssets& assets) {
     settings_.aod = on;
     settings_.Save();
   };
+  h.saveAutoSleep = [this](int min) {
+    settings_.autoSleepMin = min;
+    settings_.Save();
+  };
+  h.saveAutoOff = [this](int min) {
+    settings_.autoOffMin = min;
+    settings_.Save();
+  };
   h.sleepChanged = [this](bool asleep) {
     padAsleep_ = asleep;
     motionArmed_ = false;
@@ -342,6 +350,8 @@ void Controller::Start(const ui::WiiAssets& assets) {
   shell_->SetSensorBar(settings_.sensorBar);
   shell_->SetStartMode((pad::Mode)settings_.startMode);
   shell_->SetAod(settings_.aod);
+  shell_->SetAutoSleep(settings_.autoSleepMin);
+  shell_->SetAutoOff(settings_.autoOffMin);
   shell_->SetBackgroundPack(assets.menuPack);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
 
@@ -1168,6 +1178,18 @@ void Controller::OnInput(const drc::InputState& s) {
             inEvents_.push_back({kActivityRequest, held, false, 0, 0, false});
             post = true;
           }
+        }
+      }
+      // In use: buttons held or a stick pushed keep the pad from turning
+      // itself off (games, the virtual controller), once a second.
+      {
+        ULONGLONG now = GetTickCount64();
+        bool use = held || std::abs(s.lx) > 0.3f || std::abs(s.ly) > 0.3f || std::abs(s.rx) > 0.3f ||
+                   std::abs(s.ry) > 0.3f;
+        if (use && !padAsleep_ && now - lastUsePost_ >= 1000) {
+          lastUsePost_ = now;
+          inEvents_.push_back({kActivityRequest, held, false, 0, 0, false});
+          post = true;
         }
       }
       uint32_t combo = combo_;

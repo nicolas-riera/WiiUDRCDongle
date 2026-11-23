@@ -91,6 +91,7 @@ class Shell {
     std::function<void(PowerAction)> powerAction;
     std::function<void(bool on)> saveSensorBar;
     std::function<void(Mode m)> saveStartMode;
+    std::function<void(int minutes)> saveAutoSleep, saveAutoOff;  // 0 = never
     std::function<void(bool on)> saveAod;
     std::function<void(bool asleep)> sleepChanged;  // sound cut while asleep
     // Continuous animation wanted (particle background): call Tick() at the
@@ -118,6 +119,11 @@ class Shell {
   void Disconnected();  // releases what only a connected pad needs (background)
   void SetBackgroundPack(const std::filesystem::path& men2Pack) { bgPack_ = men2Pack; }
   void SetAod(bool on) { aod_ = on; }
+  // Sleep after `min` minutes idle in the home menu with no mode open; on
+  // battery, turn the pad off after `min` minutes without input (menu, mode or
+  // asleep). 0 = never.
+  void SetAutoSleep(int min) { autoSleepMin_ = min; }
+  void SetAutoOff(int min) { autoOffMin_ = min; }
   void Sleep();            // short POWER press, power menu, 3 min without input
   void ToggleSleep();
   void UserActivity();     // significant motion: wakes, resets the sleep timer
@@ -229,6 +235,9 @@ class Shell {
   void PopZoom();
   // The home menu coming over a running mode: fades and settles in.
   int64_t menuInAt_ = 0;
+  // Resuming the duplicated screen: the home menu fades away over it.
+  int64_t menuOutAt_ = 0;
+  int transMs_ = 0;  // length of the current cross-fade (0 = the default)
   D2D1_RECT_F TileRect(int id, D2D1_RECT_F target);
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
@@ -299,6 +308,7 @@ class Shell {
   bool aod_ = true;
   bool displayOff_ = false;    // LCD turned off by command (sleep without AOD)
   bool pcLocked_ = false;
+  int autoSleepMin_ = 3, autoOffMin_ = 15;
   bool wakeOnUnlock_ = false;  // the lock put the pad to sleep: unlocking wakes it
   int64_t lockChangeAt_ = 0;   // padlock fade in / out on the AOD
   int64_t wakeBarUntil_ = 0;   // woken in a mode without the bar: shown until then

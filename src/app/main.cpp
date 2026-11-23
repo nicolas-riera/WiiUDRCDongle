@@ -368,6 +368,8 @@ int Screenshots(const std::wstring& dir) {
   shell.SaveSnapshot(dir + L"/pad-menu-settings-focus.png");
   shell.DebugSetMode(pad::Mode::Settings);
   shell.SaveSnapshot(dir + L"/pad-settings.png");
+  for (int i = 0; i < 40; ++i) ::Sleep(16), shell.DebugFocus(111);  // (scrolls to the sleep rows)
+  shell.SaveSnapshot(dir + L"/pad-settings-sleep.png");
   shell.DebugFocus(40);
   shell.OnButtons(drc::BTN_A, drc::BTN_A);
   shell.SaveSnapshot(dir + L"/pad-battery-graph.png");

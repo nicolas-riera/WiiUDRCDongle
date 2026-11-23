@@ -28,6 +28,7 @@ enum Id {
   kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo, kConfirmAlt = 46,
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
   kSensorBar = 31, kStart0 = 60,  // kStart0 + (int)Mode, Menu..Space
+  kSleep0 = 100, kOff0 = 110,     // automatic sleep / turn off choices (+ index)
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
   kRunResume = 90, kRunChange, kRunQuit,  // running mode panel
 };
@@ -73,7 +74,7 @@ D2D1_RECT_F ScreenCard(int i, int n) {
 constexpr float kListTop = 96, kListBottom = 390, kRowH = 70, kRowPitch = 78;
 constexpr float kListRight = kW - 50, kCtlRight = kListRight - 24;  // card edge, controls edge
 constexpr D2D1_RECT_F kBarTrack{kW - 38, kListTop + 24, kW - 18, kListBottom - 24};
-constexpr int kRows = 6;
+constexpr int kRows = 8;
 constexpr float kMaxScroll = kRows * kRowPitch - (kRowPitch - kRowH) - (kListBottom - kListTop);
 
 // Power menu, anchored near the POWER button (bottom right of the pad).
@@ -96,9 +97,25 @@ int SettingsRow(int id) {
   if (id == kSounds) return 1;
   if (id == kSensorBar) return 2;
   if (id == kAod) return 3;
-  if (id >= kStart0 && id < kStart0 + 5) return 4;
-  if (id == kBattGraph || id == kBattReset) return 5;
+  if (id >= kSleep0 && id < kSleep0 + 5) return 4;
+  if (id >= kOff0 && id < kOff0 + 5) return 5;
+  if (id >= kStart0 && id < kStart0 + 5) return 6;
+  if (id == kBattGraph || id == kBattReset) return 7;
   return kRows;
+}
+
+// Automatic sleep / turn off choices, in minutes (0 = never).
+constexpr int kSleepChoices[5] = {0, 1, 3, 5, 10};
+constexpr int kOffChoices[5] = {15, 30, 60, 180, 0};
+int ChoiceIndex(const int (&v)[5], int min) {
+  for (int i = 0; i < 5; ++i)
+    if (v[i] == min) return i;
+  return 0;
+}
+std::wstring ChoiceName(int min) {
+  if (min == 0) return L"Jamais";
+  if (min % 60 == 0) return std::format(L"{} h", min / 60);
+  return std::format(L"{} min", min);
 }
 
 int64_t NowMs() { return (int64_t)GetTickCount64(); }
@@ -139,8 +156,7 @@ std::wstring Dur(int minutes) {
 }
 
 constexpr int kAnimMs = 450;  // charging animation step
-constexpr int kTransMs = 220, kPopupMs = 200, kBgFadeMs = 700, kZoomMs = 340;
-constexpr int64_t kAutoSleepMs = 3 * 60 * 1000, kSleepOffMs = 5 * 60 * 1000;
+constexpr int kTransMs = 220, kPopupMs = 200, kBgFadeMs = 700, kZoomMs = 340, kMenuOutMs = 280;
 
 // Wii U look: dark grey ink, translucent white panels over the floating
 // icons, glossy white buttons, a pulsing cyan selection frame.
@@ -223,6 +239,7 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
   }
   transPending_ = false;  // (the last frame is from the previous connection)
   transAt_ = 0;
+  ApplyBacklight();  // (no fade: the controller mode dims at once)
   barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;  // (no slide on a new connection)
   if (sleep) {
     sleepSnap_.Reset();
@@ -256,6 +273,7 @@ void Shell::Disconnected() {
 }
 
 bool Shell::AutoSleepScreen() const {
+  if (running_ != Mode::Menu) return false;  // a mode is open: never by itself
   return mode_ == Mode::Menu || mode_ == Mode::Settings || mode_ == Mode::Extend || mode_ == Mode::Space ||
          (mode_ == Mode::Duplicate && !dupStreaming_);
 }
@@ -358,7 +376,7 @@ bool Shell::OverlayAnimating() const {
   bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
                         (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
-                        (menuInAt_ && now - menuInAt_ < 400));
+                        (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60));
 }
 
 // Camera / mic popups and corner dots (Android-like), over everything.
@@ -482,6 +500,8 @@ void Shell::SetStatus(const Status& s) {
     }
   }
   if (s.batteryAlert == 0) battAlertAt_ = 0;
+  bool plugged = s.charging || s.batteryFull;
+  if (plugged != Plugged()) lastActivity_ = NowMs();  // (plugged / unplugged: handled)
   status_ = s;
   if (!same) Render();  // (the controller mode shows the battery too)
 }
@@ -652,10 +672,23 @@ void Shell::MoveFocus(int dx, int dy) {
   } else if (mode_ == Mode::Settings) {
     if (dy) {
       int row = std::clamp(SettingsRow(f) + dy, 0, kRows);
-      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, kBattGraph, kBack};
-      f = row == 0 ? kBright1 + brightness_ - 1 : row == 4 ? kStart0 + (int)startMode_ : kRowFirst[row];
+      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, 0, 0, kBattGraph, kBack};
+      f = row == 0   ? kBright1 + brightness_ - 1
+          : row == 4 ? kSleep0 + ChoiceIndex(kSleepChoices, autoSleepMin_)
+          : row == 5 ? kOff0 + ChoiceIndex(kOffChoices, autoOffMin_)
+          : row == 6 ? kStart0 + (int)startMode_
+                     : kRowFirst[row];
     } else if (f == kBattGraph || f == kBattReset) {
       f = dx < 0 ? kBattGraph : kBattReset;
+    } else if ((f >= kSleep0 && f < kSleep0 + 5) || (f >= kOff0 && f < kOff0 + 5)) {
+      // The choice follows the cursor.
+      int base = f >= kOff0 ? kOff0 : kSleep0, i = std::clamp(f - base + dx, 0, 4);
+      if (base + i != f) {
+        focus_ = base + i;
+        EnsureVisible(focus_);
+        Activate(focus_);
+      }
+      return;
     } else if (f >= kStart0 && f < kStart0 + 5) {
       // Follows the cursor, skipping the modes not available yet.
       int m = f - kStart0;
@@ -695,10 +728,16 @@ std::vector<Shell::Item> Shell::SettingsItems() const {
   v.push_back({{kCtlRight - 106, y + 17, kCtlRight, y + 53}, kSensorBar});
   y = rowTop(3);
   v.push_back({{kCtlRight - 106, y + 17, kCtlRight, y + 53}, kAod});
-  y = rowTop(4);
   const float segW = 86, segGap = 6, s0 = kCtlRight - 5 * segW - 4 * segGap;
-  for (int i = 0; i < 5; ++i) v.push_back({{s0 + i * (segW + segGap), y + 13, s0 + i * (segW + segGap) + segW, y + 57}, kStart0 + i});
-  y = rowTop(5);
+  auto segs = [&](int row, int id0) {
+    float sy = rowTop(row);
+    for (int i = 0; i < 5; ++i)
+      v.push_back({{s0 + i * (segW + segGap), sy + 13, s0 + i * (segW + segGap) + segW, sy + 57}, id0 + i});
+  };
+  segs(4, kSleep0);
+  segs(5, kOff0);
+  segs(6, kStart0);
+  y = rowTop(7);
   v.push_back({{kCtlRight - 170 - 12 - 130, y + 11, kCtlRight - 170 - 12, y + 59}, kBattGraph});
   v.push_back({{kCtlRight - 170, y + 11, kCtlRight, y + 59}, kBattReset});
   return v;
@@ -916,9 +955,19 @@ void Shell::Activate(int id) {
     SetMode(m);
     if (mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_)) StartZoom(from);
   } else if (id == kRunResume) {
+    // What runs is already behind: the menu just fades away (over the live
+    // duplicated screen), or cross-fades into the controller mode.
     host_.sound(Sfx::DecideApp);
+    bool screen = running_ == Mode::Duplicate && dupStreaming_;
     SetMode(running_);
-    StartZoom(kRunPanel);
+    if (screen) {
+      transPending_ = false;
+      transAt_ = 0;
+      menuOutAt_ = NowMs();
+    } else {
+      transMs_ = 320;
+    }
+    Render();
   } else if (id == kRunChange) {
     host_.sound(Sfx::Decide);
     ChangeScreen();
@@ -953,6 +1002,22 @@ void Shell::Activate(int id) {
     toggleAt_[id] = NowMs();
     host_.sound(sensorBar_ ? Sfx::ToggleOn : Sfx::ToggleOff);
     if (host_.saveSensorBar) host_.saveSensorBar(sensorBar_);
+  } else if (id >= kSleep0 && id < kSleep0 + 5) {
+    int min = kSleepChoices[id - kSleep0];
+    if (min != autoSleepMin_) {
+      autoSleepMin_ = min;
+      lastActivity_ = NowMs();
+      host_.sound(Sfx::Slider);
+      if (host_.saveAutoSleep) host_.saveAutoSleep(min);
+    }
+  } else if (id >= kOff0 && id < kOff0 + 5) {
+    int min = kOffChoices[id - kOff0];
+    if (min != autoOffMin_) {
+      autoOffMin_ = min;
+      lastActivity_ = NowMs();
+      host_.sound(Sfx::Slider);
+      if (host_.saveAutoOff) host_.saveAutoOff(min);
+    }
   } else if (id >= kStart0 && id < kStart0 + 5) {
     Mode m = (Mode)(id - kStart0);
     if (m != Mode::Menu && !available_[(int)m]) {
@@ -1150,7 +1215,8 @@ void Shell::ApplyBacklight() {
     if (aod_) host_.setBacklight(3);
     return;
   }
-  host_.setBacklight(mode_ == Mode::Controller && !popup && !wakeBarUntil_ && !zoomAt_ ? 1 : brightness_);
+  bool fading = transPending_ || transAt_;  // (the screen fades into the controller mode first)
+  host_.setBacklight(mode_ == Mode::Controller && !popup && !wakeBarUntil_ && !zoomAt_ && !fading ? 1 : brightness_);
 }
 
 void Shell::EndSleep() {
@@ -1281,13 +1347,18 @@ void Shell::Tick() {
   if (t.wMinute != lastMinute_) dirty = true;
   // 3 min without input in the menus: sleep. Asleep on battery for 5 min:
   // the pad turns off (plugged in, charging or full, it stays asleep).
-  if (!asleep_ && !capture_ && AutoSleepScreen() && now - lastActivity_ >= kAutoSleepMs) {
-    Sleep();
+  // Idle in the home menu (no mode open): sleep. On battery, no input for
+  // the set time, whatever is shown (menu, mode, asleep): the pad turns off.
+  // Plugged in (charging or full) it never turns itself off.
+  const int64_t sleepMs = autoSleepMin_ * 60000LL, offMs = autoOffMin_ * 60000LL;
+  if (offMs && !Plugged() && !capture_ && now - lastActivity_ >= offMs) {
+    lastActivity_ = now;  // (once)
+    if (!asleep_ || aod_) FadeToBlack(450);  // (the picture fades out first)
+    if (host_.powerAction) host_.powerAction(PowerAction::PadOff);
     return;
   }
-  if (asleep_ && !Plugged() && now - sleepAt_ >= kSleepOffMs) {
-    sleepAt_ = now;  // (once)
-    if (host_.powerAction) host_.powerAction(PowerAction::PadOff);
+  if (sleepMs && !asleep_ && !capture_ && AutoSleepScreen() && now - lastActivity_ >= sleepMs) {
+    Sleep();
     return;
   }
   if (asleep_) {
@@ -1331,8 +1402,8 @@ void Shell::ScheduleWake() {
   if (!toast_.empty()) next = std::min(next, toastUntil_);
   if (showPctUntil_) next = std::min(next, showPctUntil_);
   if (status_.charging && (mode_ != Mode::Controller || capture_)) next = std::min(next, (now / kAnimMs + 1) * kAnimMs);
-  if (!asleep_ && AutoSleepScreen()) next = std::min(next, lastActivity_ + kAutoSleepMs);
-  if (asleep_ && !Plugged()) next = std::min(next, sleepAt_ + kSleepOffMs);
+  if (autoSleepMin_ && !asleep_ && AutoSleepScreen()) next = std::min(next, lastActivity_ + autoSleepMin_ * 60000LL);
+  if (autoOffMin_ && !Plugged()) next = std::min(next, lastActivity_ + autoOffMin_ * 60000LL);
   if (asleep_) next = std::min(next, now + 1000);  // clock
   if (next != INT64_MAX) host_.wakeIn((int)std::max<int64_t>(10, next - now));
 }
@@ -1476,10 +1547,12 @@ void Shell::Draw(Canvas& c) {
   // Transition: the previous frame fades out over this one.
   bool trans = false;
   if (transAt_) {
-    float k = (NowMs() - transAt_) / (float)kTransMs;
+    float k = (NowMs() - transAt_) / (float)(transMs_ ? transMs_ : kTransMs);
     if (k >= 1 || !snap_) {
       transAt_ = 0;
+      transMs_ = 0;
       snap_.Reset();  // (never shown again by mistake)
+      if (mode_ == Mode::Controller) ApplyBacklight();  // (bright until the fade is done)
     } else {
       c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k)), trans = true;
     }
@@ -1540,7 +1613,22 @@ void Shell::DrawScene(Canvas& c) {
     // Under a popup (or an indicator, or the status bar after waking): the
     // duplicated screen stays visible and live, the captured frames reach
     // the pad only through these frames meanwhile.
-    if (PushZoom()) {
+    float out = menuOutAt_ ? (NowMs() - menuOutAt_) / (float)kMenuOutMs : 1.f;
+    if (out >= 1) menuOutAt_ = 0;
+    if (out < 1) {  // resumed: the home menu fades away (and grows a little)
+      float e = EaseOut(out);
+      DrawLiveScreen(c);
+      c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * (1 - e)));
+      float s = 1 + 0.03f * e;
+      rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {kW / 2, kH / 2}));
+      rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                           D2D1::IdentityMatrix(), 1 - e),
+                     nullptr);
+      DrawMenu(c);
+      rt_->PopLayer();
+      rt_->SetTransform(D2D1::IdentityMatrix());
+      curSeen_ = false;
+    } else if (PushZoom()) {
       DrawLiveScreen(c, false);
       PopZoom();
     } else {
@@ -2001,9 +2089,15 @@ void Shell::DrawSettings(Canvas& c) {
   c.Text(L"Écran de veille", {44, r.top + 8, 420, r.top + 38}, 19, pal::kText);
   c.Text(L"Heure, date et batterie quand le GamePad est en veille", {44, r.top + 38, 520, r.top + 62}, 13, pal::kTextDim);
   r = row(4);
+  c.Text(L"Veille automatique", {44, r.top + 8, 330, r.top + 38}, 19, pal::kText);
+  c.Text(L"Dans le menu, sans mode ouvert", {44, r.top + 38, 330, r.top + 62}, 13, pal::kTextDim);
+  r = row(5);
+  c.Text(L"Extinction automatique", {44, r.top + 8, 330, r.top + 38}, 19, pal::kText);
+  c.Text(L"Sur batterie, sans utilisation", {44, r.top + 38, 330, r.top + 62}, 13, pal::kTextDim);
+  r = row(6);
   c.Text(L"Au démarrage", {44, r.top + 8, 330, r.top + 38}, 19, pal::kText);
   c.Text(L"Écran affiché à la connexion", {44, r.top + 38, 330, r.top + 62}, 13, pal::kTextDim);
-  r = row(5);
+  r = row(7);
   c.Text(L"Batterie", {44, r.top + 8, 300, r.top + 38}, 19, pal::kText);
   std::wstring learn = graphInfo_.fullMinutes >= 0
                            ? L"Autonomie complète : environ " + Dur(graphInfo_.fullMinutes)
@@ -2043,6 +2137,18 @@ void Shell::DrawSettings(Canvas& c) {
       toggle(it, sensorBar_);
     } else if (it.id == kAod) {
       toggle(it, aod_);
+    } else if ((it.id >= kSleep0 && it.id < kSleep0 + 5) || (it.id >= kOff0 && it.id < kOff0 + 5)) {
+      bool off = it.id >= kOff0;
+      int min = off ? kOffChoices[it.id - kOff0] : kSleepChoices[it.id - kSleep0];
+      bool sel = min == (off ? autoOffMin_ : autoSleepMin_);
+      DrawFocus(c, it, 14);
+      if (sel) {
+        c.VGradient(it.r, pal::Rgb(0x3cc8f4), pal::Rgb(0x0092d2), 10);
+        c.Stroke(it.r, pal::kAccentDark, 1, 10);
+      } else {
+        GlossButton(c, it.r, 10, it.id == pressed_);
+      }
+      c.Text(ChoiceName(min), it.r, 14, sel ? pal::kWhite : pal::kText, Align::Center, sel);
     } else if (it.id >= kStart0 && it.id < kStart0 + 5) {
       int m = it.id - kStart0;
       bool sel = m == (int)startMode_, avail = m == 0 || available_[m];
