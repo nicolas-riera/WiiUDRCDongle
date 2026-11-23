@@ -469,7 +469,7 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
 
 void Wifi::RxThread() {
   SetThreadDescription(GetCurrentThread(), L"aic-rx");
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);  // (TX statuses, TSF, input: timing)
   struct Slot {
     OVERLAPPED ov{};
     std::vector<uint8_t> buf = std::vector<uint8_t>(kRxBufSize);

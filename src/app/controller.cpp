@@ -1163,10 +1163,10 @@ void Controller::RefreshPadStatus(bool periodic) {
                     now.audio - lastStream_.audio, se.audioSoundPackets - lastSoundPackets_, se.audioPeak.exchange(0), se.audioClockPpm.load(), tx));
     lastSoundPackets_ = se.audioSoundPackets;
     lastStream_ = now;
-    Log(std::format("stream: encoder entry QP {}, {} macroblocks refining, {} refined, {} skip frames reused, IDR budget {} B/chunk, {} stream resets, {} forced reconnections, video TID {}, on-time budget {} %, rate budget {} %, max packet lag {} us, stamp error max {} us, {} stamp jumps, TSF offset step max {} us, {} frames skipped (radio backlog), link budget {} %",
+    Log(std::format("stream: encoder entry QP {}, {} macroblocks refining, {} refined, {} skip frames reused, IDR budget {} B/chunk, {} stream resets, {} forced reconnections, video TID {}, on-time budget {} %, rate budget {} %, max packet lag {} us, stamp error max {} us, {} stamp jumps, TSF offset step max {} us, {} frames skipped (radio backlog), link budget {} %, encoder effort level {}, CPU budget {} %",
                     v.lastQpEntry.load(), v.pendingMbs.load(), v.refinedMbs.load(), v.skipFrames.load(), v.idrChunkBytes.load(),
                     v.streamResets.load(), v.padKicks.load(), dongle_->session().VideoTid(), v.onTimeScalePct.load(), v.rateScalePct.load(), v.maxLagUs.exchange(0), v.maxTsErrUs.exchange(0), v.tsReanchors.load(),
-                    dongle_->ap().tsfStepMaxUs.exchange(0), v.congestionSkips.load(), v.linkScalePct.load()));
+                    dongle_->ap().tsfStepMaxUs.exchange(0), v.congestionSkips.load(), v.linkScalePct.load(), v.encSpeed.load(), v.loadScalePct.load()));
     if (int64_t n = v.ageCount.exchange(0)) {
       // PC side of the latency: a new picture waits for its tick, is encoded,
       // and its last chunk leaves at tick + 14.1 ms (3 ms + 4 chunk slots).
@@ -1174,8 +1174,9 @@ void Controller::RefreshPadStatus(bool periodic) {
       Log(std::format("latency: {} new pictures, wait for the tick avg {} us max {} us, tick -> encoded avg {} us, last chunk out at tick + 14.1 ms",
                       n, age, v.ageMaxUs.exchange(0), enc));
     }
-    Log(std::format("interface : mode {}, animation {}, {} rendus", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
-                    shell_->renders - lastRenders_));
+    Log(std::format("interface : mode {}, animation {}, {} rendus{}{}", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
+                    shell_->renders - lastRenders_, shell_->asleep() ? ", asleep" : "",
+                    shell_->screenShown ? ", duplicated screen shown" : ""));
     lastRenders_ = shell_->renders;
     auto lat = dongle_->wifi().TakeTxLatency();
     std::string rate;

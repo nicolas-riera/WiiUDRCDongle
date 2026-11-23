@@ -163,6 +163,7 @@ class Shell {
   bool SaveSnapshot(const std::wstring& pngPath);  // last rendered frame (debug)
   void DebugSetMode(Mode m) { SetMode(m); Render(); }
   void DebugDuplicate(int index) {
+    UserActivity();  // (asleep, the pad shows the clock and no screen frame is sent)
     SetMode(Mode::Duplicate);
     if (picking_ && index >= 0 && index < (int)screens_.size()) StartDuplicate(index);
     Render();

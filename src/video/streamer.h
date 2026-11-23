@@ -52,6 +52,7 @@ class Streamer {
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
   std::atomic<uint64_t> congestionSkips{0};  // ticks without a frame because the radio was backed up
   std::atomic<int> linkScalePct{100};        // budget kept for the radio's current speed
+  std::atomic<int> encSpeed{0}, loadScalePct{100};  // encoder effort / budget kept while the CPU is busy
   // Latency (diagnostics, reset by the reader): age of each new picture when
   // its tick takes it (push -> tick), and tick -> last chunk handed over.
   std::atomic<int64_t> ageSumUs{0}, ageMaxUs{0}, ageCount{0}, encSumUs{0};

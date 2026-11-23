@@ -142,7 +142,7 @@ void Streamer::Run() {
   // its request until an IDR is decoded, so requests within idrGap frames of
   // the last IDR are already answered).
   SetThreadDescription(GetCurrentThread(), L"video-streamer");
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);  // (below the pacer's TIME_CRITICAL)
   auto encp = std::make_unique<H264Encoder>();
   if (!encp->ok()) return;
 
@@ -159,6 +159,15 @@ void Streamer::Run() {
   // real lag; only lowered while packets fall behind, so static pictures,
   // refinement and single page changes keep the full budget.
   double onTimeScale = 1.0;
+  // Busy CPU (a game, an encode): the encoder ran ~4x slower (frames ready
+  // 10-19 ms after the tick instead of 2.5 ms), frames came late and the pad
+  // refused them (2026-11-23). The encoding time is held near kEncTargetUs:
+  // cheaper x264 analysis first (no IDR needed), and budgets in proportion
+  // (fewer bits, less to code). Both come back once the CPU is free.
+  // (The last chunk is due at tick + 14.1 ms: 8 ms of encoding leaves room.)
+  constexpr double kEncTargetUs = 8000, kEncSlowUs = 8000, kEncFastUs = 3500;
+  double encEwmaUs = 2500, loadScale = 1.0;
+  int speed = 0, speedChangedAt = 0;
   // Sustained rate cap (leaky bucket): with every frame on time, ~1.5 s of
   // 33-42 KB frames still made the pad ask for IDRs (flight recording
   // 23:55:18, 2026-11-22), while 25 KB frames went on for minutes. The
@@ -530,7 +539,19 @@ void Streamer::Run() {
       linkScalePct = (int)(linkScale * 100 + 0.5);
       encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
       const double frameCap = knobs.fmax > 0 ? std::min(1.0, knobs.fmax / kFullFrameBytes) : 1.0;
-      encp->SetBudgetScale(frameCap * kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale}) *
+      if (frameNo - speedChangedAt > 30 && speed < 2 && encEwmaUs > kEncSlowUs) {
+        encp->SetSpeed(++speed);
+        speedChangedAt = frameNo;
+      } else if (frameNo - speedChangedAt > 180 && speed > 0 && encEwmaUs < kEncFastUs && loadScale > 0.99) {
+        encp->SetSpeed(--speed);
+        speedChangedAt = frameNo;
+      }
+      encSpeed = encp->speed();
+      // (Budgets only once the cheapest analysis is not enough: they cost more quality.)
+      loadScale = std::clamp(loadScale * std::clamp(kEncTargetUs / std::max(1.0, encEwmaUs), 0.9, 1.03),
+                             speed < 2 ? 0.8 : 0.3, 1.0);
+      loadScalePct = (int)(loadScale * 100 + 0.5);
+      encp->SetBudgetScale(frameCap * kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale, loadScale}) *
                            (postLeft > 0 ? knobs.postPct / 100.0 : 1.0));
       if (postLeft > 0) --postLeft;
       int64_t t0 = QpcNow();
@@ -539,6 +560,7 @@ void Streamer::Run() {
         int64_t done = QpcNow();
         if (fresh) encSumUs += (done - tick) * 1000000 / freq;
         lastEncodeUs = (done - t0) * 1000000 / freq;
+        if (!encp->stats().reused) encEwmaUs = 0.85 * encEwmaUs + 0.15 * (double)lastEncodeUs;
         if (lastEncodeUs > maxEncodeUs) maxEncodeUs = lastEncodeUs.load();
         // How late the last chunk was handed over vs. its slot (diagnostics).
         int64_t lateUs = (done - (chunk0 + 4 * slot)) * 1000000 / freq;

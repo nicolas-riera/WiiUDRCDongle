@@ -113,6 +113,8 @@ struct H264Encoder::Impl {
   std::array<std::vector<uint8_t>, 5> skipBufs;  // an all-skip P frame (same bytes for any picture)
   bool haveSkip = false;
   int frameNo = -1;
+  int speed = 0;
+  x264_param_t base{};  // the parameters as opened (speed 0)
   EncodeStats st;
 
   // Luma gradient energy per macroblock (+ a floor: flat blocks still cost).
@@ -396,6 +398,7 @@ H264Encoder::H264Encoder(const char* preset, const EncoderTuning& t) : impl_(std
   }
   x264_param_apply_profile(&p, "main");
   impl_->enc = x264_encoder_open(&p);
+  if (impl_->enc) x264_encoder_parameters(impl_->enc, &impl_->base);
   impl_->level.fill(51);
 }
 
@@ -408,6 +411,33 @@ void H264Encoder::IntraRefresh() { impl_->forceAll = true; }
 void H264Encoder::SetIdrChunkBytes(int bytes) { impl_->idrChunkBits = std::clamp(bytes, 800, 12000) * 8; }
 
 void H264Encoder::SetBudgetScale(double s) { impl_->scale = std::clamp(s, 0.2, 1.0); }
+
+void H264Encoder::SetSpeed(int level) {
+  level = std::clamp(level, 0, 2);
+  if (!impl_->enc || level == impl_->speed) return;
+  x264_param_t p;
+  x264_encoder_parameters(impl_->enc, &p);
+  const x264_param_t& b = impl_->base;
+  p.analyse.i_subpel_refine = b.analyse.i_subpel_refine;
+  p.analyse.i_me_method = b.analyse.i_me_method;
+  p.analyse.i_me_range = b.analyse.i_me_range;
+  p.analyse.i_trellis = b.analyse.i_trellis;
+  p.analyse.inter = b.analyse.inter;
+  p.analyse.b_mixed_references = b.analyse.b_mixed_references;
+  if (level >= 1) {  // ~veryfast
+    p.analyse.i_subpel_refine = std::min(p.analyse.i_subpel_refine, 2);
+    p.analyse.i_trellis = 0;
+    p.analyse.inter &= ~X264_ANALYSE_PSUB8x8;
+  }
+  if (level >= 2) {  // ~superfast
+    p.analyse.i_subpel_refine = 1;
+    p.analyse.i_me_method = X264_ME_DIA;
+    p.analyse.inter &= ~(X264_ANALYSE_PSUB16x16 | X264_ANALYSE_PSUB8x8);
+  }
+  if (x264_encoder_reconfig(impl_->enc, &p) == 0) impl_->speed = level;
+}
+
+int H264Encoder::speed() const { return impl_->speed; }
 
 bool H264Encoder::ok() const { return impl_->enc != nullptr; }
 

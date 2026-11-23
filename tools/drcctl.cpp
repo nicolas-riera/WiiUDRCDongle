@@ -933,6 +933,7 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
   if (!in || !out) return 1;
   video::H264Encoder enc;
   double bucket = 0;
+  if (const char* sp = getenv("DRC_SPEED")) enc.SetSpeed(atoi(sp));  // analysis effort (diagnostics)
   const uint8_t start[] = {0, 0, 0, 1};
   const uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac, 0x2b, 0x40, 0x6c, 0x1e, 0xf3, 0x68};
   const uint8_t pps[] = {0x68, 0xee, 0x06, 0x0c, 0xe8};

@@ -591,6 +591,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
 
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // The stream has hard deadlines (a frame every 16.7 ms): with the CPU busy
+  // (a game, an encode), normal-class threads lost the CPU for several ms,
+  // the encoder ran 4x slower, frames came late and the pad refused them
+  // (2026-11-23). Above normal keeps the app ahead of ordinary programs; it
+  // uses little CPU, so it does not slow them down noticeably.
+  SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 
   g_app.ctl = std::make_unique<app::Controller>();
   g_app.ctl->animTest = args.find(L"--anim") != std::wstring::npos;

@@ -63,6 +63,11 @@ class H264Encoder {
   void SetIdrChunkBytes(int bytes);
   // Factor (0.2-1) on the P frame budgets (lowered while the pad rejects frames).
   void SetBudgetScale(double s);
+  // Analysis effort: 0 = normal ("faster" preset), 1 = cheaper (~veryfast),
+  // 2 = cheapest (~superfast). Changed on the fly (no IDR): the streamer
+  // lowers it while encoding runs late (busy CPU), at a small quality cost.
+  void SetSpeed(int level);
+  int speed() const;
   bool ok() const;
   // Encodes one I420 frame. The chunks point into the encoder and stay valid
   // until the next call. Returns false if x264 failed or did not produce the
