@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -256,6 +257,7 @@ class Shell {
   void PushPopupAnim(D2D1_RECT_F card, float* dimAlpha);
   void PopPopupAnim();
   int64_t toastAt_ = 0;
+  std::map<int, int64_t> toggleAt_;  // when each switch last flipped (slide animation)
   int64_t fadeAt_ = 0;  // fading to black (pad about to turn off)
   int fadeMs_ = 500;
   // Selection cursor (glides between items, pulses).

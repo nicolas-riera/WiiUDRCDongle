@@ -683,14 +683,17 @@ void Shell::Activate(int id) {
     }
   } else if (id == kSounds) {
     sounds_ = !sounds_;
+    toggleAt_[id] = NowMs();
     host_.saveSounds(sounds_);
     if (sounds_) host_.sound(Sfx::ToggleOn);
   } else if (id == kAod) {
     aod_ = !aod_;
+    toggleAt_[id] = NowMs();
     host_.sound(aod_ ? Sfx::ToggleOn : Sfx::ToggleOff);
     if (host_.saveAod) host_.saveAod(aod_);
   } else if (id == kSensorBar) {
     sensorBar_ = !sensorBar_;
+    toggleAt_[id] = NowMs();
     host_.sound(sensorBar_ ? Sfx::ToggleOn : Sfx::ToggleOff);
     if (host_.saveSensorBar) host_.saveSensorBar(sensorBar_);
   } else if (id >= kStart0 && id < kStart0 + 5) {
@@ -1414,8 +1417,14 @@ void Shell::DrawSettings(Canvas& c) {
   auto toggle = [&](const Item& it, bool on) {
     DrawFocus(c, it, 22);
     float rad = (it.r.bottom - it.r.top) / 2;
-    c.Fill(it.r, on ? pal::kAccent : pal::Rgb(0xd2d2d2), rad);
-    float kx = on ? it.r.right - rad : it.r.left + rad;
+    // The knob slides and the colour cross-fades when it flips.
+    auto at = toggleAt_.find(it.id);
+    float k = at == toggleAt_.end() ? 1.f : EaseOut((NowMs() - at->second) / 180.f);
+    float p = on ? k : 1 - k;  // 0 = off, 1 = on
+    c.Fill(it.r, pal::Rgb(0xd2d2d2), rad);
+    if (p > 0) c.Fill(it.r, pal::Rgb(0x00a6e0, p), rad);
+    float kx = it.r.left + rad + (it.r.right - it.r.left - 2 * rad) * p;
+    c.Shadow({kx - rad + 4, it.r.top + 4, kx + rad - 4, it.r.bottom - 4}, rad - 4, 2);
     c.Circle({kx, (it.r.top + it.r.bottom) / 2}, rad - 4, pal::kWhite);
     c.Text(on ? L"Oui" : L"Non", {it.r.left - 70, it.r.top, it.r.left - 12, it.r.bottom}, 17, pal::kTextDim, Align::Right);
   };
