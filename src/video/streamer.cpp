@@ -23,6 +23,47 @@ int64_t QpcFreq() {
   QueryPerformanceFrequency(&f);
   return f.QuadPart;
 }
+// Diagnostics: %APPDATA%/WiiUDRCDongle/diag-mode.txt, "key=value" lines read
+// every second, to try IDR answering strategies without rebuilding.
+struct Knobs {
+  int hold = 0;         // ticks without a frame (video format packet only) before an IDR answer
+  int skip = 0;         // ticks without a frame after an IDR
+  int post = 0;         // frames after an IDR with budgets scaled by postPct
+  int postPct = 100;
+  int resets = 0;       // stream resets while the pad keeps asking (they kept it from decoding: off)
+  int vfmtq = 0;        // send the video format packet in ticks without a frame
+  int gap = -1;         // frames after an IDR during which requests count as answered (-1: default)
+  int shift = 0;        // µs added to the video stamps
+  int newenc = 0;       // changing it recreates the encoder (next frame is an IDR)
+  int delay = 0;        // ticks of ordinary frames between a request and the IDR answer
+  int ashift = 0;       // µs added to the audio stamps
+  bool operator==(const Knobs&) const = default;
+};
+Knobs ReadKnobs(const std::string& path) {
+  Knobs k;
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return k;
+  char line[128];
+  while (fgets(line, sizeof(line), f)) {
+    char key[32] = {};
+    int v = 0;
+    if (sscanf(line, "%31[a-zA-Z]=%d", key, &v) != 2) continue;
+    std::string s = key;
+    if (s == "hold") k.hold = v;
+    else if (s == "skip") k.skip = v;
+    else if (s == "post") k.post = v;
+    else if (s == "postPct") k.postPct = v;
+    else if (s == "resets") k.resets = v;
+    else if (s == "vfmtq") k.vfmtq = v;
+    else if (s == "gap") k.gap = v;
+    else if (s == "shift") k.shift = v;
+    else if (s == "newenc") k.newenc = v;
+    else if (s == "delay") k.delay = v;
+    else if (s == "ashift") k.ashift = v;
+  }
+  fclose(f);
+  return k;
+}
 }  // namespace
 
 Streamer::Streamer(drc::Session& session) : session_(session) {
@@ -122,6 +163,16 @@ void Streamer::Run() {
   int64_t next = QpcNow();
 
   int pollTicks = 0;
+  Knobs knobs;
+  int quietTicks = 0, postLeft = 0, blockedTicks = 0, delayLeft = 0;
+  bool delayArmed = false;
+  bool holdDone = false;
+  // Recovery measurement (diagnostics): from the first IDR request to the
+  // last one of a run.
+  uint64_t lastReqCount = session_.idrRequests;
+  int64_t stallStart = 0, lastReq = 0;
+  uint64_t stallIdrs = 0;
+  bool stallDumped = false;
   while (!stop_) {
     // Diagnostics: %APPDATA%/WiiUDRCDongle/diag-replay.txt holding a replay
     // file path starts a console stream replay (deleted once read).
@@ -153,9 +204,65 @@ void Streamer::Run() {
           bool videoOnly = strchr(buf, 'v') != nullptr;
           session_.DiagCut(ms, videoOnly);
         }
+        std::string cmdPath = std::string(p) + "/WiiUDRCDongle/diag-cmd.txt";
+        if (FILE* f = fopen(cmdPath.c_str(), "rb")) {
+          char line[600];
+          std::vector<std::string> lines;
+          while (fgets(line, sizeof(line), f)) lines.push_back(line);
+          fclose(f);
+          DeleteFileA(cmdPath.c_str());
+          for (auto& l : lines) session_.DiagCommand(l);
+        }
+        std::string inPath = std::string(p) + "/WiiUDRCDongle/diag-input.txt";
+        if (GetFileAttributesA(inPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+          DeleteFileA(inPath.c_str());
+          session_.DiagLogInput();
+        }
+        Knobs k = ReadKnobs(std::string(p) + "/WiiUDRCDongle/diag-mode.txt");
+        if (!(k == knobs)) {
+          if (k.newenc != knobs.newenc) {
+            encp = std::make_unique<H264Encoder>();
+            idr_ = true;
+            session_.LogLine("diagnostics: new encoder");
+          }
+          knobs = k;
+          tsShiftUs = k.shift;
+          session_.audioTsShift = k.ashift;
+          session_.LogLine(std::format("diagnostics: hold {} skip {} delay {} post {} at {} %, resets {}, vfmtq {}, gap {}, shift {} us, audio shift {} us",
+                                       k.hold, k.skip, k.delay, k.post, k.postPct, k.resets, k.vfmtq, k.gap, k.shift, k.ashift));
+        }
       }
     }
     const int64_t tick = QpcNow();
+    if (uint64_t rc = session_.idrRequests; rc != lastReqCount) {
+      lastReqCount = rc;
+      if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
+      lastReq = tick;
+    }
+    // Last resort: once the pad has refused everything for 2 s in the middle
+    // of a session (a lost frame normally costs ~0.3 s; the state where it
+    // takes no IDR at all lasts until it turns itself off, ~40 s), make it
+    // reconnect, which always clears that state. Not in a connection's first
+    // 20 s (startup loop: a reconnection every 10 s, then the pad turned
+    // itself off, 2026-11-23 13:09:34, 13:17:58), at most once a minute.
+    if (stallStart && tick - stallStart > 2 * freq && frameNo > 1200 && GetTickCount64() - lastKickMs_ > 60000) {
+      lastKickMs_ = GetTickCount64();
+      ++padKicks;
+      session_.LogLine("video: the pad takes no IDR, making it reconnect");
+      session_.KickPad();
+      stallStart = 0;
+    }
+    if (stallStart && !stallDumped && tick - stallStart > freq) {
+      stallDumped = true;  // (the 6 s before and the first second of the run)
+      std::string path = session_.DumpRecent("stall");
+      if (!path.empty()) session_.LogLine("video: recording written to " + path);
+    } else if (stallStart && tick - lastReq > freq / 2) {
+      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent",
+                                   (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs));
+      stallStart = 0;
+      std::string path = session_.DumpRecent("recover");
+      if (!path.empty()) session_.LogLine("video: recording written to " + path);
+    }
     uint32_t target = (uint32_t)session_.TsfAtQpc(tick) + (uint32_t)(tsShiftUs.load() + resetShift);
     int32_t err = (int32_t)(target - (uint32_t)(ts3 / 3));
     if (std::abs(err) > std::abs(maxTsErrUs.load())) maxTsErrUs = err;
@@ -174,6 +281,22 @@ void Streamer::Run() {
     }
     const uint32_t ts = (uint32_t)(ts3 / 3);
     ts3 += kPeriod3;
+    // Like the console: the video format packet 0.9 ms after the capture
+    // time, then chunk i from 6 ms + 2.78 ms * i, each sent as soon as the
+    // encoder has it (DRC_OLD bit 8: libdrc timing, the whole frame one tick
+    // later). Low latency (default): the chunks go out as the encoder
+    // finishes them, from tick + 6 ms like the console, but stamped 10.7 ms
+    // earlier, so that each one reaches the pad as long after its stamp as
+    // with the libdrc timing the pad accepts: 10.7 ms less latency.
+    // The video format packet goes out at every tick with the same stamp
+    // series, frame or not: one with an unshifted stamp in ticks without a
+    // frame (stamps +27.4 then +6 ms apart) put the pad in a state where it
+    // decoded no IDR at all until it reconnected (2026-11-23 13:54).
+    const bool oldTiming = drc::Session::OldMask() & 8;
+    const bool early = oldTiming && lowLatency;
+    const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
+    const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
+    const int64_t vfmtDue = oldTiming ? chunk0 : tick + vfmtDelay;
     {
       std::lock_guard l(frameMutex_);
       if (!pending_.empty()) {
@@ -181,9 +304,53 @@ void Streamer::Run() {
         pending_.clear();
       }
     }
+    if (!current.empty() && quietTicks > 0) {
+      // A tick without a frame (IDR hold / skip, diagnostics knobs).
+      --quietTicks;
+      ++sinceIdr;
+      if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
+      goto wait;
+    }
     if (!current.empty()) {
+      // Never feed a backed-up radio. Until the firmware sets up aggregation
+      // (~5 s after a connection) each frame takes ~1.9 ms on air instead of
+      // ~0.5 ms: a static picture alone (5 chunk packets + audio) then needed
+      // more than the link carried, delays grew to 60-137 ms, frames came
+      // late, and the pad stopped decoding until it turned itself off after
+      // ~40 s (startup trace 2026-11-23 13:25:37). A tick whose frame would
+      // queue behind more than a few unsent ones is skipped: the pad keeps
+      // showing the previous picture, and nothing it gets is late.
+      constexpr int kMaxInFlight = 6;
+      if (session_.TxInFlight() > kMaxInFlight && blockedTicks < 30) {
+        ++blockedTicks;
+        ++congestionSkips;
+        ++sinceIdr;
+        if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
+        goto wait;
+      }
+      blockedTicks = 0;
+      const int gapNow = knobs.gap >= 0 ? knobs.gap : idrGap;
       bool idr = !inited;
-      if (idr_ && sinceIdr >= idrGap) idr = true;
+      if (idr_ && sinceIdr >= gapNow) idr = true;
+      if (idr && inited && knobs.hold > 0 && !holdDone) {
+        holdDone = true;
+        quietTicks = knobs.hold - 1;
+        ++sinceIdr;
+        if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
+        goto wait;  // (idr_ stays set: the IDR goes out after the hold)
+      }
+      // Diagnostics knob "delay": the IDR answer N ticks after the request,
+      // with ordinary frames in between.
+      if (idr && inited && knobs.delay > 0 && !delayArmed) {
+        delayArmed = true;
+        delayLeft = knobs.delay;
+      }
+      if (delayLeft > 0) {
+        --delayLeft;
+        idr = false;  // (idr_ stays set)
+      } else if (idr) {
+        delayArmed = false;
+      }
       if (idr) idr_ = false;
       else if (idr_) ++idrsDropped;
       if (idr) {
@@ -212,16 +379,14 @@ void Streamer::Run() {
         // (Begun in the first 15 s, when the pad normally recovers by
         // itself: after 10 s. One such state lasted 65 s, 2026-11-23.)
         const int kickAfter = failStart > 900 ? 240 : 600;
-        // (No forced reconnection any more: after one the pad turned itself
-        // off several times, 2026-11-23 13:09:34, 13:17:58.)
-        (void)kickAfter;
+        (void)kickAfter;  // (see the reconnection in the stall measurement)
         (void)lastKick;
         // Still refused after two IDRs: the pad is stuck (seen after a 30 ms
         // radio stall: it then refused every frame, even small IDRs, for
         // minutes, while IDRs right after connecting are taken). Start the
         // stream over as at connection: new encoder, video sequence numbers
         // from 0, first-frame flags, and a short pause before the IDR.
-        if (idrFails >= 2 && frameNo - lastReset > 90) {
+        if (knobs.resets && idrFails >= 2 && frameNo - lastReset > 90) {
           lastReset = frameNo;
           // (Shifting our stamps by -50..+8 ms on each reset did not help,
           // 2026-11-22 22:55: the stamps are not the cause.)
@@ -242,26 +407,15 @@ void Streamer::Run() {
       ++sinceIdr;
       if (pauseTicks > 0) {
         --pauseTicks;
+        if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);
         if (idr) idr_ = true;  // send it after the pause
         ++frameNo;
         goto wait;
       }
-      // Like the console: the video format packet 0.9 ms after the capture
-      // time, then chunk i from 6 ms + 2.78 ms * i, each sent as soon as the
-      // encoder has it (DRC_OLD bit 8: libdrc timing, the whole frame one tick
-      // later).
-      const bool oldTiming = drc::Session::OldMask() & 8;
       const bool burst = drc::Session::OldMask() & 4;
       const int64_t slot = period / 6;
-      // Low latency (default): the chunks go out as the encoder finishes
-      // them, from tick + 6 ms like the console, but stamped 10.7 ms earlier,
-      // so that each one reaches the pad as long after its stamp as with the
-      // libdrc timing the pad accepts: 10.7 ms less latency.
-      const bool early = oldTiming && lowLatency;
-      const int64_t chunk0 = oldTiming && !early ? tick + period : tick + chunk0Delay;
-      const uint32_t vts = early ? ts - (uint32_t)((period - chunk0Delay) * 1000000 / freq) : ts;
       ++frameNo;
-      session_.SendVideoFormat(vts, oldTiming ? chunk0 : tick + vfmtDelay);
+      session_.SendVideoFormat(vts, vfmtDue);
       uint64_t fb = 0;
       auto sink = [&](int k, std::span<const uint8_t> data) {
         session_.SendVideoChunk(k, data, idr, vts, chunk0 + (burst ? 0 : k * slot));
@@ -277,7 +431,15 @@ void Streamer::Run() {
       }
       const double rateScale = std::clamp((kRateBytes + kBurstBytes - bucket) / kFullFrameBytes, 0.3, 1.0);
       rateScalePct = (int)(rateScale * 100 + 0.5);
-      encp->SetBudgetScale(kScale[idrFails] * std::min(onTimeScale, rateScale));
+      // Frame sizes follow the radio's speed (per-frame TX delay ~0.5 ms
+      // with aggregation, ~1.9 ms before it), so a frame leaves within its
+      // period whatever the link does.
+      const double linkScale = std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.25, 1.0);
+      linkScalePct = (int)(linkScale * 100 + 0.5);
+      encp->SetIdrChunkBytes(std::max(1500, (int)(kIdrBytes[idrFails] * linkScale)));
+      encp->SetBudgetScale(kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale}) *
+                           (postLeft > 0 ? knobs.postPct / 100.0 : 1.0));
+      if (postLeft > 0) --postLeft;
       int64_t t0 = QpcNow();
       if (encp->Encode(current.data(), idr, sink)) {
         int64_t done = QpcNow();
@@ -298,7 +460,12 @@ void Streamer::Run() {
         ++sent;
         inited = true;
         ++encoded;
-        if (idr) ++idrs, sinceIdr = 0;
+        if (idr) {
+          ++idrs, sinceIdr = 0;
+          holdDone = false;
+          quietTicks = knobs.skip;
+          postLeft = knobs.post;
+        }
       } else {
         idr_ = true;
       }

@@ -331,7 +331,20 @@ bool Wifi::AddKey(uint8_t vifIdx, uint8_t staIdx, bool pairwise, const uint8_t* 
   r.key.length = keyLen;
   memcpy(r.key.array, key, std::min<size_t>(keyLen, sizeof(r.key.array)));
   r.cipher_suite = cipher;
-  if (pairwise) dataSinceKey = 0;
+  if (pairwise) {
+    dataSinceKey = 0;
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    std::lock_guard l(statMutex_);
+    // (Statuses of the previous connection's frames will not come.)
+    std::fill(std::begin(txSentUs_), std::end(txSentUs_), 0);
+    txInFlight = 0;
+    txDelayUs = 500;
+    traceStartUs_ = t.QuadPart * 1000000 / f.QuadPart;
+    traceBucket_ = -1;
+    traceN_ = traceSum_ = traceMax_ = traceNack_ = 0;
+  }
   mm_key_add_cfm c{};
   if (!Request(MM_KEY_ADD_REQ, TASK_MM, r, MM_KEY_ADD_CFM, &c)) return false;
   if (c.status) {
@@ -446,6 +459,7 @@ bool Wifi::SendData(uint8_t vifIdx, uint8_t staIdx, uint8_t tid, const MacAddr& 
     QueryPerformanceCounter(&t);
     QueryPerformanceFrequency(&f);
     std::lock_guard l(statMutex_);
+    if (!txSentUs_[idx]) ++txInFlight;  // (else that frame's status never came)
     txSentUs_[idx] = t.QuadPart * 1000000 / f.QuadPart;
   }
   return WriteData(BuildTx(d, payload, len));
@@ -530,11 +544,24 @@ void Wifi::ParseTransfer(const uint8_t* p, size_t n) {
               int64_t& sent = txSentUs_[Get32(q + 8) & 0xff];
               if (sent) {
                 uint64_t us = (uint64_t)std::max<int64_t>(0, now - sent);
+                --txInFlight;
+                txDelayUs = (int)((txDelayUs * 7 + (int64_t)std::min<uint64_t>(us, 1000000)) / 8);
                 for (TxLatency* t : {&txLat_, &txLatAll_}) {
                   ++t->count;
                   t->sumUs += us;
                   t->maxUs = std::max(t->maxUs, us);
                   if (!(st & 0x8)) ++t->notAcked;
+                }
+                if (traceStartUs_ && now - traceStartUs_ < 8'000'000) {
+                  int b = (int)((now - traceStartUs_) / 100'000);
+                  if (b != traceBucket_ && traceBucket_ >= 0 && traceN_)
+                    Log(std::format("tx trace +{:.1f} s: {} frames, delay avg {} max {} us, {} not acked",
+                                    traceBucket_ / 10.0, traceN_, traceSum_ / traceN_, traceMax_, traceNack_));
+                  if (b != traceBucket_) traceBucket_ = b, traceN_ = traceSum_ = traceMax_ = traceNack_ = 0;
+                  ++traceN_;
+                  traceSum_ += us;
+                  traceMax_ = std::max<uint64_t>(traceMax_, us);
+                  if (!(st & 0x8)) ++traceNack_;
                 }
                 sent = 0;
               }

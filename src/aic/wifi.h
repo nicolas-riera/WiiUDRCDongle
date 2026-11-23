@@ -146,6 +146,15 @@ class Wifi {
   // Unicast data frames handed to the firmware since the last pairwise key
   // install (each one takes a CCMP packet number), for the stall diagnosis.
   std::atomic<uint64_t> dataSinceKey{0};
+  // Data frames handed to the firmware with a status requested and not
+  // confirmed yet (transmission backlog), and the recent per-frame TX delay
+  // (EWMA, µs, from USB write to confirmation).
+  std::atomic<int> txInFlight{0};
+  std::atomic<int> txDelayUs{500};
+  // Diagnostics: TX latency per 100 ms for the first 8 s after a key install.
+  int64_t traceStartUs_ = 0;
+  int traceBucket_ = -1;
+  uint64_t traceN_ = 0, traceSum_ = 0, traceMax_ = 0, traceNack_ = 0;
   // Rate control statistics of a station: current rate (text) and success
   // probability of that rate (0-100). False if the firmware did not answer.
   bool RateInfo(uint8_t staIdx, std::string* rate, int* successPct);

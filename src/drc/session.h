@@ -126,7 +126,20 @@ class Session {
   // Diagnostics: nothing goes out (video, audio) until this tick (ms), like a radio stall.
   std::atomic<int64_t> blackoutUntilMs{0};
   std::atomic<int64_t> videoCutUntilMs{0};  // diagnostics: video packets dropped until then
-  void DiagCut(int ms, bool videoOnly);               // diagnostics: max |sample| sent (reset by the reader)  // diagnostics: PC clock vs TSF
+  void DiagCut(int ms, bool videoOnly);
+  // Diagnostics: a generic command ("svc meth hexpayload [flags]").
+  void DiagCommand(const std::string& line);
+  // Diagnostics: logs the raw bytes of the last input report.
+  void DiagLogInput() {
+    std::string h;
+    {
+      std::lock_guard l(inputRawMutex_);
+      for (size_t i = 0; i < lastInputRaw_.size(); ++i) h += std::format("{:02x}{}", lastInputRaw_[i], i % 16 == 15 ? " | " : " ");
+    }
+    Log("diagnostics: input " + h);
+  }
+  std::mutex inputRawMutex_;
+  Bytes lastInputRaw_;               // diagnostics: max |sample| sent (reset by the reader)  // diagnostics: PC clock vs TSF
   const InputState& lastInput() const { return lastInput_; }
 
  private:
@@ -210,6 +223,9 @@ public:
   int VideoTid() const { return videoTid_; }
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
+  void LogLine(const std::string& s) { Log(s); }
+  int TxInFlight() const { return ap_.TxInFlight(); }
+  int TxDelayUs() const { return ap_.TxDelayUs(); }
   void NoteVideoStall() {
     uint64_t n = ap_.DataSinceKey();
     Log(std::format("video: pad refuses frames, {} data frames (0x{:x}) sent to it since its key", n, n));

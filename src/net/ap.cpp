@@ -88,6 +88,13 @@ bool AccessPoint::Start(const ApSettings& s) {
     else if (!(status & 0x8))  // diagnostics: a frame the pad never acked (lost on air)
       Log(std::format("émission : trame non acquittée #{} (statut 0x{:08x})", idx, status));
   };
+  // Diagnostics: firmware indications (power save changes, traffic requests...).
+  wifi_.onIndication = [this, n = std::make_shared<std::atomic<int>>(0)](uint16_t id, const uint8_t* p, size_t len) {
+    if (++*n > 400) return;
+    std::string hex;
+    for (size_t i = 0; i < std::min<size_t>(len, 16); ++i) hex += std::format("{:02x} ", p[i]);
+    Log(std::format("fw indication 0x{:04x} ({} B): {}", id, len, hex));
+  };
 
   auto b = BuildBeacon(Bss(false));
   aic::ApConfig cfg;

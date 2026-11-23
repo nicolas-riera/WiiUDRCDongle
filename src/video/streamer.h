@@ -47,11 +47,11 @@ class Streamer {
   std::atomic<uint64_t> tsReanchors{0};   // stamp jumps (error > 5 ms)  // P budget left by the sustained rate cap
   std::atomic<int64_t> maxLagUs{0};  // worst video packet lag behind its due time (diagnostics)  // P budget kept so that frames leave within their period
   std::atomic<int> resetShiftUs{0};  // stamp offset chosen by the last stream reset
-  // When the last reconnection forced during a connection's first seconds
-  // happened (kept across connections, see the kick in the streamer loop).
-  uint64_t lastStartupKickMs_ = 0;
+  uint64_t lastKickMs_ = 0;  // last forced reconnection (kept across connections)
   std::atomic<uint64_t> padKicks{0};  // reconnections forced because the pad refused every frame  // stream restarted because the pad refused every frame
   std::atomic<uint64_t> refinedMbs{0}, skipFrames{0};
+  std::atomic<uint64_t> congestionSkips{0};  // ticks without a frame because the radio was backed up
+  std::atomic<int> linkScalePct{100};        // budget kept for the radio's current speed
 
   // Statistics: frames sent, frames actually encoded, last encode time (µs).
   std::atomic<uint64_t> sent{0}, encoded{0}, idrs{0}, idrsDropped{0};

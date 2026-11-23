@@ -178,6 +178,10 @@ void Session::ArmWatchdog() {
 // ------------------------------------------------------------------ input
 
 void Session::OnInputPacket(const uint8_t* p, size_t n) {
+  {
+    std::lock_guard l(inputRawMutex_);
+    lastInputRaw_.assign(p, p + n);
+  }
   InputState s;
   if (!ParseInput(p, n, device_.touch, s)) return;
   lastInputTick_ = NowMs();
@@ -818,6 +822,24 @@ void Session::StartReplay(const std::string& path, int leadUs) {
 void Session::DiagCut(int ms, bool videoOnly) {
   (videoOnly ? videoCutUntilMs : blackoutUntilMs) = NowMs() + ms;
   Log(std::format("diagnostics: {} cut for {} ms", videoOnly ? "video" : "everything", ms));
+}
+
+void Session::DiagCommand(const std::string& line) {
+  unsigned svc = 0, meth = 0, flags = 0x40;
+  char hex[512] = {};
+  int n = sscanf(line.c_str(), "%x %x %511s %x", &svc, &meth, hex, &flags);
+  if (n < 2) return;
+  Bytes pl;
+  if (n >= 3 && strcmp(hex, "-") != 0)
+    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) pl.push_back((uint8_t)strtoul(std::string(hex + i, 2).c_str(), nullptr, 16));
+  Log(std::format("diagnostics: command svc {} meth 0x{:02x}, {} bytes, flags 0x{:02x}", svc, meth, pl.size(), flags));
+  loop_.Post([this, svc, meth, pl, flags] {
+    Generic((uint8_t)svc, (uint8_t)meth, pl, [this, svc, meth](bool ok, const Bytes& r) {
+      std::string h;
+      for (size_t i = 0; i < std::min<size_t>(r.size(), 32); ++i) h += std::format("{:02x}", r[i]);
+      Log(std::format("diagnostics: command svc {} meth 0x{:02x} -> {} {}", svc, meth, ok ? "ok" : "error", h));
+    }, (uint8_t)flags);
+  });
 }
 
 void Session::SendVideoFormat(uint32_t ts, int64_t dueQpc) {
