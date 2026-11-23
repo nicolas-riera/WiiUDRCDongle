@@ -367,15 +367,14 @@ void Session::FetchDeviceInfo() {
     Log(std::format("GamePad: wake on WLAN {}, address {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, setting {}, last channel {}",
                     d.wowlValid ? "key valid" : "no key", d.wowlMac[0], d.wowlMac[1], d.wowlMac[2], d.wowlMac[3],
                     d.wowlMac[4], d.wowlMac[5], d.wowlSetting, d.lastChannel));
-    // EEPROM field 0x18 (at 0x112: u16 + CRC). The console writes 01 00 there
-    // at the start of a session (svc 5 meth 0x0c, decrypted capture
-    // 2026-11-22; field 0x13 written alongside is the region at 0x103, which
-    // places 0x18 at 0x112). Our pad had it blank after pairing with the
-    // dongle, and did not answer the wake frame once turned off: write it
-    // as the console does, only when it differs.
-    if (!(CrcOk(b + 0x112, 2) && b[0x112] == 0x01 && b[0x113] == 0x00)) {
+    // EEPROM field 0x18 (at 0x2a7: u16 + CRC, found by writing it). The
+    // console writes 01 00 there at the start of a session (svc 5 meth 0x0c,
+    // decrypted capture 2026-11-22). Our pad had it blank after pairing with
+    // the dongle, and did not answer the wake frame once turned off: write
+    // it as the console does, only when it differs.
+    if (!(CrcOk(b + 0x2a7, 2) && b[0x2a7] == 0x01 && b[0x2a8] == 0x00)) {
       Log(std::format("GamePad: EEPROM field 0x18 is {:02x} {:02x} {:02x} {:02x}, writing 01 00 like the console",
-                      b[0x112], b[0x113], b[0x114], b[0x115]));
+                      b[0x2a7], b[0x2a8], b[0x2a9], b[0x2aa]));
       Generic(5, 0x0c, {0x18, 0x04, 0x01, 0x00, 0x60, 0xe9}, [this](bool ok, const Bytes&) {
         Log(ok ? "GamePad: EEPROM field 0x18 written" : "GamePad: EEPROM field 0x18 write refused");
       });
