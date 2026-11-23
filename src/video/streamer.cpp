@@ -209,6 +209,8 @@ void Streamer::Run() {
   // Send phase moved while the pad refuses frames (see the stall handling).
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
   bool sweeping = false;  // the send phase moves (stall)
+  int linkReadyFrame = 0;  // the radio aggregates (picture shown from then)
+  std::vector<uint8_t> startBuf;
   int64_t reqPhaseUs = 0;  // the pad's vsync in our period (from its IDR requests)
   int64_t phaseTargetUs = 0;
   int sweepStep = 0;
@@ -621,18 +623,19 @@ void Streamer::Run() {
       // -55 dBm the frames shrink with the signal (-60: 70 %, -65: 40 %).
       const int rssi = session_.StationRssi();
       const double signalScale = rssi < 0 && rssi < -55 ? std::clamp(1.0 - (-55 - rssi) * 0.06, 0.4, 1.0) : 1.0;
-      // The firmware aggregates its frames to the pad only ~5 s after the
-      // association (A-MPDU 1 of 1 until then, 2026-11-23 19:24:53 and
-      // 19:26:45): each packet then costs ~1.2 ms instead of ~0.45, and big
-      // frames queued up to 9 ms on average (48 ms max), came late, and the
-      // pad refused them for 3 s (and the IDRs answering it loaded the link
-      // more). Small frames until then (the picture refines over the next
-      // frames anyway), back to full over 1 s.
-      constexpr int kStartFrames = 360, kRampFrames = 60;
-      const double startScale = frameNo < kStartFrames ? 0.15
-                                : frameNo < kStartFrames + kRampFrames
-                                    ? 0.15 + 0.85 * (frameNo - kStartFrames) / kRampFrames
-                                    : 1.0;
+      // The firmware aggregates its frames to the pad only 5.0 s after the
+      // association (its own timer; A-MPDU 1 of 1 until then, 2026-11-23
+      // 19:24:53, 19:26:45, 20:26:28): each packet then costs ~1.2 ms instead
+      // of ~0.45, and big frames queued up to 9 ms on average (48 ms max),
+      // came late, and the pad refused them for 3 s; held small, the picture
+      // looked bad for those seconds. So the pad shows white until then (at
+      // least 1 s, at most 6 s), which costs nothing, then the picture fades
+      // in at full quality.
+      if (!linkReadyFrame && frameNo >= 60 && (session_.LinkAggregating() || frameNo >= 360)) {
+        linkReadyFrame = frameNo;
+        session_.LogLine(std::format("video: radio aggregating after {:.1f} s, picture fading in", frameNo / 59.94));
+      }
+      const double startScale = linkReadyFrame ? 1.0 : 0.15;
       const double linkScale = std::min({startScale, signalScale,
                                          std::clamp(650.0 / std::max(1, session_.TxDelayUs()), 0.15, 1.0)});
       linkScalePct = (int)(linkScale * 100 + 0.5);
@@ -653,9 +656,24 @@ void Streamer::Run() {
       encp->SetBudgetScale(frameCap * kScale[idrFails] * std::min({onTimeScale, rateScale, linkScale, loadScale}) *
                            (postLeft > 0 ? knobs.postPct / 100.0 : 1.0));
       if (postLeft > 0) --postLeft;
+      // White at connection, then a 0.4 s fade to the picture (see startScale).
+      const uint8_t* src = current.data();
+      constexpr int kFadeFrames = 24;
+      const int sinceReady = linkReadyFrame ? frameNo - linkReadyFrame : 0;
+      if (!linkReadyFrame || sinceReady < kFadeFrames) {
+        const float w = linkReadyFrame ? 1.f - (float)sinceReady / kFadeFrames : 1.f;
+        const int wi = (int)(w * 256);
+        startBuf.resize(current.size());
+        const size_t ySize = (size_t)kWidth * kHeight;
+        for (size_t i = 0; i < current.size(); ++i) {
+          const int target = i < ySize ? 235 : 128;  // limited-range BT.601 white
+          startBuf[i] = (uint8_t)(current[i] + (((target - current[i]) * wi) >> 8));
+        }
+        src = startBuf.data();
+      }
       int64_t t0 = QpcNow();
-      if (congested ? (encp->EncodeUnchanged(sink) || encp->Encode(current.data(), false, sink))
-                    : encp->Encode(current.data(), idr, sink)) {
+      if (congested ? (encp->EncodeUnchanged(sink) || encp->Encode(src, false, sink))
+                    : encp->Encode(src, idr, sink)) {
         int64_t done = QpcNow();
         if (fresh) encSumUs += (done - tick) * 1000000 / freq;
         lastEncodeUs = (done - t0) * 1000000 / freq;

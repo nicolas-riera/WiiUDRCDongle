@@ -454,10 +454,25 @@ void ScreenCapture::Run() {
     QueryPerformanceFrequency(&qf);
     int64_t costSum = 0, costMax = 0, costN = 0;
     ULONGLONG costLog = GetTickCount64();
+    // At most one picture every 11 ms: the pad shows 59.94 a second, and the
+    // pointer alone is reported at the mouse's rate (up to 1000 Hz), each
+    // update a full GPU pass (copy, pointer, scaling, read back): moving the
+    // mouse kept the GPU busy enough to make the user's graphics card whine.
+    // Updates in between are gathered; the latest goes out when it is time.
+    const int64_t minGap = qf.QuadPart * 11 / 1000;
+    int64_t lastOut = 0;
+    bool pending = false;
     while (!stop_) {
-      DXGI_OUTDUPL_FRAME_INFO fi;
+      DXGI_OUTDUPL_FRAME_INFO fi{};
       ComPtr<IDXGIResource> res;
-      hr = dup->AcquireNextFrame(50, &fi, &res);
+      UINT waitMs = 50;
+      if (pending) {
+        LARGE_INTEGER n;
+        QueryPerformanceCounter(&n);
+        const int64_t left = lastOut + minGap - n.QuadPart;
+        waitMs = left <= 0 ? 0 : (UINT)std::max<int64_t>(1, left * 1000 / qf.QuadPart);
+      }
+      hr = waitMs ? dup->AcquireNextFrame(waitMs, &fi, &res) : DXGI_ERROR_WAIT_TIMEOUT;
       LARGE_INTEGER t0;
       QueryPerformanceCounter(&t0);
       if (GetTickCount64() - costLog >= 30000) {
@@ -469,7 +484,9 @@ void ScreenCapture::Run() {
         costSum = costMax = costN = 0;
         costLog = GetTickCount64();
       }
-      if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+      const bool acquired = hr != DXGI_ERROR_WAIT_TIMEOUT;
+      const bool due = !acquired && pending && t0.QuadPart - lastOut >= minGap;  // (gathered updates: their turn)
+      if (!acquired && !due) {
         if (repeat_.exchange(false) && have) {
           std::vector<uint8_t> f;
           {
@@ -480,57 +497,63 @@ void ScreenCapture::Run() {
         }
         continue;
       }
-      if (FAILED(hr)) break;  // access lost (mode change, secure desktop...): set up again
-      bool newImage = fi.AccumulatedFrames > 0 || fi.LastPresentTime.QuadPart != 0;
-      bool ptrChanged = fi.LastMouseUpdateTime.QuadPart != 0;
-      if (ptrChanged) {
-        ptrVisible = fi.PointerPosition.Visible != 0;
-        ptrPos = fi.PointerPosition.Position;
-      }
-      if (fi.PointerShapeBufferSize) {
-        shapeBuf.resize(fi.PointerShapeBufferSize);
-        UINT got = 0;
-        if (SUCCEEDED(dup->GetFramePointerShape((UINT)shapeBuf.size(), shapeBuf.data(), &got, &shape))) {
-          // To premultiplied BGRA.
-          bool mono = shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
-          UINT w = shape.Width, h = mono ? shape.Height / 2 : shape.Height;
-          std::vector<uint32_t> px(w * h);
-          for (UINT y = 0; y < h; ++y)
-            for (UINT x = 0; x < w; ++x) {
-              uint32_t c = 0;
-              if (mono) {
-                int andBit = (shapeBuf[y * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
-                int xorBit = (shapeBuf[(y + h) * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
-                if (!andBit) c = xorBit ? 0xFFFFFFFF : 0xFF000000;
-                else if (xorBit) c = 0xFF000000;  // "invert": drawn black
-              } else {
-                uint32_t v = *(uint32_t*)&shapeBuf[y * shape.Pitch + x * 4];
-                uint32_t a = v >> 24;
-                if (shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
-                  c = a == 0 ? (v | 0xFF000000) : ((v & 0xFFFFFF) ? 0xFF000000 : 0);
-                } else {
-                  uint32_t r = ((v >> 16) & 0xff) * a / 255, g = ((v >> 8) & 0xff) * a / 255, b = (v & 0xff) * a / 255;
-                  c = a << 24 | r << 16 | g << 8 | b;
-                }
-              }
-              px[y * w + x] = c;
-            }
-          ptrBmp.Reset();
-          d2->CreateBitmap({w, h}, px.data(), w * 4,
-                           D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
-                           &ptrBmp);
-          hot = {(LONG)shape.HotSpot.x, (LONG)shape.HotSpot.y};
-          ptrChanged = true;
+      if (acquired) {
+        if (FAILED(hr)) break;  // access lost (mode change, secure desktop...): set up again
+        bool newImage = fi.AccumulatedFrames > 0 || fi.LastPresentTime.QuadPart != 0;
+        bool ptrChanged = fi.LastMouseUpdateTime.QuadPart != 0;
+        if (ptrChanged) {
+          ptrVisible = fi.PointerPosition.Visible != 0;
+          ptrPos = fi.PointerPosition.Position;
         }
+        if (fi.PointerShapeBufferSize) {
+          shapeBuf.resize(fi.PointerShapeBufferSize);
+          UINT got = 0;
+          if (SUCCEEDED(dup->GetFramePointerShape((UINT)shapeBuf.size(), shapeBuf.data(), &got, &shape))) {
+            // To premultiplied BGRA.
+            bool mono = shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
+            UINT w = shape.Width, h = mono ? shape.Height / 2 : shape.Height;
+            std::vector<uint32_t> px(w * h);
+            for (UINT y = 0; y < h; ++y)
+              for (UINT x = 0; x < w; ++x) {
+                uint32_t c = 0;
+                if (mono) {
+                  int andBit = (shapeBuf[y * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
+                  int xorBit = (shapeBuf[(y + h) * shape.Pitch + x / 8] >> (7 - x % 8)) & 1;
+                  if (!andBit) c = xorBit ? 0xFFFFFFFF : 0xFF000000;
+                  else if (xorBit) c = 0xFF000000;  // "invert": drawn black
+                } else {
+                  uint32_t v = *(uint32_t*)&shapeBuf[y * shape.Pitch + x * 4];
+                  uint32_t a = v >> 24;
+                  if (shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
+                    c = a == 0 ? (v | 0xFF000000) : ((v & 0xFFFFFF) ? 0xFF000000 : 0);
+                  } else {
+                    uint32_t r = ((v >> 16) & 0xff) * a / 255, g = ((v >> 8) & 0xff) * a / 255, b = (v & 0xff) * a / 255;
+                    c = a << 24 | r << 16 | g << 8 | b;
+                  }
+                }
+                px[y * w + x] = c;
+              }
+            ptrBmp.Reset();
+            d2->CreateBitmap({w, h}, px.data(), w * 4,
+                             D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                             &ptrBmp);
+            hot = {(LONG)shape.HotSpot.x, (LONG)shape.HotSpot.y};
+            ptrChanged = true;
+          }
+        }
+        if (newImage && res) {
+          ComPtr<ID3D11Texture2D> desk;
+          res.As(&desk);
+          if (desk) ctx->CopyResource(clean.Get(), desk.Get());
+          have = true;
+        }
+        dup->ReleaseFrame();
+        if (!have || (!newImage && !ptrChanged && !pending)) continue;
+        pending = true;
+        if (t0.QuadPart - lastOut < minGap) continue;
       }
-      if (newImage && res) {
-        ComPtr<ID3D11Texture2D> desk;
-        res.As(&desk);
-        if (desk) ctx->CopyResource(clean.Get(), desk.Get());
-        have = true;
-      }
-      dup->ReleaseFrame();
-      if (!have || (!newImage && !ptrChanged)) continue;
+      pending = false;
+      lastOut = t0.QuadPart;
 
       ctx->CopyResource(composed.Get(), clean.Get());
       if (ptrVisible && ptrBmp) {

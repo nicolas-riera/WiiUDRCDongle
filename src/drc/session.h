@@ -245,6 +245,7 @@ public:
   void LogLine(const std::string& s) { Log(s); }
   int TxInFlight() const { return ap_.TxInFlight(); }
   int TxDelayUs() const { return ap_.TxDelayUs(); }
+  bool LinkAggregating() const { return ap_.Aggregating(); }
   int StationRssi() const { return ap_.StationRssi(); }
   void NoteVideoStall() {
     uint64_t n = ap_.DataSinceKey();

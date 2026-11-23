@@ -90,6 +90,9 @@ bool AccessPoint::Start(const ApSettings& s) {
   };
   // Diagnostics: firmware indications (power save changes, traffic requests...).
   wifi_.onIndication = [this, n = std::make_shared<std::atomic<int>>(0)](uint16_t id, const uint8_t* p, size_t len) {
+    // TX credits per TID: sent once the firmware has its Block Ack
+    // agreements with the pad (5.0 s after the association, its own timer).
+    if (id == 0x140b) aggregating_ = true;
     if (++*n > 400) return;
     std::string hex;
     for (size_t i = 0; i < std::min<size_t>(len, 16); ++i) hex += std::format("{:02x} ", p[i]);
@@ -297,6 +300,8 @@ void AccessPoint::HandleAction(const uint8_t* f, size_t n) {
   // after associating; the fullmac firmware doesn't answer, so decline it
   // (status 37): the GamePad then sends without aggregation, which is all
   // standard 802.11. Its few uplink packets don't need A-MPDU.
+  if (n >= 26 && f[24] == 3)  // diagnostics: Block Ack handshake timing
+    Log(std::format("{} : action Block Ack {} ({} bytes)", MacStr(MacAt(f + 10)), f[25], n));
   if (n < 24 + 9 || f[24] != 3 || f[25] != 0) return;  // ADDBA Request only
   MacAddr src = MacAt(f + 10);
   uint8_t sta = 0xFF;
@@ -402,6 +407,7 @@ void AccessPoint::HandleAssoc(const uint8_t* f, size_t n, bool reassoc) {
   Log(std::format("{} : association {} (sta {}, aid {}, HT {}, WMM {})", MacStr(src),
                   status == 0 ? "acceptée" : std::format("refusée ({})", status), st.staIdx, p.aid, p.ht, p.qos));
   if (status != 0) return;
+  aggregating_ = false;
 
   if (settings_.mode == ApSettings::Mode::Normal) {
     st.wpa = std::make_unique<wpa::Authenticator>(bssid_, src, settings_.psk, RsnIeNintendo(), gtk_, 1, true,
