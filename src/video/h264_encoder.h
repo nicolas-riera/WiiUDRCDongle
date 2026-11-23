@@ -71,6 +71,10 @@ class H264Encoder {
   // Same, handing out each chunk as soon as it is ready (the console's
   // hardware encoder sends a frame chunk by chunk as it encodes it).
   bool Encode(const uint8_t* i420, bool idr, const ChunkSink& sink);
+  // A frame that changes nothing (the previous picture again, nothing
+  // refined): a few hundred bytes. The pad needs a frame at every tick: a
+  // tick without one makes it ask for an IDR.
+  bool EncodeUnchanged(const ChunkSink& sink);
   const EncodeStats& stats() const;
 
  private:

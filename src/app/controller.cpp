@@ -529,8 +529,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         // Diagnostics (--anim): keep the picture moving without touching the pad.
         static int f = 0;
         if (shell_ && dongle_ && status_.pad == PadState::Connected) {
-          shell_->DebugFocus(f++ % 5);
-          PlaySfx(pad::Sfx::Cursor);
+          shell_->DebugFocus(f++ % 5);  // (silent: the pad may be next to someone)
           // Page changes every 2 s: the big frames that the pad drops.
           if (f % 8 == 0) shell_->DebugSetMode((f / 8) % 2 ? pad::Mode::Settings : pad::Mode::Menu);
           // Video timestamp sweep, 20 s per step (DRC_VTS_CYCLE=1).

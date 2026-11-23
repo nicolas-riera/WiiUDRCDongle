@@ -419,6 +419,31 @@ bool H264Encoder::Encode(const uint8_t* i420, bool idr, Chunks& out) {
   return true;
 }
 
+bool H264Encoder::EncodeUnchanged(const ChunkSink& sink) {
+  Impl& m = *impl_;
+  if (!m.enc || m.prev.size() != kI420Size || m.forceAll) return false;
+  ++m.frameNo;
+  m.st = {};
+  if (m.haveSkip) {
+    m.bufs = m.skipBufs;
+    for (int i = 0; i < 5; ++i) {
+      if (sink) sink(i, {m.bufs[i].data(), m.bufs[i].size()});
+      m.st.bytes += m.bufs[i].size();
+    }
+    m.st.reused = true;
+    return true;
+  }
+  m.granted.fill(0);
+  m.kind.fill(kHold);
+  m.cLeft.fill(0);
+  m.lastQ = 0;
+  m.sink = &sink;
+  size_t bytes = 0;
+  bool ok = m.RunX264(m.prev.data(), false, bytes);
+  m.sink = nullptr;
+  return ok;  // (levels unchanged: every macroblock was held)
+}
+
 bool H264Encoder::Encode(const uint8_t* i420, bool idr, const ChunkSink& sink) {
   Impl& m = *impl_;
   if (!m.enc) return false;

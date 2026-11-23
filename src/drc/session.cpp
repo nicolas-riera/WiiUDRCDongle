@@ -710,8 +710,20 @@ void Session::PacerThread() {
       p = std::move(paced_.front());
       paced_.pop_front();
     }
-    if (NowMs() >= blackoutUntilMs && !(p.dstPort == PAD_VSTRM && NowMs() < videoCutUntilMs))
-      ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
+    bool drop = NowMs() < blackoutUntilMs || (p.dstPort == PAD_VSTRM && NowMs() < videoCutUntilMs);
+    // Diagnostics: cuts that start at a frame boundary (mode 1) or right
+    // after a frame's first packet (mode 2), and end at a frame boundary.
+    if (p.dstPort == PAD_VSTRM && p.data.size() > 2) {
+      const bool begin = p.data[2] & 0x40;
+      int st = cutState_;
+      if (st == 1 && begin) st = 2, cutEndMs_ = NowMs() + cutMs_;
+      else if (st == 3 && begin) st = 4;  // send this first packet, drop from the next one
+      else if (st == 4) st = 2, cutEndMs_ = NowMs() + cutMs_;
+      else if (st == 2 && NowMs() >= cutEndMs_ && begin) st = 0;
+      cutState_ = st;
+      if (st == 2) drop = true;
+    }
+    if (!drop) ip_.SendUdp(padIp_, p.srcPort, p.dstPort, p.data.data(), p.data.size(), videoTid_.load());
     lastSent = QpcNow();
     if (int64_t lag = (lastSent - p.due) * 1000000 / f; lag > maxVideoLagUs.load()) maxVideoLagUs = lag;
     Record(p.srcPort, p.dstPort, p.data.data(), p.data.size());
@@ -819,7 +831,18 @@ void Session::StartReplay(const std::string& path, int leadUs) {
   });
 }
 
-void Session::DiagCut(int ms, bool videoOnly) {
+void Session::DiagCut(int ms, bool videoOnly, int mode) {
+  if (mode == 3) {  // video dropped before it gets sequence numbers (no hole)
+    videoCutNoSeqUntilMs_ = NowMs() + ms;
+    Log(std::format("diagnostics: video cut for {} ms, no sequence hole", ms));
+    return;
+  }
+  if (mode) {
+    cutMs_ = ms;
+    cutState_ = mode == 1 ? 1 : 3;
+    Log(std::format("diagnostics: video cut for {} ms, {}", ms, mode == 1 ? "from a frame start" : "from a frame's second packet"));
+    return;
+  }
   (videoOnly ? videoCutUntilMs : blackoutUntilMs) = NowMs() + ms;
   Log(std::format("diagnostics: {} cut for {} ms", videoOnly ? "video" : "everything", ms));
 }
@@ -867,7 +890,7 @@ void Session::SendVideoFrame(const std::array<std::span<const uint8_t>, 5>& chun
 }
 
 void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, uint32_t ts, int64_t dueQpc) {
-  if (NowMs() < blackoutUntilMs || replaying_) return;
+  if (NowMs() < blackoutUntilMs || NowMs() < videoCutNoSeqUntilMs_ || replaying_) return;
   const int64_t f = QpcFreq();
   const int64_t slot = f * 1001 / 60000 / 6;  // 2.78 ms
   const size_t maxPayload = VstrmPayload();
@@ -918,7 +941,9 @@ void Session::SendVideoChunk(int c, std::span<const uint8_t> chunk, bool idr, ui
       if (idr) pkt[o++] = 0x80;
       pkt[o++] = 0x82;
       pkt[o++] = 0x00;
-      pkt[o++] = 0x83;
+      const int ext = diagExt.load();  // diagnostics: 1 = no force-decode, 2 = unset force flag
+      if (ext == 0) pkt[o++] = 0x83;
+      else if (ext == 2) pkt[o++] = 0x84;
       pkt[o++] = 0x85;
       pkt[o++] = 6;
     }

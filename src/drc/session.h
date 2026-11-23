@@ -126,7 +126,11 @@ class Session {
   // Diagnostics: nothing goes out (video, audio) until this tick (ms), like a radio stall.
   std::atomic<int64_t> blackoutUntilMs{0};
   std::atomic<int64_t> videoCutUntilMs{0};  // diagnostics: video packets dropped until then
-  void DiagCut(int ms, bool videoOnly);
+  void DiagCut(int ms, bool videoOnly, int mode = 0);
+  std::atomic<int> cutState_{0};
+  std::atomic<int> diagExt{0};
+  std::atomic<int64_t> videoCutNoSeqUntilMs_{0};
+  int64_t cutMs_ = 0, cutEndMs_ = 0;
   // Diagnostics: a generic command ("svc meth hexpayload [flags]").
   void DiagCommand(const std::string& line);
   // Diagnostics: logs the raw bytes of the last input report.
@@ -221,6 +225,13 @@ public:
     videoTid_ = videoTid_ == 5 ? 4 : 5;
   }
   int VideoTid() const { return videoTid_; }
+  // Video sequence numbers from 0 again; the next IDR carries the init flag.
+  void RestartVideoSequence() {
+    std::lock_guard l(videoMutex_);
+    vstrmSeq_ = 0;
+    vstrmInit_ = false;
+  }
+  void SetVideoTid(int t) { videoTid_ = t; }
   // Last resort when the pad refuses every frame: make it reconnect.
   void KickPad() { ap_.KickStations(); }
   void LogLine(const std::string& s) { Log(s); }
