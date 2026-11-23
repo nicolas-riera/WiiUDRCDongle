@@ -253,6 +253,24 @@ void Controller::Start(const ui::WiiAssets& assets) {
       // the pad shows, the popup included: drawing that under the popup made
       // it darker every step, down to black).
       const bool shown = shell_->screenShown;
+      if (int dots = shell_->privacyDots; dots && shown && f.size() == video::kI420Size) {
+        // Camera / mic dots on the duplicated screen (green, top right).
+        auto dot = [&](int cx) {
+          const int cy = 7, r = 4;
+          uint8_t* y = f.data();
+          uint8_t* u = y + video::kWidth * video::kHeight;
+          uint8_t* v = u + (video::kWidth / 2) * (video::kHeight / 2);
+          for (int yy = cy - r; yy <= cy + r; ++yy)
+            for (int xx = cx - r; xx <= cx + r; ++xx)
+              if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= r * r && xx >= 0 && xx < video::kWidth) {
+                y[yy * video::kWidth + xx] = 160;
+                u[(yy / 2) * (video::kWidth / 2) + xx / 2] = 70;
+                v[(yy / 2) * (video::kWidth / 2) + xx / 2] = 60;
+              }
+        };
+        if (dots & 1) dot(video::kWidth - 7);
+        if (dots & 2) dot(dots & 1 ? video::kWidth - 18 : video::kWidth - 7);
+      }
       {
         std::lock_guard l(frameMutex_);
         lastScreen_ = f;
@@ -838,6 +856,7 @@ void Controller::OnPadConnected() {
     bool any = player_ && player_->Pull(o, n);
     if (!any) memset(o, 0, n * 4);
     if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
+    if (MixChime(o, n, !any)) any = true;
     if (padAsleep_) {  // asleep: no sound at all
       memset(o, 0, n * 4);
       any = false;
@@ -897,6 +916,7 @@ void Controller::OnPadDisconnected() {
     if (onComboCaptured) onComboCaptured(0);
   }
   if (!dongle_) status_.pad = PadState::Off;
+  status_.batteryAlert = 0;
   Changed();
   // The real pad left while the emulator is open: the fake pad stands in.
   if (emu_ && emuPadOn_ && !emuPad_ && !emuDisconnecting_) {
@@ -928,13 +948,64 @@ void Controller::SetEmulatedPadOn(bool on) {
   }
 }
 
+void Controller::SetPrivacy(bool camera, bool mic) {
+  camInUse_ = camera;
+  micInUse_ = mic;
+  Log(std::format("privacy indicators: camera {}, microphone {}", camera, mic));
+  if (shell_) shell_->SetPrivacy(camera, mic);
+}
+
+// A soft bell in the spirit of the Wii U menu sounds: sine partials with a
+// fast attack and exponential decay, a light echo. Low: two notes going
+// down; critical: three, lower.
+void Controller::PlayChime(bool critical) {
+  const double kRate = 48000;
+  const std::vector<std::pair<double, double>> notes =  // (Hz, start s)
+      critical ? std::vector<std::pair<double, double>>{{1046.5, 0}, {880.0, 0.15}, {698.5, 0.30}}
+               : std::vector<std::pair<double, double>>{{1318.5, 0}, {1046.5, 0.16}};
+  const double len = notes.back().second + 0.9;
+  std::vector<float> mono((size_t)(len * kRate), 0.f);
+  for (auto [f, start] : notes) {
+    size_t s0 = (size_t)(start * kRate);
+    for (size_t i = 0; s0 + i < mono.size(); ++i) {
+      double t = i / kRate;
+      double env = (1 - std::exp(-t * 900)) * std::exp(-t * 6.5);
+      double v = std::sin(2 * 3.14159265 * f * t) + 0.32 * std::sin(2 * 3.14159265 * 2 * f * t) * std::exp(-t * 9) +
+                 0.12 * std::sin(2 * 3.14159265 * 3.01 * f * t) * std::exp(-t * 14);
+      mono[s0 + i] += (float)(v * env * 0.22);
+    }
+  }
+  const size_t echo = (size_t)(0.11 * kRate);  // soft echo
+  for (size_t i = echo; i < mono.size(); ++i) mono[i] += mono[i - echo] * 0.25f;
+  std::vector<int16_t> st(mono.size() * 2);
+  for (size_t i = 0; i < mono.size(); ++i) {
+    int v = (int)std::clamp(mono[i] * 32767.f, -32767.f, 32767.f);
+    st[2 * i] = st[2 * i + 1] = (int16_t)v;
+  }
+  std::lock_guard l(chimeMutex_);
+  chime_ = std::move(st);
+  chimePos_ = 0;
+}
+
+bool Controller::MixChime(int16_t* o, size_t n, bool silentSoFar) {
+  std::lock_guard l(chimeMutex_);
+  if (chimePos_ >= chime_.size()) return false;
+  if (silentSoFar) memset(o, 0, n * 4);
+  for (size_t i = 0; i < n * 2 && chimePos_ < chime_.size(); ++i, ++chimePos_)
+    o[i] = (int16_t)std::clamp((int)o[i] + chime_[chimePos_], -32768, 32767);
+  return true;
+}
+
 void Controller::SetEmulatorPower(const EmuPower& p) {
   emuPower_ = p;
   if (emuPad_) RefreshPadStatus(false);
 }
 
 bool Controller::PullEmulatorAudio(int16_t* stereo, size_t frames) {
-  return emuPad_ && player_ && player_->Pull(stereo, frames);
+  if (!emuPad_) return false;
+  bool any = player_ && player_->Pull(stereo, frames);
+  if (MixChime(stereo, frames, !any)) any = true;
+  return any;
 }
 
 void Controller::RefreshPadStatus(bool periodic) {
@@ -948,6 +1019,7 @@ void Controller::RefreshPadStatus(bool periodic) {
     status_.batteryPct = status_.charging ? -1 : emuPower_.full ? 100 : emuPower_.pct;
     status_.batteryMinutes = status_.charging || emuPower_.full ? -1 : emuPower_.pct * 270 / 100;
     status_.chargeMinutes = status_.charging ? (100 - emuPower_.pct) * 150 / 100 : -1;
+    status_.batteryAlert = emuPower_.charging || emuPower_.full ? 0 : emuPower_.pct <= 5 ? 2 : emuPower_.pct <= 15 ? 1 : 0;
   } else {
     BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_);
     status_.charging = bv.state == PowerState::Charging;
@@ -955,6 +1027,9 @@ void Controller::RefreshPadStatus(bool periodic) {
     status_.batteryPct = bv.pct;
     status_.batteryMinutes = bv.minutesLeft;
     status_.chargeMinutes = bv.minutesToFull;
+    // The pad's own states: 3 low (red LED), 2 very low (LED blinking).
+    int lvl = batteryLevel_;
+    status_.batteryAlert = status_.charging || status_.batteryFull ? 0 : lvl == 2 ? 2 : lvl == 3 ? 1 : 0;
   }
   if (periodic && shell_) {
     static uint64_t r0 = 0, u0 = 0, b0 = 0, c0 = 0;
@@ -1015,6 +1090,7 @@ void Controller::RefreshPadStatus(bool periodic) {
   ps.batteryFull = status_.batteryFull;
   ps.batteryMinutes = status_.batteryMinutes;
   ps.chargeMinutes = status_.chargeMinutes;
+  ps.batteryAlert = status_.batteryAlert;
   shell_->SetStatus(ps);
   Changed();
 }
@@ -1465,6 +1541,11 @@ void Controller::PlaySfx(pad::Sfx s) {
   if (!settings_.sounds || !player_) return;
   if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
   if (padAsleep_) return;
+  if (s == pad::Sfx::BatteryLow || s == pad::Sfx::BatteryCritical) {
+    PlayChime(s == pad::Sfx::BatteryCritical);
+    Log("sfx: battery chime");
+    return;
+  }
   const char* name = nullptr;
   switch (s) {
     case pad::Sfx::Cursor: name = "SE_CMN_SELECT_CURSOR"; break;

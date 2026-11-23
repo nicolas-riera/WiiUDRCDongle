@@ -36,6 +36,8 @@ enum MenuId {
   kMenuFull = 211,
   kMenuScale0 = 301,  // + index in kScales
   kMenuHelp = 401,
+  kMenuCamera = 501,
+  kMenuMic = 502,
 };
 constexpr int kBattLevels[] = {100, 75, 50, 25, 10, 3};
 constexpr float kScales[] = {0.5f, 0.75f, 1.f, 1.25f};
@@ -53,9 +55,9 @@ const Btn kButtons[] = {
     {drc::BTN_Y, {kAbxy.x - 46, kAbxy.y}, 22, L"Y"},
     {drc::BTN_PLUS, {1190, 512}, 15, L"+"},
     {drc::BTN_MINUS, {1190, 560}, 15, L"−"},
-    {drc::BTN_HOME, {630, 614}, 19, L"⌂"},
-    {drc::BTN_TV, {360, 614}, 15, L"TV"},
-    {0, {900, 614}, 15, L"⏻"},
+    {drc::BTN_HOME, {630, 614}, 18, L"⌂"},
+    {drc::BTN_TV, {808, 614}, 13, L"TV"},
+    {0, {868, 614}, 13, L"⏻"},
 };
 struct Shoulder {
   uint32_t mask;
@@ -187,6 +189,10 @@ void EmulatorWindow::BuildMenu() {
     AppendMenuW(view, MF_STRING | (std::abs(scale_ - kScales[i]) < 0.01f ? MF_CHECKED : 0), kMenuScale0 + i,
                 std::format(L"Taille {} %", (int)(kScales[i] * 100)).c_str());
   AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"Affichage");
+  HMENU ind = CreatePopupMenu();
+  AppendMenuW(ind, MF_STRING | (ctl_.cameraInUse() ? MF_CHECKED : 0), kMenuCamera, L"Caméra utilisée");
+  AppendMenuW(ind, MF_STRING | (ctl_.micInUse() ? MF_CHECKED : 0), kMenuMic, L"Micro utilisé");
+  AppendMenuW(bar, MF_POPUP, (UINT_PTR)ind, L"Indicateurs");
   AppendMenuW(bar, MF_STRING, kMenuHelp, L"Commandes");
   DrawMenuBar(hwnd_);
 }
@@ -209,6 +215,10 @@ void EmulatorWindow::OnCommand(int id) {
     ctl_.SetEmulatorPower(p);
   } else if (id >= kMenuScale0 && id < kMenuScale0 + (int)std::size(kScales)) {
     SetScale(kScales[id - kMenuScale0]);
+  } else if (id == kMenuCamera) {
+    ctl_.SetPrivacy(!ctl_.cameraInUse(), ctl_.micInUse());
+  } else if (id == kMenuMic) {
+    ctl_.SetPrivacy(ctl_.cameraInUse(), !ctl_.micInUse());
   } else if (id == kMenuHelp) {
     MessageBoxW(hwnd_, kHelp, L"Commandes de l'émulateur", MB_OK | MB_ICONINFORMATION);
   }
@@ -595,8 +605,19 @@ void EmulatorWindow::Paint() {
     c.Ring(b.c, b.r, b.mask ? pal::Rgb(0x5c5c60) : pal::Rgb(0xb04040), 1.5f);
     c.Text(b.label, {b.c.x - b.r, b.c.y - b.r, b.c.x + b.r, b.c.y + b.r}, b.r > 18 ? 17 : 13, text, Align::Center, true);
   }
-  // Indicators: power LED, rumble.
-  c.Circle({900, 642}, 3.f, on || real ? pal::Rgb(0x2fa8ff) : pal::Rgb(0x3a3a3a));
+  // Front camera (bar above the screen), microphone (left of HOME), LEDs:
+  // battery (red when low, blinking when critical), power (blue).
+  c.Fill({540, 58, 720, 76}, pal::Rgb(0x141415), 9);
+  c.Circle({630, 67}, 6, pal::Rgb(0x0a0a0b));
+  c.Ring({630, 67}, 6, ctl_.cameraInUse() && (on || real) ? pal::Rgb(0x2fd158) : pal::Rgb(0x3c3c40), 1.5f);
+  c.Circle({578, 614}, 2.5f, pal::Rgb(0x0a0a0b));
+  c.Text(L"MIC", {560, 624, 596, 640}, 9, pal::Rgb(0x8a8a90), Align::Center);
+  c.Text(L"HOME", {606, 634, 654, 648}, 9, pal::Rgb(0x8a8a90), Align::Center);
+  int alert = on || real ? ctl_.status().batteryAlert : 0;
+  bool ledOn = alert == 1 || (alert == 2 && GetTickCount64() / 400 % 2 == 0);
+  c.Circle({752, 614}, 3.5f, ledOn ? pal::Rgb(0xff3030) : pal::Rgb(0x3a2a2a));
+  c.Text(L"BATTERY", {726, 624, 778, 640}, 9, pal::Rgb(0x8a8a90), Align::Center);
+  c.Circle({868, 640}, 3.f, on || real ? pal::Rgb(0x2fa8ff) : pal::Rgb(0x3a3a3a));
   if (ctl_.rumble() && (on || real)) c.Text(L"〰 vibration", {560, 52, 700, 80}, 14, pal::Rgb(0xffb040), Align::Center, true);
   // Hint.
   std::wstring hint = L"Souris : tactile et boutons · Clavier et manette Xbox : menu Commandes";

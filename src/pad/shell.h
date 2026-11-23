@@ -20,7 +20,8 @@ namespace pad {
 
 enum class Mode { Menu, Controller, Duplicate, Extend, Space, Settings };
 enum class PowerAction { PadOff, PcShutdown, PcRestart, PcSleep, PcHibernate, PcRestartNoWake };
-enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup };
+enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup,
+                 BatteryLow, BatteryCritical };
 
 struct Status {
   std::wstring userName;
@@ -33,6 +34,7 @@ struct Status {
   bool batteryFull = false;  // on external power, charge done
   int batteryMinutes = -1;   // autonomy left, -1 = not learned yet
   int chargeMinutes = -1;    // time to full, -1 = not learned yet
+  int batteryAlert = 0;      // 0 none, 1 low (red LED), 2 critical (LED blinking)
 };
 
 // Duplication mode: a screen of the PC to choose from.
@@ -66,6 +68,9 @@ class Shell {
   // True while the pad sleeps (screen off or always-on display): any input
   // wakes it, so the controller forwards input events in every mode.
   std::atomic<bool> sleeping{false};
+  // Camera / microphone in use: the green dots in the top right corner
+  // (bit 0 camera, bit 1 mic). Drawn by the controller on duplicated frames.
+  std::atomic<int> privacyDots{0};
   struct Host {
     std::function<void(std::vector<uint8_t>&& i420)> pushFrame;
     std::function<void(int level)> setBacklight;    // 1..5 (applied now)
@@ -110,6 +115,10 @@ class Shell {
   void ToggleSleep();
   void UserActivity();     // significant motion: wakes, resets the sleep timer
   bool asleep() const { return asleep_; }
+  // Camera / microphone in use (by a Windows app): a popup grows from the
+  // hardware (camera top centre, mic bottom slightly left), stays 2 s, then
+  // shrinks into a green dot in the top right corner while in use.
+  void SetPrivacy(bool camera, bool mic);
   void SetStatus(const Status& s);
   void SetBrightness(int level);           // stored setting 1..5
   void SetSounds(bool on) { sounds_ = on; }
@@ -193,7 +202,9 @@ class Shell {
   uint64_t screenUnderSeq_ = 0;
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
-  bool ShowingScreen() const { return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !asleep_ && !fadeAt_; }
+  bool ShowingScreen() const {
+    return mode_ == Mode::Duplicate && dupStreaming_ && !Popup() && !asleep_ && !fadeAt_ && !OverlayAnimating();
+  }
   void StartDuplicate(int index);
   void DrawScreenPicker(ui::Canvas& c);
   int focus_ = 0;
@@ -229,6 +240,16 @@ class Shell {
   // Sleep: black (backlight off) or the always-on display (clock, date,
   // battery); any input wakes. On battery the pad turns off after 5 min.
   bool connected_ = false;  // nothing is rendered while the pad is away
+  struct Indicator {
+    bool on = false;
+    int64_t at = 0;  // when it turned on / off
+  };
+  Indicator cam_, mic_;
+  int64_t battAlertAt_ = 0;
+  int battAlert_ = 0;  // shown alert level (1 low, 2 critical)
+  void DrawIndicators(ui::Canvas& c);
+  void DrawBatteryAlert(ui::Canvas& c);
+  bool OverlayAnimating() const;  // indicator popup or battery alert on screen
   bool asleep_ = false;
   bool aod_ = true;
   int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;

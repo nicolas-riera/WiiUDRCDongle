@@ -247,6 +247,110 @@ void Shell::Sleep() {
   Render();
 }
 
+void Shell::SetPrivacy(bool camera, bool mic) {
+  int64_t now = NowMs();
+  if (camera != cam_.on) cam_ = {camera, now};
+  if (mic != mic_.on) mic_ = {mic, now};
+  privacyDots = (camera ? 1 : 0) | (mic ? 2 : 0);
+  UpdateAnimating();
+  Render();
+}
+
+namespace {
+constexpr int kIndGrowMs = 260, kIndHoldMs = 2000, kIndShrinkMs = 420, kIndFadeMs = 300, kAlertMs = 4500;
+}
+
+bool Shell::OverlayAnimating() const {
+  int64_t now = NowMs();
+  auto busy = [&](const Indicator& i) {
+    return i.at && (i.on ? now - i.at < kIndGrowMs + kIndHoldMs + kIndShrinkMs : now - i.at < kIndFadeMs);
+  };
+  return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs));
+}
+
+// Camera / mic popups and corner dots (Android-like), over everything.
+void Shell::DrawIndicators(Canvas& c) {
+  const int64_t now = NowMs();
+  const D2D1_COLOR_F green = pal::Rgb(0x2fd158);
+  struct Def {
+    const Indicator& ind;
+    D2D1_POINT_2F origin;  // the hardware
+    bool top;
+    const wchar_t* text;
+    float dotX;
+  };
+  const bool both = cam_.on && mic_.on;
+  Def defs[] = {{cam_, {kW / 2, 0}, true, L"La caméra est active", kW - 7},
+                {mic_, {kW / 2 - 90, kH}, false, L"Le micro est actif", both ? kW - 18.f : kW - 7}};
+  for (auto& d : defs) {
+    if (!d.ind.at) continue;
+    const float t = (float)(now - d.ind.at);
+    const D2D1_RECT_F dot{d.dotX - 3.5f, 3.5f, d.dotX + 3.5f, 10.5f};
+    if (!d.ind.on) {  // fading out
+      float a = 1 - std::clamp(t / kIndFadeMs, 0.f, 1.f);
+      if (a > 0) c.Fill(dot, pal::Rgb(0x2fd158, a), 3.5f);
+      continue;
+    }
+    float tw = c.TextWidth(d.text, 15) + 46;
+    D2D1_RECT_F pill = d.top ? D2D1_RECT_F{d.origin.x - tw / 2, 8, d.origin.x + tw / 2, 42}
+                             : D2D1_RECT_F{d.origin.x - tw / 2, kH - 42, d.origin.x + tw / 2, kH - 8};
+    D2D1_RECT_F seed = d.top ? D2D1_RECT_F{d.origin.x - 5, 3, d.origin.x + 5, 13}
+                             : D2D1_RECT_F{d.origin.x - 5, kH - 13, d.origin.x + 5, kH - 3};
+    auto lerp = [](D2D1_RECT_F a, D2D1_RECT_F b, float k) {
+      return D2D1_RECT_F{a.left + (b.left - a.left) * k, a.top + (b.top - a.top) * k, a.right + (b.right - a.right) * k,
+                         a.bottom + (b.bottom - a.bottom) * k};
+    };
+    D2D1_RECT_F r;
+    float textA = 0;
+    if (t < kIndGrowMs) {
+      float k = EaseOut(t / kIndGrowMs);
+      r = lerp(seed, pill, k);
+      textA = std::clamp((k - 0.6f) / 0.4f, 0.f, 1.f);
+    } else if (t < kIndGrowMs + kIndHoldMs) {
+      r = pill;
+      textA = 1;
+    } else if (t < kIndGrowMs + kIndHoldMs + kIndShrinkMs) {
+      float k = EaseOut((t - kIndGrowMs - kIndHoldMs) / kIndShrinkMs);
+      r = lerp(pill, dot, k);
+      textA = std::clamp(1 - k * 3, 0.f, 1.f);
+    } else {
+      c.Fill(dot, green, 3.5f);
+      continue;
+    }
+    float rad = (r.bottom - r.top) / 2;
+    bool isPill = r.right - r.left > 20;
+    if (isPill) {
+      c.Fill(r, pal::Rgb(0x1e1e1e, 0.86f), rad);
+      c.Circle({r.left + rad, (r.top + r.bottom) / 2}, std::min(6.f, rad - 4), green);
+      if (textA > 0)
+        c.Text(d.text, {r.left + 2 * rad + 2, r.top, r.right - 8, r.bottom}, 15, pal::Rgb(0xffffff, textA));
+    } else {
+      c.Fill(r, green, rad);
+    }
+  }
+}
+
+// Low / critical battery: a card slides in at the top right for a few seconds.
+void Shell::DrawBatteryAlert(Canvas& c) {
+  if (!battAlertAt_) return;
+  float t = (float)(NowMs() - battAlertAt_);
+  if (t >= kAlertMs) return;
+  float in = EaseOut(t / 260.f), out = EaseOut((kAlertMs - t) / 300.f), a = std::min(in, out);
+  const float w = 300, x = kW - 12 - w + (1 - a) * 40;
+  D2D1_RECT_F r{x, kBarH + 8, x + w, kBarH + 70};
+  rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                       D2D1::IdentityMatrix(), a),
+                 nullptr);
+  Glass(c, r, 14, false, 0.95f);
+  bool crit = battAlert_ >= 2;
+  c.IconBattery({r.left + 16, r.top + 22, r.left + 52, r.top + 40}, crit ? 4 : 12, false, pal::kRed);
+  c.Text(crit ? L"Batterie critique" : L"Batterie faible", {r.left + 64, r.top + 8, r.right - 10, r.top + 34}, 17, pal::kText,
+         Align::Left, true);
+  c.Text(crit ? L"Le GamePad va bientôt s'éteindre." : L"Pense à recharger le GamePad.",
+         {r.left + 64, r.top + 33, r.right - 10, r.top + 56}, 13, pal::kTextDim);
+  rt_->PopLayer();
+}
+
 void Shell::ToggleSleep() {
   if (asleep_) WakeScreen();
   else Sleep();
@@ -261,7 +365,15 @@ void Shell::SetStatus(const Status& s) {
   bool same = s.userName == status_.userName && s.userPicture == status_.userPicture && s.pcName == status_.pcName &&
               s.signalBars == status_.signalBars && s.rssi == status_.rssi && s.batteryPct == status_.batteryPct &&
               s.charging == status_.charging && s.batteryFull == status_.batteryFull &&
-              s.batteryMinutes == status_.batteryMinutes && s.chargeMinutes == status_.chargeMinutes;
+              s.batteryMinutes == status_.batteryMinutes && s.chargeMinutes == status_.chargeMinutes &&
+              s.batteryAlert == status_.batteryAlert;
+  // Low / critical battery: a popup (and a chime) when it gets worse.
+  if (s.batteryAlert > status_.batteryAlert && s.batteryAlert > 0 && connected_ && !asleep_) {
+    battAlert_ = s.batteryAlert;
+    battAlertAt_ = NowMs();
+    host_.sound(s.batteryAlert >= 2 ? Sfx::BatteryCritical : Sfx::BatteryLow);
+  }
+  if (s.batteryAlert == 0) battAlertAt_ = 0;
   status_ = s;
   if (!same) Render();  // (the controller mode shows the battery too)
 }
@@ -950,7 +1062,12 @@ void Shell::Tick() {
     return;
   }
   // The controller mode only redraws for what it shows: popups, toasts.
-  if (dirty && (mode_ != Mode::Controller || capture_ || Popup() || toastGone || transAt_)) Render();
+  static bool overlayWas = false;
+  bool overlay = OverlayAnimating();
+  if (overlay || overlayWas) dirty = true;  // (one more frame once it ends)
+  bool overlayEnded = overlayWas && !overlay;
+  overlayWas = overlay;
+  if (dirty && (mode_ != Mode::Controller || capture_ || Popup() || toastGone || transAt_ || overlay || overlayEnded)) Render();
   else ScheduleWake();
 }
 
@@ -1057,6 +1174,8 @@ void Shell::Draw(Canvas& c) {
     if (k >= 1 || !snap_) transAt_ = 0;
     else c.Bitmap(snap_.Get(), {0, 0, kW, kH}, 1 - EaseOut(k));
   }
+  if (!asleep_) DrawBatteryAlert(c);
+  DrawIndicators(c);
   if (fadeAt_) c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, std::clamp((NowMs() - fadeAt_) / (float)fadeMs_, 0.f, 1.f)));
 }
 
@@ -1264,7 +1383,8 @@ void Shell::UpdateAnimating() {
     return;
   }
   bool popup = capture_ || powerMenu_ || confirm_;
-  bool want = (!asleep_ && (mode_ != Mode::Controller || popup || transAt_) && !ShowingScreen()) || (asleep_ && aod_);
+  bool want = (!asleep_ && (mode_ != Mode::Controller || popup || transAt_) && !ShowingScreen()) || (asleep_ && aod_) ||
+              OverlayAnimating();
   if (want == animating_) return;
   animating_ = want;
   if (!want) animLast_ = 0;
@@ -1332,7 +1452,9 @@ void Shell::DrawStatusBar(Canvas& c) {
     float w = c.TextWidth(txt, 15);
     c.Text(txt, {x - w, 0, x, kBarH}, 15, pal::kText);
     x -= w + (txt.empty() ? 0 : 6);
-    c.IconBattery({x - 34, 12, x, 28}, level, status_.charging, pal::kText);
+    // The bolt stays while plugged in, charge done included.
+    c.IconBattery({x - 34, 12, x, 28}, level, status_.charging || status_.batteryFull,
+                  status_.batteryAlert && !status_.charging ? pal::kRed : pal::kText);
     batteryHit_ = {x - 44, 0, std::min(kW, right + 12), kBarH};
     x -= 34 + 18;
   }

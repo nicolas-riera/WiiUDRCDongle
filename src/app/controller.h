@@ -41,6 +41,7 @@ struct AppStatus {
   bool batteryFull = false;   // on external power, charge done
   int batteryMinutes = -1;    // estimated autonomy left, -1 = not learned yet
   int chargeMinutes = -1;     // estimated time to full, -1 = not learned yet
+  int batteryAlert = 0;       // 0 none, 1 low (red LED), 2 critical (LED blinking)
   std::wstring pairingSymbols;  // while pairing ("♠♥♦♣")
   std::wstring message;         // last error / info
   // Virtual controller (USB/IP)
@@ -102,6 +103,10 @@ class Controller {
   void SetEmulatorPower(const EmuPower& p);
   EmuPower emulatorPower() const { return emuPower_; }
   bool PullEmulatorAudio(int16_t* stereo, size_t frames);  // audio thread
+  // Camera / microphone in use (the emulator triggers them for now).
+  void SetPrivacy(bool camera, bool mic);
+  bool cameraInUse() const { return camInUse_; }
+  bool micInUse() const { return micInUse_; }
   int backlight() const { return backlight_; }  // last level sent to the pad (0..5)
   bool rumble() const { return rumble_; }
   // Turns the GamePad on remotely (wake frame, repeated until it connects).
@@ -198,6 +203,14 @@ class Controller {
   EmuPower emuPower_;
   std::atomic<int> backlight_{4};
   std::atomic<bool> rumble_{false};
+  bool camInUse_ = false, micInUse_ = false;
+  // Synthesized chimes (battery alerts have no Wii U sound): mixed into the
+  // pad's audio (or the emulator's).
+  std::mutex chimeMutex_;
+  std::vector<int16_t> chime_;
+  size_t chimePos_ = 0;
+  void PlayChime(bool critical);
+  bool MixChime(int16_t* stereo, size_t frames, bool silentSoFar);
   ULONGLONG disconnectedAt_ = 0;
 
   // Input fast path (RX thread) -> UI thread.
