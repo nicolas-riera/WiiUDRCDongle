@@ -69,7 +69,7 @@ add_executable(WiiUDRCDongle WIN32
   src/win/touch_inject.cpp
   src/win/audio_loopback.cpp
 )
-target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32)
+target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)

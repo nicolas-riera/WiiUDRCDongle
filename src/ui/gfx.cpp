@@ -282,6 +282,31 @@ void Canvas::IconUser(D2D1_RECT_F r, D2D1_COLOR_F c) {
   rt_->FillEllipse({{m.x, m.y + R * 0.62f}, R * 0.58f, R * 0.42f}, Brush(pal::kWhite));
 }
 
+void Canvas::IconLock(D2D1_RECT_F r, D2D1_COLOR_F c) {
+  const float w = W(r), h = H(r), cx = (r.left + r.right) / 2;
+  const float bodyTop = r.top + h * 0.44f, sw = w * 0.13f, sr = w * 0.27f;
+  // Shackle: a U open at the bottom, its legs going into the body.
+  ComPtr<ID2D1PathGeometry> g;
+  ComPtr<ID2D1GeometrySink> sink;
+  D2D()->CreatePathGeometry(g.GetAddressOf());
+  if (g && SUCCEEDED(g->Open(sink.GetAddressOf()))) {
+    const float top = r.top + sw / 2 + sr, legY = bodyTop + 2;
+    sink->BeginFigure({cx - sr, legY}, D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine({cx - sr, top});
+    sink->AddArc({{cx + sr, top}, {sr, sr}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL});
+    sink->AddLine({cx + sr, legY});
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    sink->Close();
+    rt_->DrawGeometry(g.Get(), Brush(c), sw);
+  }
+  D2D1_RECT_F body{r.left, bodyTop, r.right, r.bottom};
+  Fill(body, c, w * 0.14f);
+  // Keyhole: a darker mark on the body.
+  float ky = (bodyTop + r.bottom) / 2 - h * 0.03f, kr = w * 0.1f;
+  rt_->FillRectangle({cx - kr * 0.45f, ky, cx + kr * 0.45f, ky + kr * 2.4f}, Brush(pal::Rgb(0x000000, 0.55f * c.a)));
+  rt_->FillEllipse({{cx, ky}, kr, kr}, Brush(pal::Rgb(0x000000, 0.55f * c.a)));
+}
+
 ComPtr<ID2D1Bitmap> LoadBitmapFile(ID2D1RenderTarget* rt, const std::wstring& path) {
   ComPtr<IWICBitmapDecoder> dec;
   ComPtr<IWICBitmapFrameDecode> frame;

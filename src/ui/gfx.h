@@ -80,6 +80,7 @@ class Canvas {
   void IconSignal(D2D1_RECT_F r, int bars /*0-4*/, D2D1_COLOR_F on, D2D1_COLOR_F off);
   void IconBattery(D2D1_RECT_F r, int level /*0-100*/, bool charging, D2D1_COLOR_F c);
   void IconUser(D2D1_RECT_F r, D2D1_COLOR_F c);
+  void IconLock(D2D1_RECT_F r, D2D1_COLOR_F c);  // padlock (shackle + body with a keyhole)
 
  private:
   ID2D1SolidColorBrush* Brush(D2D1_COLOR_F c);

@@ -122,6 +122,9 @@ class Shell {
   void ToggleSleep();
   void UserActivity();     // significant motion: wakes, resets the sleep timer
   bool asleep() const { return asleep_; }
+  // PC locked: the pad is forced asleep and nothing on it wakes it; unlocking
+  // wakes it only if the lock put it to sleep. The AOD shows a padlock.
+  void SetPcLocked(bool locked);
   // Camera / microphone in use (by a Windows app): a popup grows from the
   // hardware (camera top centre, mic bottom slightly left), stays 2 s, then
   // shrinks into a green dot in the top right corner while in use.
@@ -295,6 +298,9 @@ class Shell {
   bool asleep_ = false;
   bool aod_ = true;
   bool displayOff_ = false;    // LCD turned off by command (sleep without AOD)
+  bool pcLocked_ = false;
+  bool wakeOnUnlock_ = false;  // the lock put the pad to sleep: unlocking wakes it
+  int64_t lockChangeAt_ = 0;   // padlock fade in / out on the AOD
   int64_t wakeBarUntil_ = 0;   // woken in a mode without the bar: shown until then
   void EndSleep();
   int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;

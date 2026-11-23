@@ -19,6 +19,7 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <ctime>
@@ -96,6 +97,12 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_QUERYENDSESSION) return TRUE;
   if (m == WM_ENDSESSION) {
     if (w && !(l & ENDSESSION_LOGOFF)) g_app.ctl->PadOffForPc(true);
+    return 0;
+  }
+  // Session locked / unlocked (Win+L, lock screen, screen saver lock).
+  if (m == WM_WTSSESSION_CHANGE) {
+    if (w == WTS_SESSION_LOCK) g_app.ctl->SetPcLocked(true);
+    else if (w == WTS_SESSION_UNLOCK) g_app.ctl->SetPcLocked(false);
     return 0;
   }
   if (m == WM_POWERBROADCAST) {
@@ -394,6 +401,11 @@ int Screenshots(const std::wstring& dir) {
   shell.SetCaptureHeld(0x20 | 0x100);
   shell.SaveSnapshot(dir + L"/pad-capture.png");
   shell.ShowCapture(false);
+  shell.SetPcLocked(true);  // AOD with the padlock (after its fade-in)
+  ::Sleep(2600);
+  shell.Tick();
+  shell.SaveSnapshot(dir + L"/pad-aod-locked.png");
+  shell.SetPcLocked(false);
 
   // Encoder benchmark on real UI frames (focus moving around the menu).
   {
@@ -598,6 +610,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   g_app.ctl->onStatusChanged = [] { g_app.Update(); };
   g_app.ctl->onComboCaptured = [](uint32_t) { g_app.settings->Refresh(); };
   g_app.ctl->Start(assets);
+  WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+  {  // already locked at startup?
+    WTSINFOEXW* info = nullptr;
+    DWORD bytes = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx,
+                                    (LPWSTR*)&info, &bytes)) {
+      if (info->Level == 1 && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK)
+        g_app.ctl->SetPcLocked(true);
+      WTSFreeMemory(info);
+    }
+  }
   g_app.Update();
   if (args.find(L"--emulator") != std::wstring::npos) g_app.ShowEmulator();
   else if (!trayOnly) g_app.settings->Show();
@@ -607,6 +630,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
+  WTSUnRegisterSessionNotification(hwnd);
   g_app.ctl->onStatusChanged = nullptr;
   g_app.emulator.reset();
   g_app.settings.reset();

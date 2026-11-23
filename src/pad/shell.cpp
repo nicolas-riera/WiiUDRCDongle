@@ -216,6 +216,11 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
   }
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
   SetMode(fresh ? start : resume);
+  // PC locked: straight to sleep; unlocking wakes it unless it was to sleep anyway.
+  if (pcLocked_) {
+    wakeOnUnlock_ = !sleep;
+    sleep = true;
+  }
   transPending_ = false;  // (the last frame is from the previous connection)
   transAt_ = 0;
   barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;  // (no slide on a new connection)
@@ -265,7 +270,7 @@ void Shell::Snapshot(ComPtr<ID2D1Bitmap>& into) {
 }
 
 void Shell::Sleep() {
-  if (asleep_ || capture_) return;
+  if (asleep_ || (capture_ && !pcLocked_)) return;
   // What was on screen blurs away into the always-on display.
   sleepSnap_.Reset();
   if (ShowingScreen()) {
@@ -295,6 +300,30 @@ void Shell::Sleep() {
   ApplyBacklight();
   if (host_.sleepChanged) host_.sleepChanged(true);
   Render();
+}
+
+void Shell::SetPcLocked(bool locked) {
+  if (locked == pcLocked_) return;
+  pcLocked_ = locked;
+  lockChangeAt_ = NowMs();
+  if (!connected_) {
+    wakeOnUnlock_ = false;
+    return;
+  }
+  if (locked) {
+    wakeOnUnlock_ = !asleep_;
+    if (!asleep_) {
+      if (capture_) BeginPopupClose(), capture_ = false, captureHeld_ = 0;
+      Sleep();
+    } else {
+      Render();
+    }
+    return;
+  }
+  bool wake = wakeOnUnlock_ && asleep_;
+  wakeOnUnlock_ = false;
+  if (wake) WakeScreen();
+  else if (asleep_) Render();
 }
 
 void Shell::SetPrivacy(bool camera, bool mic) {
@@ -1093,7 +1122,7 @@ void Shell::ChangeScreen() {
 }
 
 void Shell::ShowPowerMenu() {
-  if (capture_) return;
+  if (capture_ || (asleep_ && pcLocked_)) return;
   if (asleep_) {
     EndSleep();
     barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;
@@ -1136,6 +1165,7 @@ void Shell::EndSleep() {
 
 bool Shell::WakeScreen() {
   if (!asleep_) return false;
+  if (pcLocked_) return true;  // (the input is swallowed: only unlocking wakes it)
   Snapshot(snap_);  // the clock fades out into the screen
   transAt_ = displayOff_ || !aod_ ? 0 : NowMs();  // (from black: nothing to fade from)
   transPending_ = false;
@@ -2271,6 +2301,13 @@ void Shell::DrawAod(Canvas& c) {
     c.Text(mm, {x0 + wh + wc, 120, x0 + wh + wc + wm + 8, 250}, size, col);
   }
   c.Text(LongDate(), {0, 248, kW, 290}, 26, pal::Rgb(0xaab8c6, in), Align::Center);
+  // PC locked: a padlock between the date and the battery (fades in / out).
+  float lk = EaseOut((now - lockChangeAt_) / 350.f);
+  lk = pcLocked_ ? lk : 1 - lk;
+  if (lk > 0.01f) {
+    const float w = 22, h = 28, y = 330;
+    c.IconLock({kW / 2 - w / 2, y, kW / 2 + w / 2, y + h}, pal::Rgb(0xaab8c6, in * lk));
+  }
   std::wstring bat = BatteryLine(status_);
   if (!bat.empty()) c.Text(bat, {0, 436, kW, 462}, 15, pal::Rgb(0x8d9bab, in), Align::Center);
 }

@@ -120,6 +120,7 @@ class Controller {
   void PadOffForPc(bool wakeAfter);
   void OnSystemSuspend();  // Windows goes to sleep: pad off, back on at resume
   void OnSystemResume();  // back from sleep: the pad comes back on if it was on
+  void SetPcLocked(bool locked);  // session locked / unlocked: pad forced asleep
   void SetWakeOnStart(bool on);
   void StartPairing();
   void CancelPairing();
@@ -191,6 +192,7 @@ class Controller {
   bool wakeWhenReady_ = false;   // turn the pad on once the dongle is up
   bool startChecked_ = false;    // start-up wake decided (once)
   bool padWasOn_ = false;        // connected before the PC went to sleep
+  bool pcLocked_ = false;
   std::atomic<bool> padAsleep_{false};  // shell sleeping (sounds cut)
   // Motion (RX thread): wakes the sleeping pad once it has been still a moment.
   float accRef_[3]{};
@@ -266,12 +268,6 @@ class Controller {
   std::vector<uint8_t> lastScreen_;
   uint64_t screenSeq_ = 0;
   win::TouchInjector touch_;
-  // Duplication taps (see h.touchScreen): position held while the finger
-  // stays near where it landed; the last tap, for double taps.
-  bool tapStill_ = false;
-  float tapX_ = 0, tapY_ = 0, lastTapX_ = -1, lastTapY_ = -1;
-  POINT tapPt_{}, lastTapPt_{};
-  ULONGLONG lastTapUpMs_ = 0;
   std::atomic<bool> duplicating_{false};  // RX thread: buttons go to the virtual controller
   ULONGLONG lastTouchSent_ = 0;
   std::mutex frameMutex_;

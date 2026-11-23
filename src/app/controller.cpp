@@ -300,28 +300,8 @@ void Controller::Start(const ui::WiiAssets& assets) {
     POINT pt{};
     bool in = screenCap_ && screenCap_->MapToScreen(x, y, &pt);
     if (down && !touch_.active()) Log(std::format("touch: pad ({:.3f}, {:.3f}) -> screen ({}, {}){}", x, y, pt.x, pt.y, in ? "" : " (outside)"));
-    // The resistive panel drifts 20-30 pad px during one tap, ~3x that on the
-    // PC screen: Windows saw small drags instead of taps, and two taps too far
-    // apart for a double tap. Like touch drivers: the contact stays where it
-    // landed until the finger moves away (slop), and a tap close in time and
-    // place to the previous one lands exactly on it.
-    auto padDist = [](float ax, float ay, float bx, float by) {
-      return std::hypot((ax - bx) * video::kWidth, (ay - by) * video::kHeight);
-    };
-    const ULONGLONG nowMs = GetTickCount64();
-    if (down && in) {
-      if (!touch_.active()) {
-        tapX_ = x, tapY_ = y, tapStill_ = true;
-        if (nowMs - lastTapUpMs_ < 500 && padDist(x, y, lastTapX_, lastTapY_) < 30) pt = lastTapPt_;
-        tapPt_ = pt;
-      } else if (tapStill_ && padDist(x, y, tapX_, tapY_) < 16) {
-        pt = tapPt_;
-      } else {
-        tapStill_ = false;
-      }
-    } else if (!down && touch_.active() && tapStill_) {
-      lastTapUpMs_ = nowMs, lastTapX_ = tapX_, lastTapY_ = tapY_, lastTapPt_ = tapPt_;
-    }
+    // Exactly where the finger is: no slop, no snapping onto the previous tap
+    // (Windows applies its own tap / double tap tolerances).
     if (in) touch_.Touch(down, pt);
     else if (!down) touch_.Touch(false, pt);
   };
@@ -765,6 +745,13 @@ void Controller::OnSystemResume() {
   padWasOn_ = false;
   if (CanWakePad()) WakePad();
   else wakeWhenReady_ = true;  // the dongle restarts after sleep
+}
+
+void Controller::SetPcLocked(bool locked) {
+  if (locked == pcLocked_) return;
+  pcLocked_ = locked;
+  Log(locked ? "PC locked: the GamePad is kept asleep until it is unlocked" : "PC unlocked");
+  if (shell_) shell_->SetPcLocked(locked);
 }
 
 void Controller::CloseDongle(DongleState next) {
@@ -1227,8 +1214,12 @@ void Controller::OnInput(const drc::InputState& s) {
         touchOn_ = s.touched ? touchOn_ + 1 : 0;
         bool touched = prevTouch_ ? (s.touched || ++touchOff_ < 14) : touchOn_ >= 3;
         if (s.touched) touchOff_ = 0;
+        // While in contact: on the duplicated screen every position change is
+        // passed on (it follows the finger exactly); the menus only need moves
+        // of a few pixels. Nothing before the press counts.
+        const float mx = duplicating_ ? 0.f : 0.006f, my = duplicating_ ? 0.f : 0.01f;
         bool touchChanged = touched != prevTouch_ ||
-                            (s.touched && (std::abs(s.touchX - prevTx_) > 0.006f || std::abs(s.touchY - prevTy_) > 0.01f));
+                            (touched && s.touched && (std::abs(s.touchX - prevTx_) > mx || std::abs(s.touchY - prevTy_) > my));
         // Duplication: Windows drops an injected contact that stops getting
         // updates, so a held finger is repeated every 50 ms.
         ULONGLONG nowTouch = GetTickCount64();
