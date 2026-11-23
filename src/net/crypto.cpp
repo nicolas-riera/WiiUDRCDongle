@@ -121,6 +121,63 @@ Bytes AesCbcDecrypt(const uint8_t key[16], const uint8_t iv[16], Span cipher) {
   return AesRun(Aes().cbc, key, iv, cipher, false);
 }
 
+Bytes CcmpEncrypt(const uint8_t tk[16], Span hdr, uint64_t pn, uint8_t keyId, Span plain) {
+  const bool qos = (hdr[0] & 0x80) != 0;
+  const uint8_t prio = qos ? (uint8_t)(hdr[24] & 0x0f) : 0;
+  uint8_t pnb[6];
+  for (int i = 0; i < 6; ++i) pnb[i] = (uint8_t)(pn >> (8 * (5 - i)));  // PN5..PN0
+  uint8_t nonce[13];
+  nonce[0] = prio;
+  memcpy(nonce + 1, hdr.data() + 10, 6);  // A2
+  memcpy(nonce + 7, pnb, 6);
+  // AAD: masked frame control, A1-A3, sequence number masked out, QoS TID.
+  Bytes aad;
+  aad.push_back(hdr[0] & 0x8f);
+  aad.push_back((uint8_t)((hdr[1] & 0xc7) | 0x40));
+  aad.insert(aad.end(), hdr.begin() + 4, hdr.begin() + 22);
+  aad.push_back(hdr[22] & 0x0f);
+  aad.push_back(0);
+  if (qos) aad.push_back(prio), aad.push_back(0);
+  // CBC-MAC over B0, the AAD (length-prefixed) and the payload, zero padded.
+  Bytes mac;
+  uint8_t b0[16] = {0x59};
+  memcpy(b0 + 1, nonce, 13);
+  b0[14] = (uint8_t)(plain.size() >> 8);
+  b0[15] = (uint8_t)plain.size();
+  mac.insert(mac.end(), b0, b0 + 16);
+  mac.push_back((uint8_t)(aad.size() >> 8));
+  mac.push_back((uint8_t)aad.size());
+  mac.insert(mac.end(), aad.begin(), aad.end());
+  mac.resize((mac.size() + 15) / 16 * 16);
+  mac.insert(mac.end(), plain.begin(), plain.end());
+  mac.resize((mac.size() + 15) / 16 * 16);
+  uint8_t x[16] = {}, t[16];
+  for (size_t o = 0; o < mac.size(); o += 16) {
+    for (int i = 0; i < 16; ++i) x[i] ^= mac[o + i];
+    AesEcbEncrypt(tk, x, t);
+    memcpy(x, t, 16);
+  }
+  // CTR: S0 masks the MIC, S1.. the payload.
+  auto S = [&](uint16_t i, uint8_t out[16]) {
+    uint8_t a[16] = {0x01};
+    memcpy(a + 1, nonce, 13);
+    a[14] = (uint8_t)(i >> 8);
+    a[15] = (uint8_t)i;
+    AesEcbEncrypt(tk, a, out);
+  };
+  Bytes out(hdr.begin(), hdr.end());
+  const uint8_t ccmpHdr[8] = {pnb[5], pnb[4], 0, (uint8_t)(0x20 | (keyId << 6)), pnb[3], pnb[2], pnb[1], pnb[0]};
+  out.insert(out.end(), ccmpHdr, ccmpHdr + 8);
+  uint8_t s[16];
+  for (size_t o = 0; o < plain.size(); o += 16) {
+    S((uint16_t)(o / 16 + 1), s);
+    for (size_t i = 0; i < 16 && o + i < plain.size(); ++i) out.push_back(plain[o + i] ^ s[i]);
+  }
+  S(0, s);
+  for (int i = 0; i < 8; ++i) out.push_back(x[i] ^ s[i]);
+  return out;
+}
+
 Bytes AesKeyWrap(const uint8_t kek[16], Span plain) {
   const size_t n = plain.size() / 8;
   uint8_t a[8];

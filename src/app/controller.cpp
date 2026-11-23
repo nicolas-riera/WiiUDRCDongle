@@ -35,7 +35,7 @@ constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or lev
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
-constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4;
+constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s
@@ -567,6 +567,16 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
           }
         }
+      } else if (w == kTimerWake) {
+        // The pad may only listen now and then while off: a burst every 500 ms
+        // for 30 s, until it connects.
+        if (status_.pad == PadState::Connected || !dongle_ || --wakeTries_ <= 0) {
+          KillTimer(hwnd_, kTimerWake);
+          if (status_.pad != PadState::Connected && wakeTries_ <= 0) Log("GamePad: no answer to the wake frames");
+          wakeTries_ = 0;
+        } else {
+          dongle_->WakePad();
+        }
       } else if (w == kTimerHotplug) {
         KillTimer(hwnd_, kTimerHotplug);
         CheckDevicePresence();
@@ -671,6 +681,21 @@ void Controller::CheckDevicePresence() {
   } else if (!dongle_ && settings_.enabled) {
     TryOpen();
   }
+}
+
+bool Controller::CanWakePad() const {
+  return dongle_ && status_.dongle == DongleState::Ready && status_.pad == PadState::Waiting && dongle_->canWake();
+}
+
+void Controller::WakePad() {
+  if (!CanWakePad()) {
+    Log("GamePad: cannot send the wake frame now (dongle not ready, pad connected, or no wake info yet)");
+    return;
+  }
+  Log("GamePad: turning on (wake frames)");
+  dongle_->WakePad();
+  wakeTries_ = 60;
+  SetTimer(hwnd_, kTimerWake, 500, nullptr);
 }
 
 void Controller::SetEnabled(bool on) {

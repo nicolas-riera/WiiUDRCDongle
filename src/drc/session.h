@@ -29,6 +29,13 @@ struct DeviceInfo {
   uint8_t volumeMin = 0, volumeMax = 0;
   uint8_t region = 0, language = 0;
   uint32_t uicFirmware = 0;
+  // Wake on WLAN: the key and console address the pad uses for the wake
+  // frame (see docs/console-wake-frame.md), valid if their CRCs are.
+  bool wowlValid = false;
+  std::array<uint8_t, 16> wowlKey{};
+  std::array<uint8_t, 6> wowlMac{};
+  uint8_t wowlSetting = 0, lastChannel = 0;
+  std::vector<uint8_t> eeprom;  // the first 768 bytes, as read
 };
 
 class Session {

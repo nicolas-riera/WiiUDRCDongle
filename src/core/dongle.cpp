@@ -82,6 +82,62 @@ std::string SymbolsToText(const std::string& digits) {
 Dongle::Dongle(Logger log) : log_(std::move(log)) {
   loop_.Start(L"dongle-loop");
   LoadPairing();
+  LoadWake();
+}
+
+// wake.txt: wake-on-WLAN key (hex), console address the pad wakes for (hex).
+void Dongle::LoadWake() {
+  std::ifstream f(StoreDir() / L"wake.txt");
+  std::string key, mac;
+  if (!f || !std::getline(f, key) || !std::getline(f, mac)) return;
+  Wake w;
+  w.valid = Unhex(key, w.key.data(), 16) && Unhex(mac, w.from.data(), 6);
+  if (w.valid) wake_ = w;
+}
+
+void Dongle::SaveWake(const drc::DeviceInfo& d) {
+  std::error_code ec;
+  std::filesystem::create_directories(StoreDir(), ec);
+  if (!d.eeprom.empty()) {  // kept for analysis (the pad's own configuration)
+    std::ofstream e(StoreDir() / L"gamepad-eeprom.bin", std::ios::binary | std::ios::trunc);
+    e.write((const char*)d.eeprom.data(), (std::streamsize)d.eeprom.size());
+  }
+  if (!d.wowlValid) return;
+  Wake w;
+  w.valid = true;
+  w.key = d.wowlKey;
+  memcpy(w.from.data(), d.wowlMac.data(), 6);
+  if (wake_.valid && w.key == wake_.key && w.from == wake_.from) return;
+  wake_ = w;
+  std::ofstream f(StoreDir() / L"wake.txt", std::ios::trunc);
+  f << Hex(w.key.data(), 16) << '\n' << Hex(w.from.data(), 6) << '\n';
+  Log("GamePad: wake-on-WLAN info saved");
+}
+
+bool Dongle::WakePad() {
+  if (!wake_.valid || !pairing_.valid || !ap_ || !ap_->running()) return false;
+  // As sniffed from the console at boot: QoS data, From-DS, protected, TID 7,
+  // PN 1, 25 bytes of plaintext naming the console. The console sends 13 of
+  // them (each retried by the hardware) in ~50 ms.
+  const net::MacAddr& from = wake_.from;
+  std::vector<uint8_t> plain = {0x00};
+  plain.insert(plain.end(), from.begin(), from.end());
+  const uint8_t tail[] = {0x01, 0, 0, 0, 0, 0, 0, 0x24, 0x26, 0x04, 0, 0, 0, 0, 0, 0, 0, 0};
+  plain.insert(plain.end(), tail, tail + sizeof(tail));
+  bool ok = true;
+  for (int i = 0; i < 13; ++i) {
+    std::vector<uint8_t> hdr = {0x88, 0x42, 0x3c, 0x00};
+    hdr.insert(hdr.end(), pairing_.pad.begin(), pairing_.pad.end());
+    hdr.insert(hdr.end(), from.begin(), from.end());
+    hdr.insert(hdr.end(), from.begin(), from.end());
+    uint16_t sc = (uint16_t)((wakeSeq_++ & 0x0fff) << 4);
+    hdr.push_back((uint8_t)sc);
+    hdr.push_back((uint8_t)(sc >> 8));
+    hdr.push_back(0x07);
+    hdr.push_back(0x00);
+    ok = ap_->SendRaw(net::crypto::CcmpEncrypt(wake_.key.data(), hdr, 1, 0, plain)) && ok;
+  }
+  return ok;
 }
 
 Dongle::~Dongle() { Close(); }
@@ -186,6 +242,7 @@ bool Dongle::Open(const std::filesystem::path& fwDir) {
   session_ = std::make_unique<drc::Session>(*ip_, *ap_, loop_, [this](const std::string& s) { Log(s); });
   video_ = std::make_unique<video::Streamer>(*session_);
   session_->onIdrRequest = [this] { video_->RequestIdr(); };
+  session_->onDeviceInfo = [this](const drc::DeviceInfo& d) { SaveWake(d); };
 
   ip_->onLease = [this](const net::MacAddr& mac, net::Ipv4 ip) {
     loop_.Post([this, mac, ip] {

@@ -46,6 +46,8 @@ class AccessPoint {
   const ApSettings& settings() const { return settings_; }
 
   // Data plane (thread-safe). `tid` selects the WMM queue (5 = video, 6 = voice).
+  // A complete 802.11 frame, sent as is (no station, no hardware encryption).
+  bool SendRaw(const std::vector<uint8_t>& frame);
   bool Send(const MacAddr& dst, uint16_t ethertype, const uint8_t* payload, size_t len, uint8_t tid = 0);
 
   // Estimated radio TSF (µs) now / at a given QueryPerformanceCounter value.

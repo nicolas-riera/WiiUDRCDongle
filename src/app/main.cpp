@@ -28,6 +28,7 @@ namespace {
 constexpr wchar_t kAppClass[] = L"WiiUDRCDongle.App";
 constexpr UINT kMsgTray = WM_APP + 100;
 constexpr UINT kMsgShow = WM_APP + 101;  // from a second instance
+constexpr UINT kMsgWake = WM_APP + 102;  // from a second instance (--wake)
 UINT g_taskbarCreated = 0;
 
 struct App {
@@ -46,7 +47,8 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       case WM_LBUTTONDBLCLK: g_app.settings->Show(); break;
       case WM_CONTEXTMENU:
       case WM_RBUTTONUP:
-        switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled)) {
+        switch (g_app.tray->ShowMenu(g_app.ctl->settings().enabled, g_app.ctl->CanWakePad())) {
+          case app::Tray::kCmdWake: g_app.ctl->WakePad(); break;
           case app::Tray::kCmdSettings: g_app.settings->Show(); break;
           case app::Tray::kCmdToggle: g_app.ctl->SetEnabled(!g_app.ctl->settings().enabled); break;
           case app::Tray::kCmdQuit: DestroyWindow(h); break;
@@ -54,6 +56,10 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     }
+    return 0;
+  }
+  if (m == kMsgWake) {
+    g_app.ctl->WakePad();
     return 0;
   }
   if (m == kMsgShow) {
@@ -511,7 +517,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
 
   HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WiiUDRCDongle.App");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (HWND other = FindWindowW(kAppClass, nullptr); other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
+    HWND other = FindWindowW(kAppClass, nullptr);
+    if (other && args.find(L"--wake") != std::wstring::npos) PostMessageW(other, kMsgWake, 0, 0);
+    else if (other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
     return 0;
   }
 

@@ -350,12 +350,23 @@ void Session::FetchDeviceInfo() {
         d.volumeMax = b[off + 1];
         break;
       }
+    if (CrcOk(b + 0x6d, 16) && CrcOk(b + 0x7f, 6)) {
+      memcpy(d.wowlKey.data(), b + 0x6d, 16);
+      memcpy(d.wowlMac.data(), b + 0x7f, 6);
+      d.wowlValid = true;
+    }
+    if (CrcOk(b + 0x87, 1)) d.wowlSetting = b[0x87];
+    if (CrcOk(b + 0x8a, 1)) d.lastChannel = b[0x8a];
+    d.eeprom.assign(b, b + 0x300);
     if (CrcOk(b + 0x103, 1)) d.region = b[0x103];
     if (CrcOk(b + 0x200, 1)) d.language = b[0x200];
     d.valid = true;
     device_ = d;
     Log(std::format("GamePad : EEPROM lue (UIC 0x{:08x}, région {}, langue {})", d.uicFirmware, d.region,
                     d.language));
+    Log(std::format("GamePad: wake on WLAN {}, address {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, setting {}, last channel {}",
+                    d.wowlValid ? "key valid" : "no key", d.wowlMac[0], d.wowlMac[1], d.wowlMac[2], d.wowlMac[3],
+                    d.wowlMac[4], d.wowlMac[5], d.wowlSetting, d.lastChannel));
     if (onDeviceInfo) onDeviceInfo(d);
   });
 }

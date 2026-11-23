@@ -10,12 +10,12 @@ namespace app {
 
 class Tray {
  public:
-  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit };
+  enum Command { kCmdNone, kCmdSettings, kCmdToggle, kCmdQuit, kCmdWake };
 
   Tray(HWND owner, UINT callbackMsg);
   ~Tray();
   void Update(const AppStatus& s, bool enabled);
-  Command ShowMenu(bool enabled);
+  Command ShowMenu(bool enabled, bool canWake);
   void Recreate();  // after Explorer restarts (TaskbarCreated)
   static HICON MakeIcon(int size, bool connected, bool off);
 

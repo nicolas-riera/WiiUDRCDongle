@@ -27,6 +27,11 @@ Bytes AesCbcDecrypt(const uint8_t key[16], const uint8_t iv[16], Span cipher);
 Bytes AesKeyWrap(const uint8_t kek[16], Span plain);           // plain % 8 == 0, >= 16
 bool AesKeyUnwrap(const uint8_t kek[16], Span cipher, Bytes& plain);
 
+// IEEE 802.11 CCMP (AES-CCM, 8-byte MIC) of one MPDU, done in software for
+// frames the firmware cannot encrypt (the GamePad wake frame). `hdr` is the
+// 802.11 header (QoS data, no A4); returns header + CCMP header + ciphertext + MIC.
+Bytes CcmpEncrypt(const uint8_t tk[16], Span hdr, uint64_t pn, uint8_t keyId, Span plain);
+
 // IEEE 802.11 PRF-SHA1 (used for the PTK)
 Bytes PrfSha1(Span key, std::string_view label, Span data, size_t outLen);
 // WPS KDF (HMAC-SHA256 counter mode)

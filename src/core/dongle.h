@@ -40,6 +40,13 @@ class Dongle {
   bool StartNormal();
 
   bool hasPairing() const { return pairing_.valid; }
+  // Turns the paired GamePad on (it then connects by itself), the way the
+  // console does at boot: a CCMP frame encrypted with the pad's wake-on-WLAN
+  // key, from the address the pad expects. Needs the wake info, saved from the
+  // pad's EEPROM at each connection (wake.txt). Call repeatedly until the pad
+  // connects. Returns false if not possible (no info, AP down).
+  bool WakePad();
+  bool canWake() const { return wake_.valid; }
   const Pairing& pairing() const { return pairing_; }
   static std::filesystem::path StoreDir();
 
@@ -56,6 +63,14 @@ class Dongle {
 
  private:
   bool LoadPairing();
+  struct Wake {
+    bool valid = false;
+    std::array<uint8_t, 16> key{};
+    net::MacAddr from{};
+  } wake_;
+  uint16_t wakeSeq_ = 0;
+  void LoadWake();
+  void SaveWake(const drc::DeviceInfo& d);
   bool SavePairing() const;
   void StopSession();
   void Log(const std::string& s) {

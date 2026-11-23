@@ -84,6 +84,9 @@ class Controller {
   std::function<void(uint32_t combo)> onComboCaptured;
 
   void SetEnabled(bool on);
+  // Turns the GamePad on remotely (wake frame, repeated until it connects).
+  bool CanWakePad() const;
+  void WakePad();
   void StartPairing();
   void CancelPairing();
   void BeginComboCapture();  // shows the popup on the GamePad
@@ -149,6 +152,7 @@ class Controller {
   void SetVirtualPad(bool on);
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;
+  int wakeTries_ = 0;  // wake bursts left
   ULONGLONG disconnectedAt_ = 0;
 
   // Input fast path (RX thread) -> UI thread.

@@ -43,7 +43,7 @@ SettingsWindow::SettingsWindow(Controller& ctl, const WiiAssets& assets) : ctl_(
   wc.lpfnWndProc = WndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon = Tray::MakeIcon(32, true, false);
+  wc.hIcon = Tray::MakeIcon(32, false, false);
   wc.lpszClassName = L"WiiUDRCDongle.Settings";
   RegisterClassW(&wc);
   RefreshDriverState();

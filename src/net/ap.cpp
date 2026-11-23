@@ -571,6 +571,11 @@ void AccessPoint::CheckInactivity() {
 
 // ------------------------------------------------------------------ TX / TSF
 
+bool AccessPoint::SendRaw(const std::vector<uint8_t>& frame) {
+  if (vif_ == 0xFF) return false;
+  return wifi_.SendMgmt(vif_, 0xFF, frame.data(), frame.size(), true);
+}
+
 bool AccessPoint::Send(const MacAddr& dst, uint16_t ethertype, const uint8_t* payload, size_t len, uint8_t tid) {
   uint8_t staIdx;
   bool qos;
