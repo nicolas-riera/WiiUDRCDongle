@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <deque>
+#include <vector>
 
 namespace win {
 
@@ -21,8 +23,10 @@ class CameraHost {
   ~CameraHost();  // removes the camera
 
   void SetPadPresent(bool present);
-  // NV12 frame from the pad (any thread).
+  // NV12 frame (any thread).
   void PushFrame(const uint8_t* nv12, int width, int height);
+  // A camera frame as the pad sends it (any thread): decoded on its thread.
+  void PushPadFrame(std::vector<uint8_t> frame, bool idr);
   // Called (from its thread) when an app starts / stops using the camera.
   std::function<void(bool inUse)> onUsage;
   bool inUse() const { return inUse_; }
@@ -36,6 +40,11 @@ class CameraHost {
   bool stop_ = false, wantPresent_ = false;
   std::atomic<bool> inUse_{false};
   std::atomic<void*> cam_{nullptr};  // VirtualCamera*, while started
+  struct PadFrame {
+    std::vector<uint8_t> data;
+    bool idr;
+  };
+  std::deque<PadFrame> padFrames_;  // (under mutex_)
 };
 
 }  // namespace win

@@ -43,10 +43,12 @@ struct SharedFrame {
   volatile int32_t seq;      // 16
   volatile int32_t consumers;  // 20  set by the DLL while a stream is started
   volatile int64_t lastQpc;  // 24  QueryPerformanceCounter of the last frame
-  uint8_t reserved[32];      // 32
+  volatile int64_t lastRequestTick;  // 32  GetTickCount64 of the last sample an app asked for
+  uint8_t reserved[24];      // 40
   uint8_t data[kMaxFrameBytes];  // 64  NV12: Y plane then interleaved UV
 };
 static_assert(offsetof(SharedFrame, lastQpc) == 24);
+static_assert(offsetof(SharedFrame, lastRequestTick) == 32);
 static_assert(offsetof(SharedFrame, data) == 64);
 
 inline constexpr size_t kMappingSize = sizeof(SharedFrame);

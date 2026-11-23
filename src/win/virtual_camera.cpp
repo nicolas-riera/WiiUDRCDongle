@@ -261,7 +261,13 @@ void VirtualCamera::PushFrame(const uint8_t* nv12, int w, int h) {
 bool VirtualCamera::InUse() {
   std::lock_guard<std::mutex> l(m_->lock);
   m_->OpenMap();
-  return m_->view && m_->view->consumers > 0;
+  // An app asked for a frame within the last second. (A started stream is
+  // not enough: something on the user's PC opens and starts every camera now
+  // and then without reading it, and a stream dropped without being stopped
+  // left the count at 1 for good.)
+  if (!m_->view) return false;
+  const int64_t last = InterlockedCompareExchange64(&m_->view->lastRequestTick, 0, 0);
+  return last && (int64_t)GetTickCount64() - last < 1000;
 }
 
 }  // namespace win

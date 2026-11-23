@@ -452,7 +452,7 @@ int Screenshots(const std::wstring& dir) {
   }
 
   // Settings window (no dongle started).
-  app::Controller ctl;
+  app::Controller ctl(true);  // (offline: the running app's log and devices untouched)
   app::SettingsWindow win(ctl, ui::FindWiiAssets());
   win.Show();
   HWND w = FindWindowW(L"WiiUDRCDongle.Settings", nullptr);

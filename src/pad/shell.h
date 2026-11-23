@@ -160,6 +160,9 @@ class Shell {
   // Input edges (not every report): buttons newly pressed, buttons held.
   void OnButtons(uint32_t pressed, uint32_t held);
   void OnTouch(bool down, float x, float y);  // x, y in 0..1
+  // Left stick (-1..1, right / up positive), polled: pans the zoomed battery
+  // graph proportionally to the tilt (ignored elsewhere).
+  void OnStick(float x, float y);
 
   // Combination capture popup (settings window "Modifier").
   void ShowCapture(bool on);
@@ -296,6 +299,23 @@ class Shell {
   // Overlays.
   bool graph_ = false;
   BatteryInfo graphInfo_;
+  // Battery graph view: the visible window is [now - back - span, now - back]
+  // (seconds). `level` indexes GraphSpans(); span / back ease towards their
+  // targets; drag, fling and stick move `back` directly.
+  int graphLevel_ = 0;
+  float graphSpan_ = 0, graphSpanTgt_ = 0;
+  float graphBack_ = 0, graphBackTgt_ = 0, graphVel_ = 0;
+  float graphStick_ = 0;
+  bool graphDrag_ = false;
+  float graphDragX_ = 0, graphDragBack0_ = 0, graphLastX_ = 0;
+  int64_t graphLastT_ = 0;
+  int graphZoomFocus_ = 0;  // last focused zoom button (to come back to it)
+  float GraphTotal() const;                  // seconds of history shown when fully zoomed out
+  std::vector<float> GraphSpans() const;     // zoom levels, widest first
+  void ResetGraphView();
+  void GraphZoom(int dir);
+  void GraphPan(float seconds);              // D-pad step (eased)
+  void StepGraph(float dt);
   struct Confirm {
     std::wstring title, text, yes;
     std::function<void()> action;

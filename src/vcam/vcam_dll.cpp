@@ -94,6 +94,10 @@ class Shm {
     if (m_view) UnmapViewOfFile(m_view);
     if (m_map) CloseHandle(m_map);
   }
+  // An app pulls frames (it asks for one per frame, 30 a second).
+  void Requested() {
+    if (m_view) InterlockedExchange64(&m_view->lastRequestTick, (LONG64)GetTickCount64());
+  }
   void AddConsumer(int delta) {
     if (!m_view) return;
     volatile LONG* c = reinterpret_cast<volatile LONG*>(&m_view->consumers);
@@ -287,6 +291,7 @@ class Stream final : public IMFMediaStream2 {
     if (!m_queue) return MF_E_SHUTDOWN;
     if (m_state != MF_STREAM_STATE_RUNNING) return MF_E_INVALIDREQUEST;
     m_tokens.push_back(token);
+    m_shm->Requested();
     return S_OK;
   }
   // IMFMediaStream2

@@ -412,10 +412,18 @@ void Session::SetDisplay(bool on, Reply cb) {
 void Session::SetMicrophone(bool on) {
   loop_.Post([this, on] { uvc_[4] = on ? 1 : 0; });
 }
+// Camera on: enable, power, power frequency, bytes 36 and 37 set and byte 17
+// (auto exposure?) cleared, on top of the console's state; the pad then
+// streams 640x480 at 29.97 Hz (found 2026-11-23 20:37; enable and power
+// alone, or 17 / 37 alone, give nothing). Off: the console's values.
 void Session::SetCamera(bool on) {
   loop_.Post([this, on] {
     uvc_[14] = on ? 1 : 0;
     uvc_[15] = on ? 1 : 0;
+    uvc_[16] = on ? 1 : 0;
+    uvc_[17] = on ? 0 : 1;
+    uvc_[36] = on ? 1 : 0;
+    uvc_[37] = on ? 1 : 0;
   });
 }
 void Session::DiagUvc(int index, int value) {
@@ -1014,6 +1022,7 @@ void Session::OnVstrm(const uint8_t* p, size_t n) {
     auto it = camPackets_.find((uint16_t)s);
     if (it == camPackets_.end()) {
       camFirst_ = -1;
+      ++cameraFramesLost;
       return;  // incomplete
     }
     frame.insert(frame.end(), it->second.begin(), it->second.end());

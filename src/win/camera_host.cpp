@@ -2,6 +2,9 @@
 
 #include <windows.h>
 
+#include <format>
+
+#include "win/camera_decoder.h"
 #include "win/virtual_camera.h"
 
 namespace win {
@@ -32,6 +35,16 @@ void CameraHost::PushFrame(const uint8_t* nv12, int width, int height) {
   if (auto* c = (VirtualCamera*)cam_.load()) c->PushFrame(nv12, width, height);
 }
 
+void CameraHost::PushPadFrame(std::vector<uint8_t> frame, bool idr) {
+  {
+    std::lock_guard l(mutex_);
+    // Decoding late: drop what waits, back to the next IDR if needed.
+    if (padFrames_.size() > 8) padFrames_.clear();
+    padFrames_.push_back({std::move(frame), idr});
+  }
+  cv_.notify_all();
+}
+
 void CameraHost::Run() {
   SetThreadDescription(GetCurrentThread(), L"virtual-camera");
   VirtualCamera cam;
@@ -40,13 +53,25 @@ void CameraHost::Run() {
   if (!registered && log_) log_("virtual camera: WiiUDRCCamera.dll not registered (run once: WiiUDRCDongle --register-camera)");
   bool started = false;
   uint64_t absentSince = 0, lastTry = 0, lastPoll = 0;
+  CameraDecoder dec(log_);
+  std::vector<uint8_t> nv12;
+  bool waitIdr = false;
   for (;;) {
     bool present;
+    std::deque<PadFrame> frames;
     {
       std::unique_lock l(mutex_);
-      cv_.wait_for(l, std::chrono::milliseconds(500));
+      cv_.wait_for(l, std::chrono::milliseconds(500), [&] { return stop_ || !padFrames_.empty(); });
       if (stop_) break;
       present = wantPresent_;
+      frames.swap(padFrames_);
+    }
+    for (auto& f : frames) {
+      if (f.idr && log_) log_(std::format("camera: key frame ({} bytes)", f.data.size()));
+      if (waitIdr && !f.idr) continue;
+      waitIdr = false;
+      int w = 0, h = 0;
+      if (dec.Decode(f.data, f.idr, nv12, w, h) && started) cam.PushFrame(nv12.data(), w, h);
     }
     const uint64_t now = GetTickCount64();
     if (present) absentSince = 0;

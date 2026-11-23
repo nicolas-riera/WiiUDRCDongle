@@ -75,7 +75,9 @@ struct DiagSnapshot {
 class Controller {
  public:
   bool animTest = false;  // --anim: move the focus on a timer (stream diagnostics)
-  Controller();
+  // offline: for --screenshots and previews (no log, no virtual mic / webcam:
+  // the running app's must not be touched).
+  explicit Controller(bool offline = false);
   ~Controller();
 
   void Start(const ui::WiiAssets& assets);  // after the UI is up
@@ -260,6 +262,8 @@ class Controller {
   std::atomic<int> padMode_{0};  // pad::Mode, read from the RX thread
   std::atomic<uint8_t> batteryLevel_{1}, power_{0}, batteryRaw_{0};
   uint32_t prevStick_ = 0, prevNav_ = 0;
+  std::atomic<float> stickX_{0}, stickY_{0};
+  std::atomic<bool> stickPosted_{false};
   ULONGLONG repeatAt_ = 0;
   std::unique_ptr<BatteryTracker> battery_;
   struct StreamCounters { uint64_t sent = 0, encoded = 0, idrs = 0, dropped = 0, req = 0, audio = 0; } lastStream_;

@@ -34,6 +34,7 @@ constexpr UINT kMsgUsbIp = WM_APP + 10;      // usbip-win2 install finished / pr
 constexpr UINT kMsgBattery = WM_APP + 11;    // charger plugged/unplugged or level changed
 constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI animation)
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
+constexpr UINT kMsgStick = WM_APP + 15;      // left stick moved (battery graph scrolling)
 constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
@@ -110,23 +111,28 @@ std::wstring UserPicture() {
 
 }  // namespace
 
-Controller::Controller() {
+Controller::Controller(bool offline) {
   settings_.Load();
   combo_ = settings_.combo();
   std::error_code ec;
   std::filesystem::create_directories(Settings::Dir(), ec);
-  // (Only the running app builds a Controller: second instances, --wake,
-  // --pad-off, --screenshots, return from main before, so they never touch
-  // its log.) The previous run's log is kept as app-prev.log (a session that
-  // ended with a PC restart can still be looked at).
-  MoveFileExW((Settings::Dir() / L"app.log").c_str(), (Settings::Dir() / L"app-prev.log").c_str(),
-              MOVEFILE_REPLACE_EXISTING);
-  log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
+  // The previous run's log is kept as app-prev.log (a session that ended
+  // with a PC restart can still be looked at). An offline Controller
+  // (--screenshots, while the app may be running) touches neither the log
+  // nor the cable / webcam: one truncated the running app's log, and its
+  // virtual mic would have put the cable back as it was on exit.
+  if (!offline) {
+    MoveFileExW((Settings::Dir() / L"app.log").c_str(), (Settings::Dir() / L"app-prev.log").c_str(),
+                MOVEFILE_REPLACE_EXISTING);
+    log_ = _wfopen((Settings::Dir() / L"app.log").c_str(), L"wb");
+  }
   battery_ = std::make_unique<BatteryTracker>(Settings::Dir());
-  mic_ = std::make_unique<win::VirtualMic>(Settings::Dir() / L"cable-restore.txt", [this](const std::string& s) { Log(s); });
-  mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
-  cam_ = std::make_unique<win::CameraHost>([this](const std::string& s) { Log(s); });
-  cam_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
+  if (!offline) {
+    mic_ = std::make_unique<win::VirtualMic>(Settings::Dir() / L"cable-restore.txt", [this](const std::string& s) { Log(s); });
+    mic_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
+    cam_ = std::make_unique<win::CameraHost>([this](const std::string& s) { Log(s); });
+    cam_->onUsage = [this](bool) { PostMessageW(hwnd_, kMsgPrivacy, 0, 0); };
+  }
   animWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
   WNDCLASSW wc{};
@@ -508,6 +514,10 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
     }
     case kMsgVolume:
       ApplyPcAudioRoute();
+      break;
+    case kMsgStick:
+      stickPosted_ = false;
+      if (shell_) shell_->OnStick(stickX_, stickY_);
       break;
     case kMsgAnimFrame:
       animPosted_ = false;
@@ -1061,6 +1071,7 @@ void Controller::OnPadConnected() {
     dongle_->session().SetMicrophone(mic_->inUse());
   }
   if (cam_) {
+    dongle_->session().onCameraFrame = [this](const std::vector<uint8_t>& f, bool idr) { cam_->PushPadFrame(f, idr); };
     cam_->SetPadPresent(true);
     dongle_->session().SetCamera(cam_->inUse());
   }
@@ -1473,6 +1484,12 @@ void Controller::OnInput(const drc::InputState& s) {
         };
         axis(s.lx, drc::BTN_LEFT, drc::BTN_RIGHT);
         axis(s.ly, drc::BTN_DOWN, drc::BTN_UP);
+        // The raw stick too (the battery graph scrolls in proportion).
+        if (std::abs(s.lx - stickX_) > 0.03f || std::abs(s.ly - stickY_) > 0.03f) {
+          stickX_ = s.lx;
+          stickY_ = s.ly;
+          if (!stickPosted_.exchange(true)) PostMessageW(hwnd_, kMsgStick, 0, 0);
+        }
         prevStick_ = stick;
         uint32_t nav = (held & ~kDirs) | ((held | stick) & kDirs);
         uint32_t pressed = nav & ~prevNav_;
