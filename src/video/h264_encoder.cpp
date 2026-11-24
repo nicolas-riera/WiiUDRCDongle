@@ -21,9 +21,12 @@ extern int (*x264_drc_mb_qp_cb)(void* opaque, int mb_xy);
 extern void (*x264_drc_mb_bits_cb)(void* opaque, int mb_xy, int bits, const uint8_t* cabac_start,
                                    const uint8_t* cabac_written);
 extern void* x264_drc_cb_opaque;
+extern int x264_drc_last_qp;  // (encoder/ratecontrol.c)
 }
 
 namespace video {
+
+int qpDeltaLimited = 0;  // macroblocks whose QP was kept within a delta of the last one (stats)
 
 void SetMvBounds(int minX, int maxX, int minY, int maxY) {
   x264_drc_mv_lim[0] = minX;
@@ -38,6 +41,8 @@ std::string TakeMvStats() {
                               x264_drc_mv_clamped, x264_drc_mv_out, x264_drc_mv_absmax[0] / 4.0, x264_drc_mv_absmax[1] / 4.0);
   for (int t = 0; t < 32; ++t)
     if (x264_drc_mv_out_type[t]) s += std::format(", type {}: {}", t, x264_drc_mv_out_type[t]), x264_drc_mv_out_type[t] = 0;
+  s += std::format("; {} macroblocks' QP kept within a delta of the previous one", qpDeltaLimited);
+  qpDeltaLimited = 0;
   x264_drc_mv_out = x264_drc_mv_clamped = x264_drc_mv_absmax[0] = x264_drc_mv_absmax[1] = 0;
   return s;
 }
@@ -252,6 +257,16 @@ struct H264Encoder::Impl {
         q = std::max<int>(s->level[mb], kQpMid);
     }
     q = std::clamp(q, 1, 51);
+    // mb_qp_delta stays within -26..+25 of the last coded QP: beyond, it only
+    // means something modulo 52, which the pad's decoder gets wrong (blocks
+    // decoded at another QP: dark / striped squares that stayed and spread
+    // around the menu's floating icons, a refined QP 1 background next to
+    // moving icons at 30-45, 2026-11-24 23:38, clean radio, no IDR request).
+    const int lo = std::max(1, x264_drc_last_qp - 26), hi = std::min(51, x264_drc_last_qp + 25);
+    if (q < lo || q > hi) {
+      q = std::clamp(q, lo, hi);
+      ++qpDeltaLimited;
+    }
     s->used[mb] = (uint8_t)q;
     return q;
   }

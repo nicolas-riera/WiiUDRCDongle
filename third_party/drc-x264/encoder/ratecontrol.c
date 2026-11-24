@@ -1560,6 +1560,9 @@ int x264_drc_row_qp = 0;
 int  (*x264_drc_mb_qp_cb)( void *opaque, int mb_xy ) = NULL;
 void (*x264_drc_mb_bits_cb)( void *opaque, int mb_xy, int bits, const uint8_t *cabac_start, const uint8_t *cabac_written ) = NULL;
 void *x264_drc_cb_opaque = NULL;
+/* DRC: the QP of the last macroblock that coded one (what the next one's
+ * mb_qp_delta is taken from), for the QP callback. */
+int x264_drc_last_qp = 0;
 
 int x264_ratecontrol_mb( x264_t *h, int bits )
 {
@@ -1726,7 +1729,10 @@ int x264_ratecontrol_mb_qp( x264_t *h )
 {
     x264_emms();
     if( x264_drc_mb_qp_cb )
+    {
+        x264_drc_last_qp = h->mb.i_last_qp;
         return x264_clip3( x264_drc_mb_qp_cb( x264_drc_cb_opaque, h->mb.i_mb_xy ), 1, QP_MAX_SPEC );
+    }
     float qp = h->rc->qpm;
     if( h->param.rc.i_aq_mode )
     {
