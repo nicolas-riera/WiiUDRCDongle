@@ -2,15 +2,38 @@
 // (part of space_hook.cpp, inside its anonymous namespace)
 
 // ---------------------------------------------------------------- input from the host
+// The window the real mouse would hit, as Windows finds it: the topmost
+// visible, enabled child under the point at each level (its window region
+// too). WS_EX_TRANSPARENT alone is no click-through (only with WS_EX_LAYERED:
+// the Remote Desktop control's input window is transparent and on top of its
+// picture), and a child answering HTTRANSPARENT lets the one below it have it.
+// A disabled child: its parent gets the click.
 HWND ChildAt(HWND top, POINT screen) {
   HWND cur = top;
-  for (;;) {
-    POINT c = screen;
-    ScreenToClient(cur, &c);
-    HWND ch = ChildWindowFromPointEx(cur, c, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
-    if (!ch || ch == cur) return cur;
-    cur = ch;
+  for (int depth = 0; depth < 64; ++depth) {
+    HWND hit = nullptr;
+    for (HWND ch = GetWindow(cur, GW_CHILD); ch; ch = GetWindow(ch, GW_HWNDNEXT)) {
+      const DWORD st = (DWORD)GetWindowLongW(ch, GWL_STYLE), ex = (DWORD)GetWindowLongW(ch, GWL_EXSTYLE);
+      if (!(st & WS_VISIBLE) || (st & WS_DISABLED)) continue;
+      if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) continue;
+      RECT r;
+      if (!oGetWindowRect(ch, &r) || !PtInRect(&r, screen)) continue;
+      HRGN rgn = CreateRectRgn(0, 0, 0, 0);
+      const int kind = GetWindowRgn(ch, rgn);
+      const bool out = kind != ERROR && !PtInRegion(rgn, screen.x - r.left, screen.y - r.top);
+      DeleteObject(rgn);
+      if (out) continue;
+      DWORD_PTR ht = HTCLIENT;
+      if (SendMessageTimeoutW(ch, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y), SMTO_ABORTIFHUNG, 200, &ht) &&
+          (LRESULT)ht == HTTRANSPARENT)
+        continue;
+      hit = ch;
+      break;
+    }
+    if (!hit) return cur;
+    cur = hit;
   }
+  return cur;
 }
 
 // The pad window under a screen point: the topmost shown one (popups,

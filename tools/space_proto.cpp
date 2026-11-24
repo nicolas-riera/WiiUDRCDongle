@@ -169,6 +169,22 @@ int wmain(int argc, wchar_t** argv) {
     v.Send(e);
     return 0;
   }
+  if (argc == 4 && !wcscmp(argv[1], L"--type")) {  // --type PID TEXT: keys for a hooked program
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    for (const wchar_t* c = argv[3]; *c; ++c) {
+      space::InputEvent e{space::InputType::KeyDown};
+      e.vk = LOBYTE(VkKeyScanW(*c));
+      e.ch = *c;
+      v.Send(e);
+      Sleep(30);
+      e.type = space::InputType::KeyUp;
+      e.ch = 0;
+      v.Send(e);
+      Sleep(30);
+    }
+    return 0;
+  }
   if (argc == 3 && !wcscmp(argv[1], L"--peek")) {  // the shared state of a hooked process
     space::SharedView v;
     if (!space::OpenShared(_wtoi(argv[2]), &v)) {
