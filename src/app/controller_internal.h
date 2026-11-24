@@ -120,6 +120,8 @@ inline std::wstring UserPicture() {
 
 
 }  // namespace detail
+
+void DrawPrivacyDot(std::vector<uint8_t>& f);  // camera / mic dot on a captured picture (controller.cpp)
 using namespace detail;
 
 }  // namespace app

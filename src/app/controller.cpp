@@ -3,6 +3,23 @@
 
 namespace app {
 
+// Camera / mic in use: a green dot at the top right of a captured picture
+// (the duplicated screen, a Second espace app), as the pad's own screens show.
+void DrawPrivacyDot(std::vector<uint8_t>& f) {
+  if (f.size() != video::kI420Size) return;
+  const int cx = video::kWidth - 7, cy = 7, r = 4;  // one dot for camera and microphone
+  uint8_t* y = f.data();
+  uint8_t* u = y + video::kWidth * video::kHeight;
+  uint8_t* v = u + (video::kWidth / 2) * (video::kHeight / 2);
+  for (int yy = cy - r; yy <= cy + r; ++yy)
+    for (int xx = cx - r; xx <= cx + r; ++xx)
+      if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= r * r && xx >= 0 && xx < video::kWidth) {
+        y[yy * video::kWidth + xx] = 160;
+        u[(yy / 2) * (video::kWidth / 2) + xx / 2] = 70;
+        v[(yy / 2) * (video::kWidth / 2) + xx / 2] = 60;
+      }
+}
+
 Controller::Controller(bool offline) {
   settings_.Load();
   combo_ = settings_.combo();
@@ -201,23 +218,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
       // the pad shows, the popup included: drawing that under the popup made
       // it darker every step, down to black).
       const bool shown = shell_->screenShown;
-      if (int dots = shell_->privacyDots; dots && shown && f.size() == video::kI420Size) {
-        // Camera / mic dots on the duplicated screen (green, top right).
-        auto dot = [&](int cx) {
-          const int cy = 7, r = 4;
-          uint8_t* y = f.data();
-          uint8_t* u = y + video::kWidth * video::kHeight;
-          uint8_t* v = u + (video::kWidth / 2) * (video::kHeight / 2);
-          for (int yy = cy - r; yy <= cy + r; ++yy)
-            for (int xx = cx - r; xx <= cx + r; ++xx)
-              if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= r * r && xx >= 0 && xx < video::kWidth) {
-                y[yy * video::kWidth + xx] = 160;
-                u[(yy / 2) * (video::kWidth / 2) + xx / 2] = 70;
-                v[(yy / 2) * (video::kWidth / 2) + xx / 2] = 60;
-              }
-        };
-        dot(video::kWidth - 7);  // one dot for camera and microphone
-      }
+      if (shell_->privacyDots && shown) DrawPrivacyDot(f);
       {
         std::lock_guard l(frameMutex_);
         lastScreen_ = f;

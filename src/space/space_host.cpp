@@ -1,5 +1,6 @@
 // Second espace host: its apps, what the pad shows, closing them.
 #include "space/space_host_internal.h"
+#include <cmath>
 
 namespace space {
 
@@ -85,7 +86,17 @@ std::vector<AppView> Host::Apps() const {
       const RECT& w = mi.rcWork;
       const double area = (double)(r.right - r.left) * (r.bottom - r.top),
                    screen = (double)(w.right - w.left) * (w.bottom - w.top);
-      view.splash = (style & WS_CAPTION) != WS_CAPTION && !(style & WS_THICKFRAME) && area < 0.6 * screen;
+      // A game's own borderless window looks the same (Minecraft Story Mode,
+      // osu!: kept behind the launch screen 15 s): not with a taskbar button
+      // (a splash has none: tool window, owned or topmost), nor a screen's
+      // shape (16:9, 16:10).
+      const DWORD ex = (DWORD)GetWindowLongW(a->window, GWL_EXSTYLE);
+      const bool taskbar = (ex & WS_EX_APPWINDOW) ||
+                           (!(ex & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST)) && !GetWindow(a->window, GW_OWNER));
+      const double ratio = r.bottom > r.top ? (double)(r.right - r.left) / (r.bottom - r.top) : 0;
+      const bool screenShape = std::abs(ratio - 16.0 / 9) < 0.03 || std::abs(ratio - 1.6) < 0.03;
+      view.splash = (style & WS_CAPTION) != WS_CAPTION && !(style & WS_THICKFRAME) && area < 0.6 * screen &&
+                    !taskbar && !screenShape;
     }
     v.push_back(std::move(view));
   }

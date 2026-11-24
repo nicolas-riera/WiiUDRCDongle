@@ -19,6 +19,7 @@ void Controller::SpaceFrame(int id, std::vector<uint8_t>&& f) {
       if (black && GetTickCount64() - spaceShowAt_ < 2000) return;
       spaceSawPicture_ = true;
     }
+    if (shell_ && shell_->privacyDots && shown) DrawPrivacyDot(f);
     lastScreen_ = f;
     ++screenSeq_;
     if (shown) {
