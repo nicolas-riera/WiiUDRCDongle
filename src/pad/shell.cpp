@@ -3241,6 +3241,8 @@ void Shell::SpaceConfirmQuit(std::function<void()> then) {
 // picture) fading into it.
 void Shell::SpaceShowApp(int id, D2D1_RECT_F from, bool reveal) {
   spaceApp_ = id;
+  std::erase(spaceRecent_, id);
+  spaceRecent_.insert(spaceRecent_.begin(), id);
   spacePicking_ = false;
   SetSpaceWaiting(0);
   if (host_.spaceShow) host_.spaceShow(id);
@@ -3324,11 +3326,18 @@ void Shell::SpaceChanged() {
       std::wstring name;
       for (auto& v : spaceRunsShownNames_)
         if (v.first == spaceApp_) name = v.second;
+      std::erase(spaceRecent_, spaceApp_);
       spaceApp_ = 0;
       if (host_.spaceShow) host_.spaceShow(0);
+      // The app seen most recently before it comes back.
       const SpaceRun* other = nullptr;
-      for (auto& o : spaceRuns_)
-        if (o.window) other = &o;
+      for (int recent : spaceRecent_)
+        if (!other)
+          for (auto& o : spaceRuns_)
+            if (o.id == recent && o.window) other = &o;
+      if (!other)
+        for (auto& o : spaceRuns_)
+          if (o.window) other = &o;
       if (mode_ == Mode::Space && !spacePicking_ && other) {  // another app open: it comes in
         SnapshotLive(zoomBg_);
         SpaceShowApp(other->id, {}, true);

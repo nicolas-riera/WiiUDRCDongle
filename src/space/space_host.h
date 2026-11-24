@@ -88,10 +88,13 @@ class Host {
     std::wstring error;      // could not start: dropped, the user told
     HWND window = nullptr;  // shown on the pad
     ULONGLONG started = 0, claimSince = 0, closeAt = 0;
-    ULONGLONG aloneSince = 0;  // only the PC's instances left (claim mode) since
+    ULONGLONG aloneSince = 0;
+    long minimizedSeen = 0;            // the hooks' minimize counts, summed
+    ULONGLONG minimizedAt = 0;         // minimized itself (confirmed 1.2 s later)
+    HWND minimizedWindow = nullptr;    // (its window then)  // only the PC's instances left (claim mode) since
     bool closing = false;
     bool starting = false;  // its programs being started / joined (launch thread)
-    long minimized = 0;  // (sum of its programs' minimizedSeq)
+    long minimized = 0;  // times it minimized itself (confirmed)
     bool elevation = false;  // a program of it asked to start as administrator
   };
   static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)

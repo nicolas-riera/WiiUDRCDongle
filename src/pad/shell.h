@@ -301,6 +301,7 @@ class Shell {
                                    // screen stays until its first picture (SpaceRevealIfReady)
   void SpaceRevealIfReady();
   void SpaceSwitchTo(int id);
+  std::vector<int> spaceRecent_;   // apps shown, most recent first
   bool SpaceOverApp() const;       // the list drawn over an open app (live, blurred)
   void DrawSpaceLaunch(ui::Canvas& c);
   bool SpaceRevealing() const;

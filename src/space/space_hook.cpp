@@ -83,6 +83,7 @@ struct Creating {
 thread_local std::vector<Creating> t_creating;
 // The message this thread handles is for a pad window (WH_GETMESSAGE).
 thread_local bool t_padCtx = false;
+thread_local bool t_ourKillFocus = false;  // a WM_KILLFOCUS of the pad's virtual focus (let through)
 
 constexpr DWORD kTaskbarBits = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
 DWORD RealExStyle(DWORD wanted) { return (wanted & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW; }
@@ -160,6 +161,14 @@ bool Virt() {
   if (sh->mode != space::Mode::Full) return false;
   std::lock_guard l(g_mu);
   return g_pcShown.empty();
+}
+
+// The keyboard's state as the pad's: a program started for the pad never
+// reads the PC's keys (a game polling them from its own loop: the PC's typing
+// played Geometry Dash), even with a window of its own on the PC.
+bool KeysVirt() {
+  space::Shared* sh = g_sh;
+  return sh && (t_padCtx || sh->mode == space::Mode::Full);
 }
 
 bool IsTopLevel(HWND h) {
@@ -396,6 +405,12 @@ LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWOR
       break;
     case WM_ACTIVATE:
       if (LOWORD(w) == WA_INACTIVE) return 0;
+      break;
+    case WM_KILLFOCUS:
+      // The real focus going back to the PC (a game that took the foreground
+      // as it started): a fullscreen game minimizes itself on it (GLFW's
+      // auto-iconify: Geometry Dash). Its focus on the pad is virtual.
+      if (!t_ourKillFocus) return 0;
       break;
     case WM_NCACTIVATE:
       w = TRUE;
@@ -1047,7 +1062,11 @@ HWND WINAPI HkNtSetFocus(HWND h) {
   if (g_sh && (h ? IsPad(h) : (IsPad(old) && Virt()))) {
     if (old == h) return old;
     g_vfocus = h;
-    if (old && IsWindow(old)) SendMessageW(old, WM_KILLFOCUS, (WPARAM)h, 0);
+    if (old && IsWindow(old)) {
+      t_ourKillFocus = true;
+      SendMessageW(old, WM_KILLFOCUS, (WPARAM)h, 0);
+      t_ourKillFocus = false;
+    }
     if (h) SendMessageW(h, WM_SETFOCUS, (WPARAM)old, 0);
     return old;
   }
@@ -1189,8 +1208,13 @@ BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
   return oGetWindowPlacement(h, wp);
 }
 
+// Where the program believes its pad window is: for the window's own thread.
+// Another thread (Chromium's occlusion tracker) gets the real rect, the
+// pad's size: with its believed place and size (Chrome maximized), the pad
+// window, first in z-order for it, covered the PC's Chrome window, which
+// Chrome then stopped drawing.
 BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
-  if (g_sh) {
+  if (g_sh && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
       *r = VirtScreenRect(*m);
@@ -1272,17 +1296,17 @@ void SetKey(UINT vk, bool down) {
   if (generic) g_keys[generic] = (uint8_t)((g_keys[generic] & 1) | (down ? 0x80 : 0));
 }
 SHORT WINAPI HkGetKeyState(int vk) {
-  if (!Virt()) return oGetKeyState(vk);
+  if (!KeysVirt()) return oGetKeyState(vk);
   uint8_t k = g_keys[vk & 0xff];
   if ((vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL)) return (SHORT)((k & 0x80 ? 0x8000 : 0) | (oGetKeyState(vk) & 1));
   return (SHORT)((k & 0x80 ? 0x8000 : 0) | (k & 1));
 }
 SHORT WINAPI HkGetAsyncKeyState(int vk) {
-  if (!Virt()) return oGetAsyncKeyState(vk);
+  if (!KeysVirt()) return oGetAsyncKeyState(vk);
   return (SHORT)(g_keys[vk & 0xff] & 0x80 ? 0x8000 : 0);
 }
 BOOL WINAPI HkGetKeyboardState(PBYTE out) {
-  if (!Virt()) return oGetKeyboardState(out);
+  if (!KeysVirt()) return oGetKeyboardState(out);
   if (!out) return FALSE;
   memcpy(out, g_keys, 256);
   for (int vk : {VK_CAPITAL, VK_NUMLOCK, VK_SCROLL}) out[vk] = (uint8_t)((out[vk] & 0x80) | (oGetKeyState(vk) & 1));
@@ -1476,6 +1500,25 @@ LONG WINAPI HkCdsExA(LPCSTR dev, DEVMODEA* dm, HWND h, DWORD f, LPVOID p) {
   if (PadProgram()) return DISP_CHANGE_SUCCESSFUL;
   return oCdsExA(dev, dm, h, f, p);
 }
+// Raw input in the background (RIDEV_INPUTSINK): a program started for the
+// pad would get the PC's keyboard and mouse. Registered for its (pad)
+// foreground only.
+decltype(&RegisterRawInputDevices) oRegisterRawInputDevices;
+BOOL WINAPI HkRegisterRawInputDevices(PCRAWINPUTDEVICE devs, UINT n, UINT size) {
+  if (!PadProgram() || !devs || size != sizeof(RAWINPUTDEVICE) || n > 64) return oRegisterRawInputDevices(devs, n, size);
+  RAWINPUTDEVICE copy[64];
+  bool sink = false;
+  for (UINT i = 0; i < n; ++i) {
+    copy[i] = devs[i];
+    if (copy[i].dwFlags & (RIDEV_INPUTSINK | RIDEV_EXINPUTSINK)) {
+      copy[i].dwFlags &= ~(RIDEV_INPUTSINK | RIDEV_EXINPUTSINK);
+      sink = true;
+    }
+  }
+  if (sink) HookLog("hook: raw input in the background refused (the PC's keyboard and mouse are not the pad's)");
+  return oRegisterRawInputDevices(copy, n, size);
+}
+
 decltype(&ChangeDisplaySettingsW) oCdsW;
 decltype(&ChangeDisplaySettingsA) oCdsA;
 LONG WINAPI HkCdsW(DEVMODEW* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SUCCESSFUL : oCdsW(dm, f); }
@@ -2088,6 +2131,7 @@ void InstallHooks() {
   Hook(L"user32", "ChangeDisplaySettingsExA", (void*)HkCdsExA, &oCdsExA);
   Hook(L"user32", "ChangeDisplaySettingsW", (void*)HkCdsW, &oCdsW);
   Hook(L"user32", "ChangeDisplaySettingsA", (void*)HkCdsA, &oCdsA);
+  Hook(L"user32", "RegisterRawInputDevices", (void*)HkRegisterRawInputDevices, &oRegisterRawInputDevices);
   MH_EnableHook(MH_ALL_HOOKS);
 }
 

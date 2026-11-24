@@ -639,18 +639,27 @@ void Host::Watch() {
             ++pi;
           }
         }
-        long minimized = 0;
+        long minimizedSeq = 0;
         for (auto& p : a.procs)
           if (p->v.sh) {
-            minimized += p->v.sh->minimizedSeq;
+            minimizedSeq += p->v.sh->minimizedSeq;
             if (p->v.sh->elevationAsked) a.elevation = true;
           }
-        if (minimized != a.minimized) {
-          a.minimized = minimized;
-          changed = true;
+        // It minimized itself: the pad goes back to the list, unless another
+        // window of it comes meanwhile. (Big Picture minimizes itself when a
+        // game starts: never.)
+        if (minimizedSeq != a.minimizedSeen) {  // (lower: a program of it ended)
+          if (minimizedSeq > a.minimizedSeen && !a.bigPicture) a.minimizedAt = now, a.minimizedWindow = a.window;
+          a.minimizedSeen = minimizedSeq;
         }
         std::vector<HWND> pops;
         HWND w = BestWindow(a, &pops);
+        if (a.minimizedAt && w != a.minimizedWindow) a.minimizedAt = 0;
+        if (a.minimizedAt && now - a.minimizedAt > 1200) {
+          a.minimizedAt = 0;
+          ++a.minimized;
+          changed = true;
+        }
         if (w) a.sawWindow = true;
         if (w != a.window) {
           a.window = w;
