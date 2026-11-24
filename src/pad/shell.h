@@ -25,7 +25,8 @@ enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, T
                  Quit,                 // a mode quit (as closing a Wii U system app)
                  BatteryLow, BatteryCritical,
                  FolderOpen, FolderClose,  // Second espace: its app list, a folder of it
-                 PageScroll };             // Second espace: another page of apps
+                 PageScroll,               // Second espace: another page of apps
+                 Waiting, WaitingEnd };    // the waiting ring's ticking (looped until WaitingEnd)
 
 struct Status {
   std::wstring userName;
@@ -63,6 +64,7 @@ struct SpaceRun {
   std::wstring icon;
   bool window = false;   // has a window to show
   bool bigPicture = false;
+  long minimized = 0;    // times it minimized itself
 };
 
 struct BatteryPoint {
@@ -135,7 +137,8 @@ class Shell {
     // Second espace. Its app's frames come through lastScreen / repeatScreen,
     // the finger through touchScreen, as the duplicated screen's.
     std::function<std::vector<SpaceItem>(const std::wstring& folder)> spaceItems;  // "" = top level
-    std::function<bool(const std::wstring& file, std::vector<uint8_t>& bgra)> spaceIcon;  // 64x64; false: later
+    // 64x64: 1 there, 0 loading (asked again later), -1 none.
+    std::function<int(const std::wstring& file, std::vector<uint8_t>& bgra)> spaceIcon;
     std::function<std::vector<SpaceRun>()> spaceRunning;
     std::function<int(int index)> spaceLaunch;  // run id, 0 if it could not start (the host says why)
     std::function<int()> spaceBigPicture;
@@ -152,6 +155,8 @@ class Shell {
   void Start(bool fresh, Mode resume, bool sleep = false);
   void Disconnected();  // releases what only a connected pad needs (background)
   void SetBackgroundPack(const std::filesystem::path& men2Pack) { bgPack_ = men2Pack; }
+  // The HOME Menu's LoadingIcon layout (the Wii U waiting ring's textures).
+  void SetWaitRing(const std::filesystem::path& layout) { waitRingPath_ = layout; }
   void SetAod(bool on) { aod_ = on; }
   // Sleep after `min` minutes idle in the home menu with no mode open; on
   // battery, turn the pad off after `min` minutes without input (menu, mode or
@@ -222,6 +227,8 @@ class Shell {
     SpaceSetPage(page);
     Render();
   }
+  // Diagnostics: starts the app named so (its tile, opened as a finger would).
+  bool DebugLaunch(const std::wstring& name);
   Mode mode() const { return mode_; }
   bool animating() const { return animating_; }
   bool duplicating() const { return dupStreaming_; }
@@ -280,7 +287,10 @@ class Shell {
   bool spacePicking_ = true;       // the app list is shown
   int spaceWaiting_ = 0;           // started from the list, its window not there yet
   int64_t spaceWaitAt_ = 0;
+  int64_t spaceLostAt_ = 0;        // the shown app without a window since (between two of its windows)
   D2D1_RECT_F spaceWaitFrom_{};
+  std::wstring spaceWaitIcon_;     // (the tile showing the ring: its icon file; Big Picture: empty)
+  bool spaceWaitBP_ = false;
   float spaceDragX_ = 0, spaceDragDx_ = 0;
   bool spaceDragging_ = false;
   bool spaceQuitOk_ = false;       // leaving confirmed (closing its apps)
@@ -301,6 +311,7 @@ class Shell {
   std::wstring spaceWaitName_;
   std::wstring spaceSteamIcon_;    // (Big Picture's icon before it runs)
   std::vector<std::pair<int, std::wstring>> spaceRunsShownNames_;
+  std::vector<std::pair<int, long>> spaceRunsMinimized_;
   void DrawSpace(ui::Canvas& c);
   void DrawSpaceGrid(ui::Canvas& c, int page, float dx, bool interactive);
   // Duplication: screen picker, then the PC screen replaces the UI.
@@ -451,6 +462,15 @@ class Shell {
   void Snapshot(ui::ComPtr<ID2D1Bitmap>& into);  // copy of the last rendered frame
   // Floating icons background (Wii U Menu), loaded only while shown.
   std::filesystem::path bgPack_;
+  // The Wii U waiting ring: 60 frames of one turn (one per 1/60 s), drawn
+  // from its textures once a render target is there.
+  std::filesystem::path waitRingPath_;
+  bool waitRingTried_ = false;
+  std::vector<uint8_t> waitTrack_, waitArc_;  // (decoded textures: 100 x 100 quarter, 200 x 200)
+  std::vector<ui::ComPtr<ID2D1Bitmap>> waitFrames_;
+  void DrawWaitRing(ui::Canvas& c, D2D1_POINT_2F center, float diameter);
+  void SetSpaceWaiting(int run);  // (0: none) with the ticking sound
+  bool SnapshotLive(ui::ComPtr<ID2D1Bitmap>& into);  // the picture last sent to the pad
   std::unique_ptr<ui::FloatBackground> bg_;
   ui::ComPtr<ID2D1Bitmap> bgBitmap_;
   std::vector<uint8_t> bgPixels_;

@@ -523,17 +523,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
       std::vector<int16_t> pcm;
       {
         snd::Player pl(a);
-        pl.Play(name);
+        // "~NAME": looped as the app loops it (its level), stopped after 1.5 s
+        // (what follows must be silence).
+        const bool looped = name[0] == '~';
+        if (looped) pl.Loop(name + 1, 0.35f);
+        else pl.Play(name);
         int16_t buf[288 * 2];
-        int peak = 0, active = 0;
-        for (int i = 0; i < 250; ++i) {
+        int peak = 0, active = 0, peakAfter = 0;
+        for (int i = 0; i < 500; ++i) {
+          if (looped && i == 250) pl.Stop(name + 1);
           bool on = pl.Pull(buf, 288);
+          if (looped && on && i >= 260)
+            for (int16_t v : buf) peakAfter = std::max(peakAfter, std::abs((int)v));
           if (!on) memset(buf, 0, sizeof(buf));
           active += on;
           for (int16_t v : buf) peak = std::max(peak, std::abs((int)v));
           pcm.insert(pcm.end(), buf, buf + 576);
         }
-        fprintf(stderr, "%s : %d paquets actifs, crête %d\n", name, active, peak);
+        fprintf(stderr, "%s : %d paquets actifs, crête %d, crête après arrêt %d\n", name, active, peak, peakAfter);
       }
       std::wstring path = dir + L"/" + std::wstring(name, name + strlen(name)) + L".wav";
       FILE* f = _wfopen(path.c_str(), L"wb");

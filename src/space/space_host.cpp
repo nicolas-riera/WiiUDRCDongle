@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <userenv.h>
 #include <winternl.h>
 #include <xinput.h>
 
@@ -180,15 +181,47 @@ Shared Host::Defaults() const {
   return s;
 }
 
+// The session's own environment, as the shell gives a program started from
+// the Start menu: not this app's (which may come from wherever it was started:
+// a terminal's ELECTRON_RUN_AS_NODE made every Electron app quit at once).
+struct UserEnvironment {
+  void* block = nullptr;
+  UserEnvironment() {
+    HANDLE tok = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &tok)) {
+      if (!CreateEnvironmentBlock(&block, tok, FALSE)) block = nullptr;
+      CloseHandle(tok);
+    }
+  }
+  ~UserEnvironment() {
+    if (block) DestroyEnvironmentBlock(block);
+  }
+  DWORD flags() const { return block ? CREATE_UNICODE_ENVIRONMENT : 0; }
+};
+
+// A window of the program still shown (on the pad): a question it asks...
+bool Host::HasVisibleWindow(const Proc& p) {
+  if (!p.v.sh) return false;
+  const LONG n = std::min<LONG>(p.v.sh->windowCount, kMaxWindows);
+  for (LONG i = 0; i < n; ++i)
+    if (p.v.sh->windows[i].visible) return true;
+  return false;
+}
+
 bool Host::StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
                      std::wstring* err) {
   std::wstring cmd = L"\"" + exe + L"\"";
   if (!args.empty()) cmd += L" " + args;
   STARTUPINFOW si{sizeof si};
   PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
+  UserEnvironment env;
+  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | env.flags(), env.block,
                       dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
-    if (err) *err = std::format(L"Impossible de lancer le programme (erreur {}).", GetLastError());
+    const DWORD e = GetLastError();
+    if (err)
+      *err = e == ERROR_ELEVATION_REQUIRED
+                 ? L"Cette appli demande les droits administrateur : elle ne peut pas encore s'ouvrir sur le GamePad."
+                 : std::format(L"Impossible de lancer le programme (erreur {}).", e);
     return false;
   }
   BOOL wow = FALSE;
@@ -340,7 +373,17 @@ int Host::LaunchBigPicture(std::wstring* err) {
   }
   if (!ui) {
     // Steam not running: started to the tray, Big Picture asked once its UI is up.
-    ShellExecuteW(nullptr, L"open", SteamExe().c_str(), L"-silent", nullptr, SW_SHOWNOACTIVATE);
+    {
+      std::wstring cmd = L"\"" + SteamExe() + L"\" -silent";
+      STARTUPINFOW si{sizeof si};
+      PROCESS_INFORMATION pi{};
+      UserEnvironment env;
+      if (CreateProcessW(SteamExe().c_str(), cmd.data(), nullptr, nullptr, FALSE, env.flags(), env.block, nullptr, &si,
+                         &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+      }
+    }
     Log("space: Steam started for Big Picture");
   }
   auto app = std::make_unique<App>();
@@ -391,8 +434,8 @@ std::vector<AppView> Host::Apps() const {
   std::lock_guard l(mu_);
   std::vector<AppView> v;
   for (auto& a : apps_) {
-    if (!a->error.empty()) continue;
-    v.push_back({a->id, a->name, a->icon, a->window != nullptr, a->bigPicture});
+    if (!a->error.empty() || a->closing) continue;  // (closing: gone for the user already)
+    v.push_back({a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized});
   }
   return v;
 }
@@ -513,6 +556,16 @@ void Host::Watch() {
             ++pi;
           }
         }
+        long minimized = 0;
+        for (auto& p : a.procs)
+          if (p->v.sh) {
+            minimized += p->v.sh->minimizedSeq;
+            if (p->v.sh->elevationAsked) a.elevation = true;
+          }
+        if (minimized != a.minimized) {
+          a.minimized = minimized;
+          changed = true;
+        }
         std::vector<HWND> pops;
         HWND w = BestWindow(a, &pops);
         if (w) a.sawWindow = true;
@@ -527,16 +580,34 @@ void Host::Watch() {
         // Closing: what was started for the pad and does not close (a
         // question it asks, a tray icon) is ended after a while.
         if (a.closing && now - a.closeAt > 6000)
-          for (auto& p : a.procs)
-            if (!p->claim && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) {
-              Log(std::format("space: pid {} did not close: ended", p->pid));
-              TerminateProcess(p->h, 0);
+          for (auto pi = a.procs.begin(); pi != a.procs.end();) {
+            Proc& p = **pi;
+            if (p.claim || !p.h || WaitForSingleObject(p.h, 0) != WAIT_TIMEOUT) {
+              ++pi;
+              continue;
             }
+            if (!HasVisibleWindow(p)) {
+              // Still running without a window (OneNote stays in the
+              // background; ended, it asks how to start next time): given
+              // back to the PC as a program of its own.
+              Log(std::format("space: pid {} stays without a window: given back to the PC", p.pid));
+              InputEvent e{InputType::Detach};
+              p.v.Send(e);
+              pi = a.procs.erase(pi);
+              changed = true;
+              continue;
+            }
+            Log(std::format("space: pid {} did not close: ended", p.pid));
+            TerminateProcess(p.h, 0);
+            ++pi;
+          }
         // Big Picture / a Steam game: waiting for Steam meanwhile.
         bool waiting = (a.bigPicture || a.steamGame) && !a.sawWindow && !a.closing && now - a.started < 90000;
         bool ended = !a.error.empty() || (a.procs.empty() && !waiting);
         if (ended && a.error.empty() && !a.sawWindow && !a.closing)
-          a.error = a.steamGame    ? L"Le jeu ne s'est pas lancé."
+          a.error = a.elevation    ? L"Cette appli demande les droits administrateur : elle ne peut pas encore "
+                                     L"s'ouvrir sur le GamePad."
+                    : a.steamGame  ? L"Le jeu ne s'est pas lancé."
                     : a.bigPicture ? L"Big Picture ne s'est pas ouvert."
                     : a.claimSince ? L"Cette appli est déjà ouverte sur le PC et ne sait pas ouvrir une autre fenêtre."
                                    : L"L'appli s'est fermée sans s'afficher.";
@@ -640,6 +711,12 @@ void Host::CloseAll(bool wait) {
   for (auto& a : apps_)
     for (auto& p : a->procs)
       if (!p->claim && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) {
+        if (!HasVisibleWindow(*p)) {  // (as in Watch: given back to the PC)
+          Log(std::format("space: pid {} stays without a window: given back to the PC", p->pid));
+          InputEvent e{InputType::Detach};
+          p->v.Send(e);
+          continue;
+        }
         Log(std::format("space: pid {} did not close: ended", p->pid));
         TerminateProcess(p->h, 0);
       }

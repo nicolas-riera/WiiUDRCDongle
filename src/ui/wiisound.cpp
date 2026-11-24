@@ -1,6 +1,7 @@
 #include "ui/wiisound.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -396,6 +397,9 @@ struct Player::Track {
   std::vector<Loop> loops;
   int program = 0, volume = 127, volume2 = 127, pan = 64, transpose = 0, bend = 0, bendRange = 2;
   bool noteWait = true, cmp = true, done = false;
+  std::string tag;       // the sound it plays (Stop)
+  bool endless = false;  // Loop(): its infinite loops are not capped
+  float gain = 1.f;      // Loop(): its own level
   int timebase = 48, tempo = 120;
   int16_t vars[16] = {};
   double samplesPerTick() const { return kRate * 60.0 / ((double)tempo * timebase); }
@@ -464,8 +468,13 @@ bool Player::TakeRequests() {
     }
     Archive::SoundRef s;
     if (FILE* tf = SeqTrace()) fprintf(tf, "%s\n", name.c_str());
-    if (!archive_.FindSound(name, s)) continue;
+    const bool endless = !name.empty() && name[0] == '~';
+    const std::string sound = endless ? name.substr(1) : name;
+    if (!archive_.FindSound(sound, s)) continue;
     auto t = std::make_unique<Track>();
+    t->tag = sound;
+    t->endless = endless;
+    if (endless) t->gain = loopGain_;
     t->seq = s.seq;
     t->size = s.seqSize;
     t->pc = s.seqOffset;
@@ -491,6 +500,18 @@ void Player::Play(const std::string& name) {
     requests_.push_back(name);
   }
   SetEvent(wake_);
+}
+
+void Player::Loop(const std::string& name, float gain) {
+  Stop(name);  // (never twice)
+  loopGain_ = gain;
+  Play("~" + name);
+}
+
+void Player::Stop(const std::string& name) {
+  std::lock_guard l(mutex_);
+  std::erase_if(requests_, [&](const std::string& r) { return r == name || r == "~" + name; });
+  std::erase_if(tracks_, [&](const std::unique_ptr<Track>& t) { return t->tag == name; });
 }
 
 void Player::StopAll() {
@@ -560,7 +581,7 @@ bool Player::StepTrack(Track& t) {
           double semis = key - r->originalKey + t.bend / 127.0 * t.bendRange;
           v->step = std::pow(2.0, semis / 12.0) * r->pitch * w->rate / kRate;
           auto sq = [](int x) { return (x / 127.0) * (x / 127.0); };
-          double gain = sq(vel) * sq(t.volume) * sq(t.volume2) * sq(r->volume) * sq(t.soundVolume);
+          double gain = sq(vel) * sq(t.volume) * sq(t.volume2) * sq(r->volume) * sq(t.soundVolume) * t.gain;
           double p = std::clamp((r->pan - 64) + (t.pan - 64) + 64, 0, 127) / 127.0;
           v->gl = (float)(gain * std::cos(p * 1.5707963));
           v->gr = (float)(gain * std::sin(p * 1.5707963));
@@ -638,7 +659,7 @@ bool Player::StepTrack(Track& t) {
       case 0xc7: { int v = lastArg(0); if (execute) t.noteWait = v != 0; break; }
       case 0xd4: {  // loop start (count, 0 = infinite: capped)
         int n = lastArg(0);
-        if (execute) t.loops.push_back({t.pc, n ? n : 4});
+        if (execute) t.loops.push_back({t.pc, n ? n : t.endless ? INT_MAX : 4});
         break;
       }
       case 0xd5: { int v = lastArg(0); if (execute) t.volume2 = v; break; }

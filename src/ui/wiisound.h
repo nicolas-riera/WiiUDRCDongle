@@ -90,6 +90,9 @@ class Player {
   explicit Player(Archive& a);
   ~Player();
   void Play(const std::string& soundName);
+  // A sound whose sequence loops (SE_CMN_WAITING): played until Stop(name).
+  void Loop(const std::string& soundName, float gain = 1.f);
+  void Stop(const std::string& soundName);
   // Pull mode: renders `frames` frames; false (out untouched) when silent.
   bool Pull(int16_t* stereo, size_t frames);
   void StopAll();
@@ -112,6 +115,7 @@ class Player {
   std::vector<std::unique_ptr<Track>> tracks_;
   std::vector<std::unique_ptr<Voice>> voices_;
   std::vector<std::string> requests_;
+  std::atomic<float> loopGain_{1.f};
 };
 
 }  // namespace snd

@@ -289,6 +289,14 @@ void QuatToMat(float x, float y, float z, float w, double r[3][3]) {
 
 }  // namespace
 
+std::vector<uint8_t> ArchiveFile(std::vector<uint8_t> archive, const char* suffix) {
+    try {
+        return SarcExtract(MaybeYaz0(std::move(archive)), suffix);
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 // ---- loading -----------------------------------------------------------------------------------
 
 bool FloatIcons::Load(const std::wstring& packPath, std::string* err) {

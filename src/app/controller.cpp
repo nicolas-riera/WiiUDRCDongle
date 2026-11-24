@@ -375,20 +375,20 @@ void Controller::Start(const ui::WiiAssets& assets) {
     std::lock_guard l(iconMutex_);
     auto it = icons_.find(file);
     if (it != icons_.end()) {
-      if (it->second.empty()) return false;
+      if (it->second.empty()) return -1;
       bgra = it->second;
-      return true;
+      return 1;
     }
     if (std::find(iconQueue_.begin(), iconQueue_.end(), file) == iconQueue_.end()) {
       iconQueue_.push_back(file);
       iconCv_.notify_one();
     }
-    return false;
+    return 0;
   };
   h.spaceRunning = [this] {
     std::vector<pad::SpaceRun> v;
     if (!space_) return v;
-    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture});
+    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized});
     return v;
   };
   h.spaceLaunch = [this](int index) {
@@ -472,6 +472,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   shell_->SetAutoSleep(settings_.autoSleepMin);
   shell_->SetAutoOff(settings_.autoOffMin);
   shell_->SetBackgroundPack(assets.menuPack);
+  shell_->SetWaitRing(assets.waitRing);
   shell_->SetComboText(drc::ButtonsText(settings_.combo()));
 
   CM_NOTIFY_FILTER f{};
@@ -800,6 +801,11 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
               };
             }
             dongle_->session().SetCamera(c == "cam1");
+          } else if (c == "launch" && !diagShell_.empty()) {  // launch NAME (Second espace; '_' for spaces)
+            std::string n = diagShell_.front();
+            diagShell_.pop_front();
+            std::replace(n.begin(), n.end(), '_', ' ');
+            if (!shell_->DebugLaunch(Widen(n))) Log("diagnostics: no app named " + n);
           } else if (c == "frame" && !diagShell_.empty()) {  // what the pad shows (an app's picture too)
             std::string n = diagShell_.front();
             diagShell_.pop_front();
@@ -2055,9 +2061,20 @@ void Controller::InstallUsbIp() {
 }
 
 void Controller::PlaySfx(pad::Sfx s) {
+  if (s == pad::Sfx::WaitingEnd) {  // (whatever the settings now: it may be playing)
+    if (player_) player_->Stop("SE_CMN_WAITING");
+    return;
+  }
   if (!settings_.sounds || !player_) return;
   if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
   if (padAsleep_) return;
+  if (s == pad::Sfx::Waiting) {
+    // Disabled: the looped sequence leaves its notes ringing (notes without
+    // note-off on a looping wave are not stopped by Stop): they piled up into
+    // a loud drone on the pad until the app quit (2026-11-24). Back only once
+    // checked offline to fall silent when stopped.
+    return;
+  }
   if (s == pad::Sfx::BatteryLow || s == pad::Sfx::BatteryCritical) {
     // Melodies of our own on the Wii U "attention" instrument.
     player_->Play(s == pad::Sfx::BatteryCritical ? "@BATTERY_CRITICAL" : "@BATTERY_LOW");

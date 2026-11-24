@@ -44,6 +44,7 @@ target_link_libraries(dongle PUBLIC x264 setupapi cfgmgr32 newdev winusb shell32
 add_library(ui STATIC
   src/ui/gfx.cpp
   src/ui/float_icons.cpp
+  src/ui/wiiu_texture.cpp
   src/ui/float_bg.cpp
   src/ui/assets.cpp
   src/ui/wiisound.cpp
@@ -61,7 +62,7 @@ target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)
 # %APPDATA%\WiiUDRCDongle\wiiu on first use. Missing ones are copied from what
 # the app imported there before; a build without them falls back to Cemu at run time.
 set(WIIU_ASSETS CafeStd.ttf cafe_barista_men.bfsar Men2.pack
-    SE_HBM_APPER.dsp SE_HBM_DISAPPEAR.dsp SE_HBM_DISAPPEAR_OFF.dsp)
+    SE_HBM_APPER.dsp SE_HBM_DISAPPEAR.dsp SE_HBM_DISAPPEAR_OFF.dsp LoadingIcon.szs)
 set(WIIU_ASSET_DIR ${CMAKE_SOURCE_DIR}/assets/wiiu)
 set(WIIU_RC "")
 set(WIIU_ID 1000)  # resource id 1000 + index in WIIU_ASSETS (same order in src/ui/assets.cpp)
@@ -101,7 +102,7 @@ add_executable(WiiUDRCDongle WIN32
   src/space/window_capture.cpp
 )
 target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32 mfplat mf mfuuid mfsensorgroup wmcodecdspuuid
-                      windowsapp dwmapi d3d11 dxgi)
+                      windowsapp dwmapi d3d11 dxgi userenv)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)

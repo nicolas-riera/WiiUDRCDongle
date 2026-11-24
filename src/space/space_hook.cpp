@@ -23,6 +23,7 @@
 //  - Programs it starts go to the pad too when asked (games started by Steam,
 //    launchers): created suspended, the module is put into them first.
 #include <windows.h>
+#include <shellapi.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <xinput.h>
@@ -217,10 +218,23 @@ void SetVirtFromScreenRect(Managed& m, const RECT& screen) {
 // (games, Big Picture: they fill whatever they get). A fixed-size window
 // (a dialog) keeps its own size: the picture is scaled to fit the pad.
 Managed* Find(HWND h);
+// Sized to the pad: a resizable window, or a borderless one covering a whole
+// screen where the program put it (a borderless fullscreen game, Big Picture).
+// Other borderless windows (splash screens, fixed layouts) keep their size:
+// the capture scales them (Google Earth's splash, stretched, was drawn twice).
 bool PadSized(HWND h) {
-  if (Managed* m = Find(h); m && m->ownSize) return false;
+  Managed* m = Find(h);
+  if (m && m->ownSize) return false;
   DWORD st = (DWORD)GetWindowLongW(h, GWL_STYLE);
-  return (st & WS_THICKFRAME) || ((st & WS_POPUP) && (st & WS_CAPTION) != WS_CAPTION);
+  if (st & WS_THICKFRAME) return true;
+  if (!(st & WS_POPUP) || (st & WS_CAPTION) == WS_CAPTION) return false;
+  RECT r{};
+  if (m && m->virtValid) r = VirtScreenRect(*m);
+  else oGetWindowRect(h, &r);
+  MONITORINFO mi{sizeof mi};
+  GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi);
+  return r.right - r.left >= mi.rcWork.right - mi.rcWork.left - 2 &&  // (the work area at least)
+         r.bottom - r.top >= mi.rcWork.bottom - mi.rcWork.top - 2;
 }
 
 // The pad's geometry, for real: client area clientW x clientH at the park spot.
@@ -241,29 +255,50 @@ void ApplyPadGeometry(HWND h) {
   UINT f = SWP_NOACTIVATE | SWP_NOOWNERZORDER | (sized ? 0 : SWP_NOSIZE);
   oSetWindowPos(h, HWND_BOTTOM, sh->parkX - dx, sh->parkY - dy, sh->clientW + bw, sh->clientH + bh, f);
   if (sized) {
+    // Its frame computed anew meanwhile (maximized / restored: Office's
+    // borders change): once more with the frame it has now.
+    GetClientRect(h, &cr);
+    if (cr.right != sh->clientW || cr.bottom != sh->clientH) {
+      oGetWindowRect(h, &wr);
+      bw = (wr.right - wr.left) - cr.right, bh = (wr.bottom - wr.top) - cr.bottom;
+      c0 = {0, 0};
+      ClientToScreen(h, &c0);
+      dx = c0.x - wr.left, dy = c0.y - wr.top;
+      oSetWindowPos(h, HWND_BOTTOM, sh->parkX - dx, sh->parkY - dy, sh->clientW + bw, sh->clientH + bh, f);
+    }
+  }
+  if (sized) {
     // Refused (it forces its own size, as fullscreen games do): left at its
     // size, only moved off the screen's exact rectangle (a window covering a
     // whole screen may be flipped straight to it, past the composition: not
     // captured, and not hidden either).
     GetClientRect(h, &cr);
+    bool moveOnly = false;
+    {
     std::lock_guard l(g_mu);
     Managed* m = Find(h);
     if (m && (cr.right != sh->clientW || cr.bottom != sh->clientH)) {
       // (twice the same refusal: a window changing its style in between
       // reports a size of the moment)
-      if (!m->ownSize && cr.right == m->refusedW && cr.bottom == m->refusedH) {
+      // (only borderless windows: a resizable one is never left at another size)
+      const bool resizable = (GetWindowLongW(h, GWL_STYLE) & WS_THICKFRAME) != 0;
+      if (!resizable && !m->ownSize && cr.right == m->refusedW && cr.bottom == m->refusedH) {
         m->ownSize = true;
         HookLog("hook: window %p keeps its own size %ldx%ld", (void*)h, cr.right, cr.bottom);
       }
       m->refusedW = cr.right, m->refusedH = cr.bottom;
+      moveOnly = true;
+    } else if (m) {
+      m->refusedW = m->refusedH = 0;
+    }
+    }
+    if (moveOnly) {
       oGetWindowRect(h, &wr);
       c0 = {0, 0};
       ClientToScreen(h, &c0);
       dx = c0.x - wr.left, dy = c0.y - wr.top;
       oSetWindowPos(h, HWND_BOTTOM, sh->parkX - dx, sh->parkY - dy, 0, 0,
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE);
-    } else if (m) {
-      m->refusedW = m->refusedH = 0;
     }
   }
   --t_internal;
@@ -286,7 +321,63 @@ void PutBackForReal(HWND h) {  // before a close: what the program believes, sti
 void SendActivation(HWND h);
 
 void PadShownNow(HWND h);
+// Minimize / maximize / restore of a main pad window (its own caption
+// buttons, a double click on its title bar, its system menu): only what the
+// program believes changes. Minimized, the pad shows its app list again (the
+// program keeps running); shown again, it is restored.
+Managed* MainManaged(HWND h);
+bool PadSysCommand(HWND h, UINT cmd) {
+  space::Shared* sh = g_sh;
+  int before, now;
+  {
+    std::lock_guard l(g_mu);
+    Managed* m = MainManaged(h);
+    if (!m || !sh) return false;
+    before = m->virt.showCmd;
+    if (cmd == SC_MINIMIZE) {
+      if (before != SW_SHOWMINIMIZED) {
+        if (before == SW_SHOWMAXIMIZED) m->virt.flags |= WPF_RESTORETOMAXIMIZED;
+        else m->virt.flags &= ~WPF_RESTORETOMAXIMIZED;
+      }
+      m->virt.showCmd = SW_SHOWMINIMIZED;
+    } else if (cmd == SC_MAXIMIZE) {
+      m->virt.showCmd = SW_SHOWMAXIMIZED;
+    } else {  // SC_RESTORE
+      m->virt.showCmd = before == SW_SHOWMINIMIZED && (m->virt.flags & WPF_RESTORETOMAXIMIZED) ? SW_SHOWMAXIMIZED
+                                                                                              : SW_SHOWNORMAL;
+    }
+    now = m->virt.showCmd;
+  }
+  if (now == SW_SHOWMINIMIZED) {
+    HookLog("hook: window %p minimized (pad: back to the list)", (void*)h);
+    InterlockedIncrement(&sh->minimizedSeq);
+    return true;
+  }
+  if (now != before) {
+    HookLog("hook: window %p %s", (void*)h, now == SW_SHOWMAXIMIZED ? "maximized" : "restored");
+    // Its frame as the program now computes it (maximized: no borders), the
+    // client area still the pad's.
+    ++t_internal;
+    oSetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    --t_internal;
+    ApplyPadGeometry(h);
+    RECT cr{};
+    GetClientRect(h, &cr);
+    SendMessageTimeoutW(h, WM_SIZE, now == SW_SHOWMAXIMIZED ? SIZE_MAXIMIZED : SIZE_RESTORED,
+                        MAKELPARAM(cr.right, cr.bottom), SMTO_ABORTIFHUNG, 2000, nullptr);
+  }
+  return true;
+}
+
 LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  if (m == WM_NCDESTROY) {
+    RemoveWindowSubclass(h, MainSubclass, 1);
+    return DefSubclassProc(h, m, w, l);
+  }
+  {
+    std::lock_guard lk(g_mu);
+    if (!Find(h)) return DefSubclassProc(h, m, w, l);  // (given back to the PC)
+  }
   if (m == g_shownMsg && g_shownMsg && w == 0x5350) {  // (if the thread's message hook missed it)
     PadShownNow(h);
     return 0;
@@ -303,13 +394,25 @@ LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWOR
       break;
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
-    case WM_CLOSE:
+    case WM_SYSCOMMAND:
+      switch (w & 0xFFF0) {
+        case SC_MINIMIZE:
+        case SC_MAXIMIZE:
+        case SC_RESTORE:
+          if (PadSysCommand(h, (UINT)(w & 0xFFF0))) return 0;
+          break;
+      }
+      break;
     case WM_QUERYENDSESSION: {
       PutBackForReal(h);
       LRESULT r = DefSubclassProc(h, m, w, l);
-      if (IsWindow(h) && m == WM_CLOSE) ApplyPadGeometry(h);  // (close cancelled)
+      if (IsWindow(h) && !r) ApplyPadGeometry(h);  // (refused)
       return r;
     }
+    // (WM_CLOSE: left as it is on the pad; the program may ask a question
+    // first, "save the changes?", shown on the pad over its window. What it
+    // reads of its placement meanwhile is what it believes; put back for real
+    // at WM_DESTROY, once it really goes.)
     case WM_DESTROY:
       PutBackForReal(h);
       break;
@@ -359,11 +462,15 @@ void PadShownNow(HWND h) {
     if (!m->subclassed) m->subclassed = SetWindowSubclass(h, MainSubclass, 1, 0);
     HWND before = g_main;
     ChooseMain();
-    if (g_main != h) return;
-    ApplyPadGeometry(h);
+    if (g_main != h) {
+      // Another one chosen meanwhile: its own geometry and activation.
+      if (g_main && g_main != before) PostMessageW(g_main, g_shownMsg, 0x5350, 0);
+      return;
+    }
     activate = before != h || !m->activated;
     m->activated = true;
   }
+  ApplyPadGeometry(h);  // (not under g_mu: it sends the window messages)
   PublishWindows();
   if (activate) SendActivation(h);
 }
@@ -422,11 +529,20 @@ std::wstring Folded(const wchar_t* s) {
 // Claim mode, the PC's windows of the program as they were (Steam shows its
 // library window when Big Picture closes, hides it when it opens): for a
 // moment around a claim and a release, they are neither shown nor hidden.
+// (From an attach until its claim is made or given up, then 3 s; 8 s after a
+// release. Never longer: the user opens the program's windows on the PC.)
 ULONGLONG g_quietUntil = 0;
+bool g_quietArmed = false;  // quiet while the host's claim is pending
 std::set<HWND> g_attachVisible;
 bool Quiet() {
   space::Shared* sh = g_sh;
-  return sh && sh->mode == space::Mode::Claim && GetTickCount64() < g_quietUntil;
+  if (!sh || sh->mode != space::Mode::Claim) return false;
+  const ULONGLONG now = GetTickCount64();
+  if (g_quietArmed) {
+    if (now <= sh->claimUntil) return true;
+    g_quietArmed = false;
+  }
+  return now < g_quietUntil;
 }
 
 bool ClaimArmed(const wchar_t* title, bool consume) {
@@ -435,6 +551,7 @@ bool ClaimArmed(const wchar_t* title, bool consume) {
   if (sh->claimTitle[0] && (!title || Folded(title).find(Folded(sh->claimTitle)) == std::wstring::npos)) return false;
   if (consume) {
     sh->claimUntil = 0;
+    g_quietArmed = false;
     g_quietUntil = GetTickCount64() + 3000;
   }
   return true;
@@ -599,27 +716,33 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
   } else if (ev == EVENT_OBJECT_SHOW || ev == EVENT_OBJECT_HIDE) {
     bool show = ev == EVENT_OBJECT_SHOW;
     if (show) MaybeClaimOnShow(h);
-    std::lock_guard l(g_mu);
-    Managed* m = Find(h);
-    if (!m) {
-      if (IsTopLevel(h)) {
-        if (show) g_pcShown.insert(h);
-        else g_pcShown.erase(h);
+    HWND next = nullptr;
+    {
+      std::lock_guard l(g_mu);
+      Managed* m = Find(h);
+      if (!m) {
+        if (IsTopLevel(h)) {
+          if (show) g_pcShown.insert(h);
+          else g_pcShown.erase(h);
+        }
+        return;
       }
-      return;
+      m->shown = show;
+      if (show && !m->popup) OnPadShown(m);
+      else if (!show && h == g_main) {
+        g_main = nullptr;
+        ChooseMain();
+        next = g_main;
+      }
     }
-    m->shown = show;
-    if (show && !m->popup) OnPadShown(m);
-    else if (!show && h == g_main) {
-      g_main = nullptr;
-      ChooseMain();
-      if (g_main) ApplyPadGeometry(g_main);
-    }
+    if (next) PostMessageW(next, g_shownMsg, 0x5350, 0);  // (its geometry, on its thread)
     PublishWindows();
   } else if (ev == EVENT_OBJECT_LOCATIONCHANGE) {
     if (t_internal) return;
-    std::lock_guard l(g_mu);
-    if (h != g_main) return;
+    {
+      std::lock_guard l(g_mu);
+      if (h != g_main) return;
+    }
     // Moved by something we did not see (window manager, DeferWindowPos...):
     // back to the pad's geometry.
     RECT cr;
@@ -694,20 +817,38 @@ BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UIN
   if (!(f & SWP_NOMOVE)) OffsetRect(&r, x - r.left, y - r.top);
   if (!(f & SWP_NOSIZE)) r.right = r.left + cx, r.bottom = r.top + cy;
   if (m->virt.showCmd != SW_SHOWMAXIMIZED) SetVirtFromScreenRect(*m, r);
+  const bool ownSize = !(f & SWP_NOSIZE) && !PadSized(h);
   l.unlock();
   // Real: only what does not concern geometry / z-order / activation.
   UINT keep = f & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_DEFERERASE |
                    SWP_ASYNCWINDOWPOS);
-  BOOL ok = oSetWindowPos(h, nullptr, 0, 0, 0, 0, keep | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-  if (f & SWP_FRAMECHANGED) ApplyPadGeometry(h);
+  // A window not sized to the pad (a dialog, a splash) gets the size it asks
+  // for (sized after its creation: a dialog created 0 x 0 stayed so); only
+  // its place stays what it believes.
+  BOOL ok = oSetWindowPos(h, nullptr, 0, 0, ownSize ? cx : 0, ownSize ? cy : 0,
+                          keep | SWP_NOMOVE | (ownSize ? 0 : SWP_NOSIZE) | SWP_NOZORDER | SWP_NOACTIVATE);
+  if ((f & SWP_FRAMECHANGED) || ownSize) ApplyPadGeometry(h);
   return ok;
 }
 
 BOOL WINAPI HkMoveWindow(HWND h, int x, int y, int cx, int cy, BOOL repaint) {
   if (g_sh) {
-    std::lock_guard l(g_mu);
-    if (Managed* m = MainManaged(h)) {
-      if (m->virt.showCmd != SW_SHOWMAXIMIZED) SetVirtFromScreenRect(*m, RECT{x, y, x + cx, y + cy});
+    bool ours = false, ownSize = false;
+    {
+      std::lock_guard l(g_mu);
+      if (Managed* m = MainManaged(h)) {
+        ours = true;
+        if (m->virt.showCmd != SW_SHOWMAXIMIZED) SetVirtFromScreenRect(*m, RECT{x, y, x + cx, y + cy});
+        ownSize = !PadSized(h);
+      }
+    }
+    if (ours) {
+      if (ownSize) {  // (its size for real, as above)
+        ++t_internal;
+        oSetWindowPos(h, nullptr, 0, 0, cx, cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        --t_internal;
+        ApplyPadGeometry(h);
+      }
       return TRUE;
     }
   }
@@ -730,7 +871,13 @@ BOOL WINAPI HkShowWindow(HWND h, int cmd) {
     switch (cmd) {
       case SW_MAXIMIZE: m->virt.showCmd = SW_SHOWMAXIMIZED; break;
       case SW_MINIMIZE: case SW_SHOWMINIMIZED: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE:
-        m->virt.showCmd = SW_SHOWMINIMIZED; break;
+        if (m->virt.showCmd != SW_SHOWMINIMIZED) {
+          if (m->virt.showCmd == SW_SHOWMAXIMIZED) m->virt.flags |= WPF_RESTORETOMAXIMIZED;
+          else m->virt.flags &= ~WPF_RESTORETOMAXIMIZED;
+          m->virt.showCmd = SW_SHOWMINIMIZED;
+          if (g_sh) InterlockedIncrement(&g_sh->minimizedSeq);
+        }
+        break;
       case SW_RESTORE: case SW_SHOWNORMAL: m->virt.showCmd = SW_SHOWNORMAL; break;
       default: break;
     }
@@ -773,6 +920,47 @@ BOOL WINAPI HkShowWindowAsync(HWND h, int cmd) {
 
 // Pad windows are created hidden (the kernel would show and activate them
 // during the creation), then shown without activation.
+// A pad window made the child of another window (OneNote creates its page
+// window top-level, then puts it in its frame): no longer a window of its own.
+// Uncloaked (a cloaked child hides all it contains: OneNote's page stayed
+// blank) and its own extended style given back.
+using NtSetParentFn = HWND(NTAPI*)(HWND, HWND);
+NtSetParentFn oNtSetParent;
+HWND NTAPI HkNtSetParent(HWND child, HWND parent) {
+  // Uncloaked while still top-level (DWM takes it from top-level windows
+  // only: made a child first, it stayed cloaked, and all it holds unseen).
+  if (g_sh && parent && parent != GetDesktopWindow() && parent != HWND_MESSAGE && IsPad(child) &&
+      IsTopLevel(child)) {
+    BOOL off = FALSE;
+    DwmSetWindowAttribute(child, DWMWA_CLOAK, &off, sizeof off);
+  }
+  HWND r = oNtSetParent(child, parent);
+  if (!r || !g_sh || !parent || parent == GetDesktopWindow() || parent == HWND_MESSAGE) return r;
+  DWORD ex;
+  HWND next = nullptr;
+  {
+    std::lock_guard l(g_mu);
+    auto it = std::find_if(g_wins.begin(), g_wins.end(), [&](auto& w) { return w.h == child; });
+    if (it == g_wins.end()) return r;
+    ex = it->origKnown ? it->origEx : ((DWORD)GetWindowLongW(child, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW);
+    g_wins.erase(it);
+    if (g_main == child) g_main = nullptr;
+    if (!g_main) {
+      ChooseMain();
+      next = g_main;
+    }
+  }
+  BOOL off = FALSE;
+  DwmSetWindowAttribute(child, DWMWA_CLOAK, &off, sizeof off);
+  ++t_internal;
+  oNtSetWindowLongPtr(child, GWL_EXSTYLE, (LONG_PTR)ex, FALSE);
+  --t_internal;
+  HookLog("hook: window %p put in %p: no longer a pad window", (void*)child, (void*)parent);
+  if (next) PostMessageW(next, g_shownMsg, 0x5350, 0);  // (its geometry, activation)
+  PublishWindows();
+  return r;
+}
+
 HWND NTAPI HkNtCreateWindowEx(DWORD exStyle, void* cls, void* clsVer, void* name, DWORD style, int x, int y, int w,
                               int h, HWND parent, HMENU menu, HINSTANCE inst, void* param, DWORD flags, void* a15,
                               void* a16, void* a17) {
@@ -884,9 +1072,10 @@ HWND WINAPI HkGetFocus() {
 
 void SendActivation(HWND h) {
   g_vactive = h;
-  SendMessageW(h, WM_ACTIVATEAPP, TRUE, 0);
-  SendMessageW(h, WM_NCACTIVATE, TRUE, 0);
-  SendMessageW(h, WM_ACTIVATE, WA_ACTIVE, 0);  // (DefWindowProc / dialogs set the focus: virtual)
+  // (from the worker too: never stuck behind a busy program thread)
+  SendMessageTimeoutW(h, WM_ACTIVATEAPP, TRUE, 0, SMTO_ABORTIFHUNG, 2000, nullptr);
+  SendMessageTimeoutW(h, WM_NCACTIVATE, TRUE, 0, SMTO_ABORTIFHUNG, 2000, nullptr);
+  SendMessageTimeoutW(h, WM_ACTIVATE, WA_ACTIVE, 0, SMTO_ABORTIFHUNG, 2000, nullptr);  // (DefWindowProc / dialogs set the focus: virtual)
   if (!g_vfocus || !IsWindow(g_vfocus) || GetAncestor(g_vfocus, GA_ROOT) != h) HkNtSetFocus(h);
 }
 
@@ -1258,6 +1447,58 @@ decltype(&ChangeDisplaySettingsA) oCdsA;
 LONG WINAPI HkCdsW(DEVMODEW* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SUCCESSFUL : oCdsW(dm, f); }
 LONG WINAPI HkCdsA(DEVMODEA* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SUCCESSFUL : oCdsA(dm, f); }
 
+// Low-level keyboard / mouse hooks see (and may swallow) all the PC's input:
+// a program started for the pad gets the pad's input only. Windows Sandbox's
+// client, believing it had the focus, kept every key the PC typed. Reported
+// installed, never installed.
+using SetHookWFn = HHOOK(WINAPI*)(int, HOOKPROC, HINSTANCE, DWORD);
+SetHookWFn oSetWindowsHookExW, oSetWindowsHookExA;
+decltype(&UnhookWindowsHookEx) oUnhookWindowsHookEx;
+std::atomic<uintptr_t> g_fakeHookNext{0x53500000};
+std::set<HHOOK> g_fakeHooks;
+HHOOK FakeLowLevelHook(int id) {
+  HHOOK h = (HHOOK)(g_fakeHookNext += 16);
+  {
+    std::lock_guard l(g_mu);
+    g_fakeHooks.insert(h);
+  }
+  HookLog("hook: low-level %s hook not installed (the PC's input is not for the pad)",
+          id == WH_KEYBOARD_LL ? "keyboard" : "mouse");
+  return h;
+}
+HHOOK WINAPI HkSetWindowsHookExW(int id, HOOKPROC p, HINSTANCE m, DWORD tid) {
+  if ((id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) && PadProgram()) return FakeLowLevelHook(id);
+  return oSetWindowsHookExW(id, p, m, tid);
+}
+HHOOK WINAPI HkSetWindowsHookExA(int id, HOOKPROC p, HINSTANCE m, DWORD tid) {
+  if ((id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) && PadProgram()) return FakeLowLevelHook(id);
+  return oSetWindowsHookExA(id, p, m, tid);
+}
+BOOL WINAPI HkUnhookWindowsHookEx(HHOOK h) {
+  {
+    std::lock_guard l(g_mu);
+    if (g_fakeHooks.erase(h)) return TRUE;
+  }
+  return oUnhookWindowsHookEx(h);
+}
+
+// A program started for the pad asking for a program as administrator (the
+// "runas" verb: WizTree, installers): Windows would ask on the PC's secure
+// desktop and start it there, out of the pad's reach. Refused (as if the user
+// said no), the host tells the user.
+using ShellExecuteExWFn = BOOL(WINAPI*)(SHELLEXECUTEINFOW*);
+ShellExecuteExWFn oShellExecuteExW;
+BOOL WINAPI HkShellExecuteExW(SHELLEXECUTEINFOW* i) {
+  space::Shared* sh = g_sh;
+  if (sh && sh->mode == space::Mode::Full && i && i->lpVerb && !_wcsicmp(i->lpVerb, L"runas")) {
+    HookLog("hook: administrator start refused: %ls", i->lpFile ? i->lpFile : L"?");
+    InterlockedIncrement(&sh->elevationAsked);
+    SetLastError(ERROR_CANCELLED);
+    return FALSE;
+  }
+  return oShellExecuteExW(i);
+}
+
 // Chromium (Chrome, Edge, Electron apps, Steam's Big Picture) stops drawing a
 // window it believes hidden: cloaked, or covered by other windows (its
 // occlusion tracker walks the windows in z-order, and a pad window sits at the
@@ -1266,7 +1507,11 @@ LONG WINAPI HkCdsA(DEVMODEA* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SU
 decltype(&DwmGetWindowAttribute) oDwmGetWindowAttribute;
 HRESULT WINAPI HkDwmGetWindowAttribute(HWND h, DWORD attr, PVOID pv, DWORD cb) {
   HRESULT hr = oDwmGetWindowAttribute(h, attr, pv, cb);
-  if (SUCCEEDED(hr) && attr == DWMWA_CLOAKED && pv && cb >= sizeof(DWORD) && g_sh && IsPad(h)) *(DWORD*)pv = 0;
+  // (a child of a pad window too: DWM reports it cloaked by inheritance, and
+  // OneNote's page, Office's controls asked about their own child window)
+  if (SUCCEEDED(hr) && attr == DWMWA_CLOAKED && pv && cb >= sizeof(DWORD) && g_sh && *(DWORD*)pv &&
+      (IsPad(h) || IsPad(GetAncestor(h, GA_ROOT))))
+    *(DWORD*)pv = 0;
   return hr;
 }
 decltype(&EnumWindows) oEnumWindows;
@@ -1346,7 +1591,51 @@ void SetHideMode(HWND h, uint32_t mode) {
   HookLog("hook: window %p hidden by %s", (void*)h, mode == 1 ? "transparency" : "cloaking");
 }
 
+// The program outlived its close without a window left (OneNote stays in the
+// background; ended, it asks next time how to start): given back to the PC.
+// Its windows are the PC's again (not cloaked, its own extended style, its
+// placement as it believes it, still hidden), it is no longer managed, and
+// what it does from now on is left alone (claim mode with nothing claimed).
+void DetachAll() {
+  space::Shared* sh = g_sh;
+  if (!sh) return;
+  std::vector<Managed> wins;
+  {
+    std::lock_guard l(g_mu);
+    wins.swap(g_wins);
+    g_main = nullptr;
+    g_pcShown.clear();
+    sh->adoptChildren = 0;
+    sh->claimUntil = 0;
+    sh->claimTitle[0] = 0;
+    sh->mode = space::Mode::Claim;
+    g_quietArmed = false;
+    g_quietUntil = 0;
+  }
+  ++t_internal;
+  for (auto& w : wins) {
+    if (!IsWindow(w.h)) continue;
+    const bool visible = IsWindowVisible(w.h) != FALSE;
+    if (!w.popup && w.virtValid) {
+      WINDOWPLACEMENT wp = w.virt;
+      wp.length = sizeof wp;
+      wp.flags = 0;
+      wp.showCmd = visible ? SW_SHOWNOACTIVATE : SW_HIDE;
+      oSetWindowPlacement(w.h, &wp);
+    }
+    const DWORD ex = w.origKnown ? w.origEx : ((DWORD)GetWindowLongW(w.h, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW);
+    oNtSetWindowLongPtr(w.h, GWL_EXSTYLE, (LONG_PTR)(ex & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT)), FALSE);
+    BOOL off = FALSE;
+    DwmSetWindowAttribute(w.h, DWMWA_CLOAK, &off, sizeof off);
+  }
+  --t_internal;
+  HookLog("hook: detached (%zu windows given back to the PC)", wins.size());
+  PublishWindows();
+}
+
 int g_buttons = 0;  // MK_* held
+LRESULT g_ncDown = 0;  // a caption button / the title bar / a border pressed (played on release)
+HWND g_ncDownWnd = nullptr;
 
 void Dispatch(const space::InputEvent& e) {
   HWND main;
@@ -1354,7 +1643,12 @@ void Dispatch(const space::InputEvent& e) {
     std::lock_guard l(g_mu);
     main = g_main;
   }
+  if (e.type == space::InputType::Detach) {
+    DetachAll();
+    return;
+  }
   if (e.type == space::InputType::Release) {
+    g_quietArmed = false;
     g_quietUntil = GetTickCount64() + 8000;
     std::vector<HWND> tops;
     {
@@ -1389,7 +1683,13 @@ void Dispatch(const space::InputEvent& e) {
       int b = std::clamp(e.button, 0, 2);
       LPARAM lp = MAKELPARAM(c.x, c.y);
       // Non-client area (title bar, borders): the NC messages, screen coordinates.
-      LRESULT hit = SendMessageW(target, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y));
+      // (never waits long: the program's thread may be busy)
+      DWORD_PTR hitR = HTCLIENT;
+      if (!SendMessageTimeoutW(target, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y), SMTO_ABORTIFHUNG, 300, &hitR))
+        hitR = HTCLIENT;
+      LRESULT hit = (LRESULT)hitR;
+      if (Tracing() && e.type != space::InputType::MouseMove)
+        HookLog("trace: hit test %lld at screen %ld,%ld", (long long)hit, s.x, s.y);
       bool nc = hit != HTCLIENT && hit != HTNOWHERE && hit != HTTRANSPARENT && hit != HTERROR;
       LPARAM slp = MAKELPARAM(s.x, s.y);
       if (e.type == space::InputType::MouseMove) {
@@ -1398,6 +1698,19 @@ void Dispatch(const space::InputEvent& e) {
       } else if (e.type == space::InputType::MouseDown) {
         SetKey(vkb[b], true);
         g_buttons |= mk[b];
+        // Caption buttons, the title bar, the borders: Windows would track the
+        // real mouse in a modal loop (the click never ends there, the program
+        // hangs in it). Played out instead: the button's command when the
+        // finger is lifted over it, a double tap on the title bar maximizes or
+        // restores, moving and sizing are not for the pad.
+        if (nc && b == 0 && (hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE || hit == HTCAPTION ||
+                             (hit >= HTSIZEFIRST && hit <= HTSIZELAST) || hit == HTGROWBOX)) {
+          g_ncDown = hit;
+          g_ncDownWnd = target;
+          PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
+          break;
+        }
+        g_ncDown = 0;
         if (nc) {
           PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
           PostMessageW(target, downMsg[b] - WM_LBUTTONDOWN + WM_NCLBUTTONDOWN, hit, slp);
@@ -1408,6 +1721,27 @@ void Dispatch(const space::InputEvent& e) {
       } else if (e.type == space::InputType::MouseUp) {
         SetKey(vkb[b], false);
         g_buttons &= ~mk[b];
+        if (b == 0 && g_ncDown) {
+          const LRESULT down = g_ncDown;
+          g_ncDown = 0;
+          HWND top = GetAncestor(g_ncDownWnd, GA_ROOT);
+          if (hit != down || target != g_ncDownWnd || !top) break;
+          WPARAM cmd = 0;
+          if (hit == HTMINBUTTON) cmd = SC_MINIMIZE;
+          else if (hit == HTCLOSE) cmd = SC_CLOSE;
+          else if (hit == HTMAXBUTTON) cmd = IsZoomed(top) ? SC_RESTORE : SC_MAXIMIZE;
+          else if (hit == HTCAPTION) {
+            static ULONGLONG lastUp = 0;
+            const ULONGLONG now = GetTickCount64();
+            if (now - lastUp < GetDoubleClickTime()) cmd = IsZoomed(top) ? SC_RESTORE : SC_MAXIMIZE, lastUp = 0;
+            else lastUp = now;
+          }
+          if (cmd) {
+            HookLog("hook: caption command %#llx", (unsigned long long)cmd);
+            PostMessageW(top, WM_SYSCOMMAND, cmd, slp);
+          }
+          break;
+        }
         if (nc) PostMessageW(target, upMsg[b] - WM_LBUTTONUP + WM_NCLBUTTONUP, hit, slp);
         else PostMessageW(target, upMsg[b], g_buttons, lp);
       } else {
@@ -1437,20 +1771,35 @@ void Dispatch(const space::InputEvent& e) {
     case space::InputType::Activate: {
       HWND want = (HWND)(uintptr_t)(((uint64_t)(uint32_t)e.delta << 32) | (uint32_t)e.vk);
       if (want && want != main) {
-        std::lock_guard l(g_mu);
-        Managed* m = Find(want);
-        if (m && !m->popup && m->shown) {  // another pad window of the program on the pad
-          g_main = want;
+        bool switched = false;
+        {
+          std::lock_guard l(g_mu);
+          Managed* m = Find(want);
+          if (m && !m->popup && m->shown) {  // another pad window of the program on the pad
+            g_main = want;
+            switched = true;
+          }
+        }
+        if (switched) {
           ApplyPadGeometry(want);
           PublishWindows();
           main = want;
         }
       }
+      bool minimized = false;
+      {
+        std::lock_guard l(g_mu);
+        if (Managed* m = Find(main)) minimized = m->virt.showCmd == SW_SHOWMINIMIZED;
+      }
+      if (minimized) PadSysCommand(main, SC_RESTORE);
       SendActivation(main);
       break;
     }
     case space::InputType::HideMode:
       SetHideMode(main, e.vk);
+      break;
+    case space::InputType::Detach:
+      DetachAll();
       break;
     case space::InputType::Close: {
       std::vector<HWND> tops;
@@ -1487,6 +1836,25 @@ void Reconcile() {
       if (!vis && w.h == g_main) g_main = nullptr;
     }
     if (changed) ChooseMain();
+    // None chosen while one is shown (its window left for another's, put in
+    // another window...): chosen now, with its geometry and activation.
+    if (!g_main) {
+      ChooseMain();
+      if (Tracing()) {
+        static ULONGLONG last = 0;
+        if (GetTickCount64() - last > 2000) {
+          last = GetTickCount64();
+          HookLog("trace: reconcile: no main, %zu windows, chosen %p", g_wins.size(), (void*)g_main);
+        }
+      }
+      if (g_main) shown.push_back(g_main), changed = true;
+    }
+    // Chosen without the host told (chosen while another window's "shown"
+    // was handled): published, with its geometry and activation.
+    if ((uint64_t)(uintptr_t)g_main != sh->mainHwnd) {
+      if (g_main) shown.push_back(g_main);
+      changed = true;
+    }
   }
   if (sh->mode == space::Mode::Full) {
     struct Ctx {
@@ -1529,7 +1897,8 @@ DWORD WINAPI Worker(LPVOID) {
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
     space::Shared* sh = g_sh;
     if (!sh) continue;
-    if (w == WAIT_OBJECT_0) {
+    (void)w;  // (the queue read every turn: a sender may not have the event)
+    {
       while (sh->inTail != sh->inHead) {
         space::InputEvent e = sh->in[sh->inTail % space::kInputRing];
         InterlockedIncrement(&sh->inTail);
@@ -1576,6 +1945,7 @@ void InstallHooks() {
   g_shownMsg = RegisterWindowMessageW(L"WiiUDRCSpaceShown");
   Hook(L"win32u", "NtUserCreateWindowEx", (void*)HkNtCreateWindowEx, &oNtCreateWindowEx);
   Hook(L"win32u", "NtUserSetWindowPos", (void*)HkSetWindowPos, &oSetWindowPos);
+  Hook(L"win32u", "NtUserSetParent", (void*)HkNtSetParent, &oNtSetParent);
   Hook(L"win32u", "NtUserMoveWindow", (void*)HkMoveWindow, &oMoveWindow);
   Hook(L"win32u", "NtUserShowWindow", (void*)HkShowWindow, &oShowWindow);
   Hook(L"win32u", "NtUserShowWindowAsync", (void*)HkShowWindowAsync, &oShowWindowAsync);
@@ -1608,6 +1978,11 @@ void InstallHooks() {
   Hook(L"kernelbase", "CreateProcessInternalW", (void*)HkCreateProcessInternalW, &oCreateProcessInternalW);
   Hook(L"dwmapi", "DwmGetWindowAttribute", (void*)HkDwmGetWindowAttribute, &oDwmGetWindowAttribute);
   Hook(L"user32", "EnumWindows", (void*)HkEnumWindows, &oEnumWindows);
+  LoadLibraryW(L"shell32.dll");
+  Hook(L"shell32", "ShellExecuteExW", (void*)HkShellExecuteExW, &oShellExecuteExW);
+  Hook(L"user32", "SetWindowsHookExW", (void*)HkSetWindowsHookExW, &oSetWindowsHookExW);
+  Hook(L"user32", "SetWindowsHookExA", (void*)HkSetWindowsHookExA, &oSetWindowsHookExA);
+  Hook(L"user32", "UnhookWindowsHookEx", (void*)HkUnhookWindowsHookEx, &oUnhookWindowsHookEx);
   Hook(L"user32", "ChangeDisplaySettingsExW", (void*)HkCdsExW, &oCdsExW);
   Hook(L"user32", "ChangeDisplaySettingsExA", (void*)HkCdsExA, &oCdsExA);
   Hook(L"user32", "ChangeDisplaySettingsW", (void*)HkCdsW, &oCdsW);
@@ -1638,7 +2013,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpaceAttach(LPVOID) {
       g_attachVisible.clear();
     }
     HookExistingThreads();
-    if (sh->mode == space::Mode::Claim) g_quietUntil = std::max<ULONGLONG>(sh->claimUntil, GetTickCount64() + 3000);
+    if (sh->mode == space::Mode::Claim) g_quietArmed = sh->claimUntil != 0, g_quietUntil = GetTickCount64() + 3000;
     InterlockedExchange((LONG*)&sh->hookReady, 1);
     return 0;
   }
@@ -1648,7 +2023,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpaceAttach(LPVOID) {
   InstallHooks();
   oGetCursorPos(&g_cursor);
   HookExistingThreads();
-  if (sh->mode == space::Mode::Claim) g_quietUntil = std::max<ULONGLONG>(sh->claimUntil, GetTickCount64() + 3000);
+  if (sh->mode == space::Mode::Claim) g_quietArmed = sh->claimUntil != 0, g_quietUntil = GetTickCount64() + 3000;
   CloseHandle(CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr));
   return 0;
 }

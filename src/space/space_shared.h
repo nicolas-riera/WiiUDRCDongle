@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 2;
+inline constexpr uint32_t kSharedVersion = 3;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;
@@ -31,6 +31,8 @@ enum class InputType : uint32_t {
   Release,     // claim mode: the program's pad windows are closed, the module goes idle
   HideMode,    // vk 0: the main pad window hidden by DWM cloaking; 1: fully transparent and
                // click-through instead (games whose presents a cloaked window drops)
+  Detach,      // the program stays (no window left: OneNote, tray programs): its windows are
+               // given back to the PC as they are, the module goes idle for good
 };
 
 struct InputEvent {
@@ -97,6 +99,8 @@ struct Shared {
   uint32_t children[kMaxChildren];
   char log[512];             // last hook message (diagnostics)
   volatile LONG logSeq;
+  volatile LONG minimizedSeq;  // the program minimized its main window (the pad goes back to its app list)
+  volatile LONG elevationAsked;  // it asked to start a program as administrator (refused)
 };
 
 }  // namespace space

@@ -13,6 +13,10 @@
 
 namespace ui {
 
+// The file of a SARC archive (Yaz0-compressed or not) whose name ends with
+// `suffix`; empty if there is none or the archive is damaged.
+std::vector<uint8_t> ArchiveFile(std::vector<uint8_t> archive, const char* suffix);
+
 struct FloatIconMesh {
     std::string name;            // e.g. "BKey"
     std::vector<float> pos;      // xyz per vertex, in the bone's local space

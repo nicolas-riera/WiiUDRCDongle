@@ -28,6 +28,7 @@ struct AppView {
   std::wstring icon;     // file with its icon (shortcut / program)
   bool window = false;   // has a window to show
   bool bigPicture = false;
+  long minimized = 0;    // times it minimized itself (the pad then shows the app list)
 };
 
 class Host {
@@ -81,7 +82,10 @@ class Host {
     HWND window = nullptr;  // shown on the pad
     ULONGLONG started = 0, claimSince = 0, closeAt = 0;
     bool closing = false;
+    long minimized = 0;  // (sum of its programs' minimizedSeq)
+    bool elevation = false;  // a program of it asked to start as administrator
   };
+  static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)
   Shared Defaults() const;
   bool StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
                  std::wstring* err);
