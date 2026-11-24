@@ -32,6 +32,13 @@ class SwitchPro : public UsbDevice {
   // The pad's gyroscope calibration (its EEPROM): raw value at rest, and the
   // raw value of one turn a second, per axis (roll, yaw, pitch).
   void SetGyroCalibration(const int32_t zero[3], const int32_t turn[3]);
+  // The pad's rotation, in degrees a second, from a raw gyroscope sample and
+  // its EEPROM calibration. Its "one turn a second" value reads about 3.4
+  // times too few degrees: tilts of 70-95 deg integrated to 20-27 deg,
+  // against the accelerometer's change of gravity (16 movements, 2026-11-24).
+  static double GyroDps(int32_t raw, int32_t zero, int32_t turn) {
+    return turn ? (double)(raw - zero) / turn * 360.0 * 3.4 : 0;
+  }
   std::function<void(bool on)> onRumble;
 
   // UsbDevice

@@ -222,6 +222,52 @@ void Controller::OnInput(const drc::InputState& s) {
         Log(std::format("gyroscope calibration: zero {} {} {}, one turn a second {} {} {}", d.gyroZero[0], d.gyroZero[1],
                         d.gyroZero[2], d.gyroRot[0], d.gyroRot[1], d.gyroRot[2]));
       }
+      if (gyroCalSet_ && dongle_) {
+        // Diagnostics: each rotation of the pad (any axis past 40 deg/s, until
+        // 0.4 s still) logged as the degrees turned around each of its axes.
+        static double deg[3], pre[3], peak;  // (pre: since the pad was last still, the movement's slow start)
+        static int64_t lastUs, moveStartUs, stillSinceUs;
+        static bool moving;
+        static int samples;
+        const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        const auto& d = dongle_->session().device();
+        const double dt = lastUs ? std::min<int64_t>(nowUs - lastUs, 50000) / 1e6 : 0;
+        lastUs = nowUs;
+        double fastest = 0;
+        double dps[3];
+        for (int i = 0; i < 3; ++i) {
+          dps[i] = win::SwitchPro::GyroDps(s.gyro[i], d.gyroZero[i], d.gyroRot[i]);
+          fastest = std::max(fastest, std::abs(dps[i]));
+        }
+        if (!moving && fastest > 40) {
+          moving = true;
+          for (int i = 0; i < 3; ++i) deg[i] = pre[i];
+          peak = 0;
+          samples = 0;
+          moveStartUs = stillSinceUs = nowUs;
+          Log(std::format("gyro: movement starts, accelerometer {} {} {}", s.accel[0], s.accel[1], s.accel[2]));
+        }
+        if (!moving) {
+          if (fastest < 8) pre[0] = pre[1] = pre[2] = 0;
+          else
+            for (int i = 0; i < 3; ++i) pre[i] += dps[i] * dt;
+        }
+        if (moving) {
+          for (int i = 0; i < 3; ++i) deg[i] += dps[i] * dt;
+          peak = std::max(peak, fastest);
+          ++samples;
+          if (fastest > 15) stillSinceUs = nowUs;
+          else if (nowUs - stillSinceUs > 400000) {
+            moving = false;
+            Log(std::format("gyro: movement over {} ms: pad axis 0 {:+.0f} deg, 1 {:+.0f} deg, 2 {:+.0f} deg "
+                            "(peak {:.0f} deg/s, {} samples), accelerometer now {} {} {}",
+                            (nowUs - moveStartUs) / 1000, deg[0], deg[1], deg[2], peak, samples, s.accel[0], s.accel[1],
+                            s.accel[2]));
+          }
+        }
+      }
       if (vpadWanted_ && vpad_) {
         // (Second espace: the shown app's, once Steam cannot drive the PC's
         // mouse with it: see space::Host::ControllerToShown)

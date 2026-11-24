@@ -221,6 +221,8 @@ void Streamer::Run() {
   uint64_t lastReqCount = session_.idrRequests;
   int64_t stallStart = 0, lastReq = 0;
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
+  int64_t firstTick = 0;  // the connection's first tick
+  bool settled = false;  // the pad decoded 3 s without asking for an IDR since then
   int64_t radioBusyAt = 0;  // last tick with a long radio queue (no forced reconnection then)
   // Send phase moved while the pad refuses frames (see the stall handling).
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
@@ -463,10 +465,20 @@ void Streamer::Run() {
     // reconnection showed its connection error and started over (a loop of a
     // few frames, freeze, error, 2026-11-24 23:03-23:05): only once the
     // radio has been clear for 3 s and it still refuses.
+    // A pad refusing frames for 2 s that never decoded 3 s in a row since it
+    // connected, though, is one that stayed on while the app restarted (it
+    // joins the new access point by itself within a second, shows a picture
+    // or two, then its connection error after the 10 s, every time, 2026-11-24 23:49 and 23:58): it decodes
+    // again only once reconnected, so at once, whatever the radio (its queue
+    // is long until the link aggregates); not again within a minute.
     if (session_.TxDelayUs() >= 3000) radioBusyAt = tick;
     const bool kickEarly = frameNo <= 1200;
-    if (knobs.kick && stallStart && tick - stallStart > freq * 10 &&
-        (tick - radioBusyAt > freq * 3 || tick - stallStart > freq * 60) &&  // (a minute: whatever the radio)
+    if (!firstTick) firstTick = tick;
+    if (!settled && tick - std::max(lastReq, firstTick) > freq * 3) settled = true;
+    const bool neverDecoded = !settled && stallStart && tick - stallStart > freq * 2 &&
+                              GetTickCount64() - lastKickMs_ > 60000;
+    if (knobs.kick && stallStart && (neverDecoded || (tick - stallStart > freq * 10 &&
+        (tick - radioBusyAt > freq * 3 || tick - stallStart > freq * 60))) &&  // (a minute: whatever the radio)
         (!kickEarly || earlyKicks < 2) && GetTickCount64() - lastKickMs_ > 10000) {
       lastKickMs_ = GetTickCount64();
       if (kickEarly) ++earlyKicks;
