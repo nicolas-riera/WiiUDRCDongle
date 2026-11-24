@@ -130,13 +130,20 @@ void Host::Watch() {
                                 std::all_of(a.procs.begin(), a.procs.end(), [](auto& p) { return p->claim; });
         if (!onlyClaims) a.aloneSince = 0;
         else if (!a.aloneSince) a.aloneSince = now;
-        // Big Picture quit from its own menu: Steam hides its window (a game
-        // starting only minimizes it; we only cloak it): the moment its shown
-        // window goes hidden, with none of its games running, it has ended
-        // (the pad showed black for long and the app stayed listed open).
-        const bool bpQuit = a.bigPicture && !a.closing && a.window && IsWindow(a.window) && !IsWindowVisible(a.window) &&
-                            std::none_of(apps_.begin(), apps_.end(), [&](auto& g) { return g->fromBigPicture == a.id; });
-        if (bpQuit) Log("space: Big Picture closed from its own menu (Steam hid its window)");
+        // Big Picture quit from its own menu: Steam hides its window or
+        // destroys it (a game starting only minimizes it; we only cloak it).
+        // The moment its shown window goes, with none of its games running,
+        // it has ended (the pad showed black for long and the app stayed
+        // listed open); and in any case after 3 s without a window.
+        const bool noGame =
+            std::none_of(apps_.begin(), apps_.end(), [&](auto& g) { return g->fromBigPicture == a.id; });
+        const bool bpGone = a.bigPicture && !a.closing && noGame && a.window && (!IsWindow(a.window) || !IsWindowVisible(a.window));
+        const bool bpStale = a.bigPicture && !a.closing && noGame && a.sawWindow && a.noWindowSince &&
+                             now - a.noWindowSince > 3000;
+        const bool bpQuit = bpGone || bpStale;
+        if (bpQuit)
+          Log(std::format("space: Big Picture closed from its own menu ({})",
+                          bpStale ? "no window for 3 s" : IsWindow(a.window) ? "Steam hid its window" : "Steam closed its window"));
         // Programs gone.
         for (auto pi = a.procs.begin(); pi != a.procs.end();) {
           Proc& p = **pi;
@@ -189,6 +196,7 @@ void Host::Watch() {
           changed = true;
         }
         if (w) a.sawWindow = true;
+        if (a.bigPicture) a.noWindowSince = w ? 0 : a.noWindowSince ? a.noWindowSince : now;
         if (w != a.window) {
           a.window = w;
           changed = true;
