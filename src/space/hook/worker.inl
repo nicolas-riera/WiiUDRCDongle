@@ -130,6 +130,7 @@ void InstallHooks() {
   LoadLibraryW(L"user32.dll");  // (pulls win32u in)
   g_adoptMsg = RegisterWindowMessageW(L"WiiUDRCSpaceAdopt");
   g_shownMsg = RegisterWindowMessageW(L"WiiUDRCSpaceShown");
+  g_pointerMsg = RegisterWindowMessageW(L"WiiUDRCSpacePointer");
   Hook(L"win32u", "NtUserCreateWindowEx", (void*)HkNtCreateWindowEx, &oNtCreateWindowEx);
   Hook(L"win32u", "NtUserSetWindowPos", (void*)HkSetWindowPos, &oSetWindowPos);
   Hook(L"win32u", "NtUserSetParent", (void*)HkNtSetParent, &oNtSetParent);
@@ -176,5 +177,7 @@ void InstallHooks() {
   Hook(L"user32", "ChangeDisplaySettingsW", (void*)HkCdsW, &oCdsW);
   Hook(L"user32", "ChangeDisplaySettingsA", (void*)HkCdsA, &oCdsA);
   Hook(L"user32", "RegisterRawInputDevices", (void*)HkRegisterRawInputDevices, &oRegisterRawInputDevices);
+  HookPointerFunctions();
+  Hook(L"user32", "TranslateMessage", (void*)HkTranslateMessage, &oTranslateMessage);
   MH_EnableHook(MH_ALL_HOOKS);
 }

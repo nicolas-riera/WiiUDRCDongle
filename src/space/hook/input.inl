@@ -126,6 +126,35 @@ void DetachAll() {
   PublishWindows();
 }
 
+// Keys from the pad: marked (a reserved bit of their lParam); their
+// characters, in order, given by TranslateMessage.
+constexpr LPARAM kPadKeyMark = 1 << 28;
+struct PadChar {
+  UINT vk;
+  wchar_t ch;
+};
+std::deque<PadChar> g_padChars;
+using TranslateMessageFn = BOOL(WINAPI*)(const MSG*);
+TranslateMessageFn oTranslateMessage;
+BOOL WINAPI HkTranslateMessage(const MSG* m) {
+  if (!m || m->message != WM_KEYDOWN || !(m->lParam & kPadKeyMark)) return oTranslateMessage(m);
+  wchar_t ch = 0;
+  {
+    std::lock_guard l(g_mu);
+    for (auto it = g_padChars.begin(); it != g_padChars.end(); ++it)
+      if (it->vk == (UINT)m->wParam) {
+        ch = it->ch;
+        g_padChars.erase(it);
+        break;
+      }
+  }
+  MSG plain = *m;
+  plain.lParam &= ~kPadKeyMark;
+  if (!ch) return oTranslateMessage(&plain);  // (Windows' own: Backspace, Tab...)
+  PostMessageW(m->hwnd, WM_CHAR, ch, plain.lParam);
+  return TRUE;
+}
+
 int g_buttons = 0;  // MK_* held
 LRESULT g_ncDown = 0;  // a caption button / the title bar / a border pressed (played on release)
 HWND g_ncDownWnd = nullptr;
@@ -185,6 +214,15 @@ void Dispatch(const space::InputEvent& e) {
       POINT s{e.x, e.y};
       ClientToScreen(main, &s);
       g_cursor = s;
+      // The finger on a window that reads pointers: it has the touch until lifted.
+      if (e.type == space::InputType::MouseMove && PadPointerMove(s)) break;
+      if (e.type == space::InputType::MouseUp && e.button == 0 && g_ptrTarget) {
+        SetKey(VK_LBUTTON, false);
+        g_buttons &= ~MK_LBUTTON;
+        PadPointerUp(s);
+        if (!g_buttons) PadPointerLeft();
+        break;
+      }
       HWND target = g_vcapture && IsWindow(g_vcapture) ? g_vcapture : ChildAt(TopAt(s, main), s);
       POINT c = s;
       ScreenToClient(target, &c);
@@ -231,7 +269,7 @@ void Dispatch(const space::InputEvent& e) {
         if (nc) {
           PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
           PostMessageW(target, downMsg[b] - WM_LBUTTONDOWN + WM_NCLBUTTONDOWN, hit, slp);
-        } else {
+        } else if (!(b == 0 && PadPointerDown(target, s))) {
           PostMessageW(target, WM_MOUSEMOVE, g_buttons & ~mk[b], lp);
           PostMessageW(target, downMsg[b], g_buttons, lp);
         }
@@ -277,8 +315,14 @@ void Dispatch(const space::InputEvent& e) {
       LPARAM base = 1 | (sc << 16) | (ext ? 1u << 24 : 0);
       if (e.type != space::InputType::Char) SetKey(e.vk, e.type == space::InputType::KeyDown);
       if (e.type == space::InputType::KeyDown) {
-        PostMessageW(focus, WM_KEYDOWN, e.vk, base);
-        if (e.ch) PostMessageW(focus, WM_CHAR, e.ch, base);
+        // Its character comes when the program translates the key (as
+        // Windows' would: once, and only for programs that ask for it).
+        {
+          std::lock_guard l(g_mu);
+          if (g_padChars.size() > 64) g_padChars.pop_front();
+          g_padChars.push_back({e.vk, (wchar_t)e.ch});
+        }
+        PostMessageW(focus, WM_KEYDOWN, e.vk, base | kPadKeyMark);
       } else if (e.type == space::InputType::KeyUp) {
         PostMessageW(focus, WM_KEYUP, e.vk, base | (1u << 30) | (1u << 31));
       } else if (e.ch) {

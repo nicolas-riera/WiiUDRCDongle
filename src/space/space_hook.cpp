@@ -34,6 +34,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cwctype>
+#include <deque>
 #include <mutex>
 #include <map>
 #include <set>
@@ -50,6 +51,7 @@ namespace {
 #include "space/hook/hooks_windows.inl"
 #include "space/hook/hooks_style.inl"
 #include "space/hook/children.inl"
+#include "space/hook/pointer.inl"
 #include "space/hook/input.inl"
 #include "space/hook/worker.inl"
 }  // namespace

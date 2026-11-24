@@ -169,6 +169,21 @@ int wmain(int argc, wchar_t** argv) {
     v.Send(e);
     return 0;
   }
+  if (argc == 7 && !wcscmp(argv[1], L"--drag")) {  // --drag PID X1 Y1 X2 Y2: a finger dragged over 0.5 s
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    const int x1 = _wtoi(argv[3]), y1 = _wtoi(argv[4]), x2 = _wtoi(argv[5]), y2 = _wtoi(argv[6]);
+    v.Send({space::InputType::MouseMove, x1, y1});
+    v.Send({space::InputType::MouseDown, x1, y1});
+    for (int k = 1; k <= 30; ++k) {
+      Sleep(16);
+      v.Send({space::InputType::MouseMove, x1 + (x2 - x1) * k / 30, y1 + (y2 - y1) * k / 30});
+    }
+    Sleep(16);
+    v.Send({space::InputType::MouseUp, x2, y2});
+    Sleep(300);
+    return 0;
+  }
   if (argc == 4 && !wcscmp(argv[1], L"--type")) {  // --type PID TEXT: keys for a hooked program
     space::SharedView v;
     if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;

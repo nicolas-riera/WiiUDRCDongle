@@ -172,6 +172,7 @@ void PadShownNow(HWND h) {
 // side the thread is working for, and adopt windows on their own thread.
 std::set<DWORD> g_hookedThreads;
 void PadShownNow(HWND h);
+void TakePadPointer(MSG* m);
 LRESULT CALLBACK GetMsgProc(int code, WPARAM w, LPARAM l) {
   if (code == HC_ACTION && w == PM_REMOVE) {
     MSG* m = (MSG*)l;
@@ -179,6 +180,8 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM w, LPARAM l) {
     if (m->message == g_shownMsg && g_shownMsg && m->wParam == 0x5350) {
       PadShownNow(m->hwnd);
       m->message = WM_NULL;  // (ours: not for the program)
+    } else if (m->message == g_pointerMsg && g_pointerMsg && m->wParam == 0x5350) {
+      TakePadPointer(m);  // (the pad's pointer message it stands for)
     }
   }
   return CallNextHookEx(nullptr, code, w, l);
