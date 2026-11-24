@@ -352,6 +352,7 @@ H264Encoder::H264Encoder(const char* preset, const EncoderTuning& t) : impl_(std
   // Stream shape fixed by the pad's SPS/PPS: High profile tools off except
   // CABAC, 1 reference, constrained intra, no B frames, no weighted prediction.
   p.analyse.inter &= ~X264_ANALYSE_PSUB16x16;
+  if (GetEnvironmentVariableA("DRC_P8X8", nullptr, 0)) p.analyse.inter |= X264_ANALYSE_PSUB16x16;  // (diagnostics)
   p.b_cabac = 1;
   p.b_interlaced = 0;
   p.i_bframe = 0;
