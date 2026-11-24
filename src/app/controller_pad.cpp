@@ -260,6 +260,7 @@ void Controller::RefreshPadStatus(bool periodic) {
     int lvl = batteryLevel_;
     status_.batteryAlert = status_.charging || status_.batteryFull ? 0 : lvl == 2 ? 2 : lvl == 3 ? 1 : 0;
   }
+  if (vpad_) vpad_->SetBattery(status_.batteryPct, status_.charging, status_.batteryFull);
   if (periodic && shell_) {
     static uint64_t r0 = 0, u0 = 0, b0 = 0, c0 = 0;
     uint64_t n = shell_->renders - r0;

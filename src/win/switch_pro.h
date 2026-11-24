@@ -39,6 +39,13 @@ class SwitchPro : public UsbDevice {
   static double GyroDps(int32_t raw, int32_t zero, int32_t turn) {
     return turn ? (double)(raw - zero) / turn * 360.0 * 3.4 : 0;
   }
+  // The pad's battery, for the controller's: pct 0-100 (-1 unknown), charging
+  // (on its charger, not full yet), full (on its charger, full).
+  void SetBattery(int pct, bool charging, bool full) {
+    battery_ = full ? 0x91  // (full, on USB power: as before)
+               : (uint8_t)((pct < 0 ? (charging ? 6 : 8) : pct >= 80 ? 8 : pct >= 50 ? 6 : pct >= 20 ? 4 : pct >= 5 ? 2 : 0) << 4 |
+                           (charging ? 0x11 : 0x00));
+  }
   std::function<void(bool on)> onRumble;
 
   // UsbDevice
@@ -58,6 +65,7 @@ class SwitchPro : public UsbDevice {
   std::thread reporter_;
   std::atomic<bool> stopReports_{false};
   std::atomic<bool> fullReports_{false};
+  std::atomic<uint8_t> battery_{0x91};  // input reports' byte 2: level (0-8) << 4, charging 0x10, USB power 0x01
   std::mutex mutex_;
   drc::InputState state_;
   uint32_t suppressed_ = 0;

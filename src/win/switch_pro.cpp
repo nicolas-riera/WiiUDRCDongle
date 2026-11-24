@@ -159,16 +159,16 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     memcpy(turn, gyroTurn_, sizeof turn);
   }
   // Gyroscope, in the Pro's units (factory sensitivity 0x343B: 0.07 deg/s a
-  // unit), from the pad's calibrated turns a second. The pad held upright is
-  // the Pro held flat, as a rigid body (gyroscope and gravity agree: a game
-  // fusing both saw the steering of the pad as a tilt too while gravity was
-  // on the Pro's X, Super Mario Odyssey, 2026-11-25). The pad's accelerometer
-  // reads +1 g along its axis pointing up: axis 0 runs from the top edge
-  // down, 2 into the screen, 1 to the left; its gyroscope turns the other way
-  // round from that frame (tilting the top away, gravity moved from -axis 0
-  // to -axis 2 while it read a negative rate around axis 1). The Pro: X
-  // forward, Y left, Z up, rates right-handed. So: X = into the screen
-  // (roll: steering), Y = left (pitch: tilting), Z = up (yaw: turning).
+  // unit), from the pad's calibrated turns a second. The Pro (X toward its
+  // shoulder buttons, Y left, Z out of its face, rates right-handed) held as
+  // the pad is: upright, face to the player. The pad's accelerometer reads
+  // +1 g along its axis pointing up: axis 0 runs from the top edge down, 2
+  // into the screen, 1 to the left; its gyroscope turns the other way round
+  // from that frame (tilting the top away, gravity moved from -axis 0 to
+  // -axis 2 while it read a negative rate around axis 1; steering, the same
+  // around axis 2). So X = -axis 0, Y = axis 1, Z = -axis 2, rates negated.
+  // (The pad upright seen as the Pro flat, its yaw on Z, was far worse in
+  // Super Mario Odyssey, 2026-11-25.)
   auto rate = [&](int i) {
     const double dps = GyroDps(s.gyro[i], zero[i], turn[i]);
     return (int)std::clamp(dps / 0.07, -32767.0, 32767.0);
@@ -176,7 +176,10 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
   const int g0 = rate(0), g1 = rate(1), g2 = rate(2);
   r[0] = id;
   r[1] = timer_++;
-  r[2] = 0x91;  // battery full + charging, Pro Controller powered over USB
+  // The pad's battery (level in the high bits, 8 full to 0 empty; charging
+  // 0x10; powered over USB 0x01 only on its charger: otherwise Steam and SDL
+  // show the controller as wired, without a level).
+  r[2] = battery_;
   auto on = [&](uint32_t m) { return (b & m) != 0; };
   r[3] = (uint8_t)(on(drc::BTN_Y) << 0 | on(drc::BTN_X) << 1 | on(drc::BTN_B) << 2 | on(drc::BTN_A) << 3 |
                    on(drc::BTN_R) << 6 | on(drc::BTN_ZR) << 7);
@@ -192,12 +195,12 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     // IMU: 3 identical samples. GamePad accel is ~8192/g, the Pro's ~4096/g.
     for (int k = 0; k < 3; ++k) {
       uint8_t* p = &r[13 + 12 * k];
-      Put16(p + 0, s.accel[2] / 2);
+      Put16(p + 0, -s.accel[0] / 2);
       Put16(p + 2, s.accel[1] / 2);
-      Put16(p + 4, -s.accel[0] / 2);
-      Put16(p + 6, -g2);
+      Put16(p + 4, -s.accel[2] / 2);
+      Put16(p + 6, g0);
       Put16(p + 8, -g1);
-      Put16(p + 10, g0);
+      Put16(p + 10, g2);
     }
   }
   return r;
