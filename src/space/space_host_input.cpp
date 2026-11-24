@@ -1,0 +1,176 @@
+// Second espace host: touch, controller, keys for the shown app.
+#include "space/space_host_internal.h"
+
+namespace space {
+
+void Host::Touch(bool down, float x, float y) {
+  POINT pt{};
+  bool in = cap_.MapToClient(x, y, &pt);
+  std::lock_guard l(mu_);
+  SharedView* v = ShownView();
+  if (!v) return;
+  if (down && !touchDown_) {
+    if (!in) return;
+    touchDown_ = true;
+    v->Send({InputType::MouseMove, pt.x, pt.y});
+    v->Send({InputType::MouseDown, pt.x, pt.y, 0});
+  } else if (down) {
+    if (in) v->Send({InputType::MouseMove, pt.x, pt.y});
+  } else if (touchDown_) {
+    touchDown_ = false;
+    v->Send({InputType::MouseUp, pt.x, pt.y, 0});
+  }
+}
+
+SharedView* Host::ShownView() {
+  for (auto& a : apps_) {
+    if (a->id != shown_ || !a->window) continue;
+    for (auto& p : a->procs)
+      if (p->v.sh && (HWND)(uintptr_t)p->v.sh->mainHwnd == a->window) return &p->v;
+  }
+  return nullptr;
+}
+
+bool Host::ShownIsBigPicture() {
+  for (auto& a : apps_) {
+    if (a->id != shown_ || !a->bigPicture || !a->window) continue;
+    for (auto& p : a->procs)
+      if (p->claim && p->v.sh && (HWND)(uintptr_t)p->v.sh->mainHwnd == a->window) return true;
+  }
+  return false;
+}
+
+std::set<DWORD> Host::PadPrograms() const {
+  std::lock_guard l(mu_);
+  std::set<DWORD> v;
+  for (auto& a : apps_)
+    for (auto& p : a->procs)
+      if (!p->claim && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) v.insert(p->pid);
+  return v;
+}
+
+bool Host::BigPictureOpen() const {
+  std::lock_guard l(mu_);
+  return std::any_of(apps_.begin(), apps_.end(),
+                     [](auto& a) { return (a->bigPicture || a->fromBigPicture) && !a->closing; });
+}
+
+// (and Steam has taken it for the foreground window a moment ago: its
+// controller configuration is Big Picture's by then)
+// (Big Picture or a game it started: Steam gives the game the controller)
+bool Host::BigPictureShown() {
+  std::lock_guard l(mu_);
+  bool shown = false;
+  for (auto& a : apps_)
+    if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && a->window && !a->closing) shown = true;
+  return shown && focusSince_ && GetTickCount64() - focusSince_ > 700;
+}
+
+void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {
+  using namespace drc;
+  uint32_t b = forApp ? s.buttons : 0;
+  PadState ps{};
+  auto map = [&](uint32_t from, uint16_t to) {
+    if (b & from) ps.buttons |= to;
+  };
+  map(BTN_UP, XINPUT_GAMEPAD_DPAD_UP);
+  map(BTN_DOWN, XINPUT_GAMEPAD_DPAD_DOWN);
+  map(BTN_LEFT, XINPUT_GAMEPAD_DPAD_LEFT);
+  map(BTN_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT);
+  map(BTN_PLUS, XINPUT_GAMEPAD_START);
+  map(BTN_MINUS, XINPUT_GAMEPAD_BACK);
+  map(BTN_L3, XINPUT_GAMEPAD_LEFT_THUMB);
+  map(BTN_R3, XINPUT_GAMEPAD_RIGHT_THUMB);
+  map(BTN_L, XINPUT_GAMEPAD_LEFT_SHOULDER);
+  map(BTN_R, XINPUT_GAMEPAD_RIGHT_SHOULDER);
+  // By label, as printed on the pad (A confirms, as on the Wii U).
+  map(BTN_A, XINPUT_GAMEPAD_A);
+  map(BTN_B, XINPUT_GAMEPAD_B);
+  map(BTN_X, XINPUT_GAMEPAD_X);
+  map(BTN_Y, XINPUT_GAMEPAD_Y);
+  ps.lt = (b & BTN_ZL) ? 255 : 0;
+  ps.rt = (b & BTN_ZR) ? 255 : 0;
+  if (forApp) {
+    ps.lx = Axis(s.lx), ps.ly = Axis(s.ly), ps.rx = Axis(s.rx), ps.ry = Axis(s.ry);
+  }
+  std::lock_guard l(mu_);
+  for (auto& a : apps_) {
+    if (a->id != shown_) continue;
+    for (auto& p : a->procs) {
+      if (!p->v.sh) continue;
+      PadState& cur = p->v.sh->pad;
+      if (memcmp(&cur.buttons, &ps.buttons, sizeof(PadState) - offsetof(PadState, buttons)) != 0) {
+        ps.packet = ++packet_;
+        cur = ps;
+      }
+      p->v.sh->padConnected = 1;
+    }
+  }
+  // Big Picture itself (not a game): its keyboard controls (arrows, Enter,
+  // Escape...), repeated while held, as the Steam client reads the
+  // controllers itself.
+  if (!keys || !ShownIsBigPicture()) {
+    prevButtons_ = keys ? b : 0;
+    return;
+  }
+  SharedView* v = ShownView();
+  if (!v) return;
+  uint32_t dirs = b & (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT);
+  if (forApp) {  // the left stick steers too
+    if (s.ly > 0.6f) dirs |= BTN_UP;
+    if (s.ly < -0.6f) dirs |= BTN_DOWN;
+    if (s.lx < -0.6f) dirs |= BTN_LEFT;
+    if (s.lx > 0.6f) dirs |= BTN_RIGHT;
+  }
+  uint32_t all = (b & ~(BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT)) | dirs;
+  static const std::pair<uint32_t, UINT> kKeys[] = {
+      {BTN_UP, VK_UP},       {BTN_DOWN, VK_DOWN}, {BTN_LEFT, VK_LEFT}, {BTN_RIGHT, VK_RIGHT},
+      {BTN_A, VK_RETURN},    {BTN_B, VK_ESCAPE},  {BTN_PLUS, VK_F9},   {BTN_MINUS, VK_F1},
+      {BTN_L, VK_PRIOR},     {BTN_R, VK_NEXT},
+  };
+  ULONGLONG now = GetTickCount64();
+  for (auto [btn, vk] : kKeys) {
+    bool was = prevButtons_ & btn, is = all & btn;
+    if (is && !was) {
+      InputEvent e{InputType::KeyDown};
+      e.vk = vk;
+      e.ch = vk == VK_RETURN ? L'\r' : vk == VK_ESCAPE ? 0x1b : 0;
+      v->Send(e);
+      if (btn & (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT)) repeatKey_ = btn, repeatAt_ = now + 400;
+    } else if (!is && was) {
+      InputEvent e{InputType::KeyUp};
+      e.vk = vk;
+      v->Send(e);
+      if (repeatKey_ == btn) repeatKey_ = 0;
+    } else if (is && repeatKey_ == btn && now >= repeatAt_) {
+      InputEvent e{InputType::KeyDown};
+      e.vk = vk;
+      v->Send(e);
+      repeatAt_ = now + 110;
+    }
+  }
+  prevButtons_ = all;
+}
+
+void Host::Key(UINT vk, bool down, wchar_t ch) {
+  std::lock_guard l(mu_);
+  SharedView* v = ShownView();
+  if (!v) return;
+  InputEvent e{down ? InputType::KeyDown : InputType::KeyUp};
+  e.vk = vk;
+  e.ch = ch;
+  v->Send(e);
+}
+
+void Host::Text(const std::wstring& s) {
+  std::lock_guard l(mu_);
+  SharedView* v = ShownView();
+  if (!v) return;
+  for (wchar_t c : s) {
+    InputEvent e{InputType::Char};
+    e.ch = c;
+    v->Send(e);
+  }
+}
+
+}  // namespace space

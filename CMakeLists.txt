@@ -118,6 +118,9 @@ add_executable(WiiUDRCDongle WIN32
   src/win/camera_host.cpp
   src/win/camera_decoder.cpp
   src/space/space_host.cpp
+  src/space/space_host_launch.cpp
+  src/space/space_host_watch.cpp
+  src/space/space_host_input.cpp
   src/space/app_audio.cpp
   src/space/app_volume.cpp
   src/win/pcm_fifo.cpp

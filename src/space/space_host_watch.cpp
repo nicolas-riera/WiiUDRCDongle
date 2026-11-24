@@ -1,0 +1,286 @@
+// Second espace host: the watch loop (programs, windows, capture).
+#include "space/space_host_internal.h"
+
+namespace space {
+
+void Host::Watch() {
+  SetThreadDescription(GetCurrentThread(), L"space-watch");
+  while (!stop_) {
+    WaitForSingleObject(wake_, 150);
+    if (stop_) break;
+    bool changed = false;
+    HWND showWindow = nullptr;
+    std::vector<HWND> showPopups;
+    bool showGone = false;
+    // The PC's foreground window as it is now (not a pad window, cloaked):
+    // what a hooked program gives back if Windows hands it the foreground.
+    // (Taken once when joined, it was minutes old: a window the user had
+    // left took the focus back from the one just clicked.)
+    HWND pcFg = GetForegroundWindow();
+    DWORD cloaked = 0;
+    if (pcFg) DwmGetWindowAttribute(pcFg, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked) pcFg = nullptr;
+    {
+      std::lock_guard l(mu_);
+      ULONGLONG now = GetTickCount64();
+      if (pcFg) {
+        for (auto& a : apps_)
+          for (auto& p : a->procs)
+            if (p->v.sh) p->v.sh->pcForeground = (uint64_t)(uintptr_t)pcFg;
+        if (steam_ && steam_->v.sh) steam_->v.sh->pcForeground = (uint64_t)(uintptr_t)pcFg;
+      }
+      // Programs Steam started: to the app that asked (Big Picture, a game).
+      if (steam_ && steam_->v.sh) {
+        LONG n = steam_->v.sh->childCount;
+        for (; steam_->childrenSeen < n && steam_->childrenSeen < kMaxChildren; ++steam_->childrenSeen) {
+          DWORD cpid = steam_->v.sh->children[steam_->childrenSeen];
+          App* target = nullptr;
+          for (auto& a : apps_)
+            if (a->id == steamTarget_) target = a.get();
+          auto p = std::make_unique<Proc>();
+          p->pid = cpid;
+          p->h = OpenProcess(kAttachAccess, FALSE, cpid);
+          p->started = now;
+          if (!target || !p->h || !OpenShared(cpid, &p->v)) {
+            if (p->h) CloseHandle(p->h);
+            continue;
+          }
+          p->exe = ImagePath(p->h);
+          if (target->bigPicture) {
+            // A game started from Big Picture: an app of its own (its chip,
+            // its icon; Big Picture stays reachable), named after its folder
+            // in the Steam library. (What Steam starts for the same game
+            // right after joins it.)
+            App* game = nullptr;
+            for (auto& a : apps_)
+              if (a->fromBigPicture == target->id && !a->closing && now - a->started < 15000) game = a.get();
+            if (!game) {
+              auto g = std::make_unique<App>();
+              g->id = nextId_++;
+              g->steamGame = true;
+              g->fromBigPicture = target->id;
+              g->started = now;
+              g->icon = p->exe;
+              std::wstring name = std::filesystem::path(p->exe).stem().wstring();
+              const std::wstring lower = [&] {
+                std::wstring l = p->exe;
+                for (auto& ch : l) ch = (wchar_t)towlower(ch);
+                return l;
+              }();
+              const std::wstring kCommon = L"\\steamapps\\common\\";
+              const size_t at = lower.find(kCommon);
+              if (at != std::wstring::npos) {
+                const size_t from = at + kCommon.size(), to = p->exe.find(L'\\', from);
+                if (to != std::wstring::npos && to > from) name = p->exe.substr(from, to - from);
+              }
+              g->name = name;
+              game = g.get();
+              apps_.push_back(std::move(g));
+            }
+            Log(std::format("space: Steam started pid {} for {} (from Big Picture)", cpid, Narrow(game->name)));
+            game->procs.push_back(std::move(p));
+          } else {
+            Log(std::format("space: Steam started pid {} for {}", cpid, Narrow(target->name)));
+            target->procs.push_back(std::move(p));
+          }
+          changed = true;
+        }
+      }
+      for (auto it = apps_.begin(); it != apps_.end();) {
+        App& a = **it;
+        if (a.bigPicture && a.procs.empty() && a.error.empty()) {
+          if (!StartBigPicture(a) && now - a.started > 90000) a.error = L"Steam ne s'est pas lancé.";
+        }
+        // Programs the app's programs started.
+        for (size_t i = 0; i < a.procs.size(); ++i) {
+          Proc& p = *a.procs[i];
+          if (!p.v.sh) continue;
+          LONG n = p.v.sh->childCount;
+          for (; p.childrenSeen < n && p.childrenSeen < kMaxChildren; ++p.childrenSeen) {
+            DWORD cpid = p.v.sh->children[p.childrenSeen];
+            auto c = std::make_unique<Proc>();
+            c->pid = cpid;
+            c->h = OpenProcess(kAttachAccess, FALSE, cpid);
+            c->started = now;
+            if (c->h && OpenShared(cpid, &c->v)) {
+              c->exe = ImagePath(c->h);
+              Log(std::format("space: {} started pid {}", Narrow(a.name), cpid));
+              a.procs.push_back(std::move(c));
+              changed = true;
+            } else if (c->h) {
+              CloseHandle(c->h);
+            }
+          }
+        }
+        // Only the PC's running instances left (what was started for the pad
+        // handed its command line to them and quit): they get a few seconds
+        // to open a window for the pad.
+        const bool onlyClaims = a.claimSince && !a.starting && !a.procs.empty() &&
+                                std::all_of(a.procs.begin(), a.procs.end(), [](auto& p) { return p->claim; });
+        if (!onlyClaims) a.aloneSince = 0;
+        else if (!a.aloneSince) a.aloneSince = now;
+        // Programs gone.
+        for (auto pi = a.procs.begin(); pi != a.procs.end();) {
+          Proc& p = **pi;
+          bool dead = !p.h || WaitForSingleObject(p.h, 0) == WAIT_OBJECT_0;
+          // A program of the PC's whose pad window closed, or that never got one.
+          bool done = p.claim && p.v.sh &&
+                      ((p.v.sh->closed && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.sawWindow) ||
+                       (!a.bigPicture && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.claimSince &&
+                        ((now > p.v.sh->claimUntil && now - a.claimSince > 20000) ||
+                         (a.aloneSince && now - a.aloneSince > 4000))));
+          if (dead || done) {
+            Log(std::format("space: pid {} of {} {}", p.pid, Narrow(a.name), dead ? "ended" : "left"));
+            if (done && !dead && p.v.sh) {
+              p.v.sh->adoptChildren = 0, p.v.sh->claimUntil = 0;
+              // A window still taken for the pad goes back (its own, hidden as
+              // it was) or is closed (opened for the pad): never left cloaked
+              // in the PC's program (Chrome's rendering broke on the PC).
+              if (p.v.sh->windowCount || p.v.sh->mainHwnd) {
+                InputEvent e{InputType::Release};
+                p.v.Send(e);
+              }
+            }
+            p.v.Close();
+            if (p.h) CloseHandle(p.h);
+            pi = a.procs.erase(pi);
+            changed = true;
+          } else {
+            ++pi;
+          }
+        }
+        long minimizedSeq = 0;
+        for (auto& p : a.procs)
+          if (p->v.sh) {
+            minimizedSeq += p->v.sh->minimizedSeq;
+            if (p->v.sh->elevationAsked) a.elevation = true;
+          }
+        // It minimized itself: the pad goes back to the list, unless another
+        // window of it comes meanwhile. (Big Picture minimizes itself when a
+        // game starts: never.)
+        if (minimizedSeq != a.minimizedSeen) {  // (lower: a program of it ended)
+          if (minimizedSeq > a.minimizedSeen && !a.bigPicture) a.minimizedAt = now, a.minimizedWindow = a.window;
+          a.minimizedSeen = minimizedSeq;
+        }
+        std::vector<HWND> pops;
+        HWND w = BestWindow(a, &pops);
+        if (a.minimizedAt && w != a.minimizedWindow) a.minimizedAt = 0;
+        if (a.minimizedAt && now - a.minimizedAt > 1200) {
+          a.minimizedAt = 0;
+          ++a.minimized;
+          changed = true;
+        }
+        if (w) a.sawWindow = true;
+        if (w != a.window) {
+          a.window = w;
+          changed = true;
+        }
+        if (a.id == shown_) {
+          showWindow = w;
+          showPopups = pops;
+        }
+        // Closing: what was started for the pad and does not close (a
+        // question it asks, a tray icon) is ended after a while.
+        if (a.closing && now - a.closeAt > 6000)
+          for (auto pi = a.procs.begin(); pi != a.procs.end();) {
+            Proc& p = **pi;
+            if (p.claim || !p.h || WaitForSingleObject(p.h, 0) != WAIT_TIMEOUT) {
+              ++pi;
+              continue;
+            }
+            if (!HasVisibleWindow(p)) {
+              // Still running without a window (OneNote stays in the
+              // background; ended, it asks how to start next time): given
+              // back to the PC as a program of its own.
+              Log(std::format("space: pid {} stays without a window: given back to the PC", p.pid));
+              InputEvent e{InputType::Detach};
+              p.v.Send(e);
+              pi = a.procs.erase(pi);
+              changed = true;
+              continue;
+            }
+            Log(std::format("space: pid {} did not close: ended", p.pid));
+            TerminateProcess(p.h, 0);
+            ++pi;
+          }
+        // Big Picture / a Steam game: waiting for Steam meanwhile.
+        bool waiting = (a.bigPicture || a.steamGame) && !a.sawWindow && !a.closing && now - a.started < 90000;
+        bool ended = !a.error.empty() || (a.procs.empty() && !waiting && !a.starting);
+        if (ended && a.error.empty() && !a.sawWindow && !a.closing)
+          a.error = a.elevation    ? L"Cette appli demande les droits administrateur : elle ne peut pas encore "
+                                     L"s'ouvrir sur le GamePad."
+                    : a.steamGame  ? L"Le jeu ne s'est pas lancé."
+                    : a.bigPicture ? L"Big Picture ne s'est pas ouvert."
+                    : a.claimSince ? a.name + L" est déjà ouvert sur le PC et ne sait pas ouvrir une deuxième fenêtre : "
+                                             L"ferme-le sur le PC pour l'ouvrir sur le GamePad."
+                                   : L"L'appli s'est fermée sans s'afficher.";
+        if (!a.error.empty()) errors_.push_back({a.id, a.error});
+        if (ended) {
+          Log("space: " + Narrow(a.name) + " closed" + (a.error.empty() ? "" : " (" + Narrow(a.error) + ")"));
+          if (a.id == shown_) showGone = true;
+          if (steamTarget_ == a.id) steamTarget_ = 0;
+          for (auto& p : a.procs) {
+            p->v.Close();
+            if (p->h) CloseHandle(p->h);
+          }
+          it = apps_.erase(it);
+          changed = true;
+        } else {
+          ++it;
+        }
+      }
+      // Steam's games go to the pad only while Big Picture or a game asked
+      // for is there.
+      if (steam_ && steam_->v.sh) {
+        bool want = std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture || a->steamGame; });
+        steam_->v.sh->adoptChildren = want ? 1 : 0;
+      }
+    }
+    // The capture follows the shown app's window (started and stopped here only).
+    if (showGone) shown_ = 0;
+    int want = shown_;
+    if (!want || !showWindow) {
+      if (cap_.running()) cap_.Stop();
+      capFor_ = 0;
+    } else if (want != capFor_ || showWindow != cap_.target()) {
+      Log(std::format("space: showing window {}", (void*)showWindow));
+      capFor_ = want;
+      // A window's first frames are black until it has drawn (OpenGL
+      // windows, a window just shown): left out, 3 s at most.
+      auto drawn = std::make_shared<bool>(false);
+      const ULONGLONG startAt = GetTickCount64();
+      cap_.Start(showWindow, [this, drawn, startAt](std::vector<uint8_t>&& f) {
+        if (!*drawn) {
+          bool black = true;
+          const size_t y = std::min(f.size(), (size_t)854 * 480);
+          for (size_t i = 0; black && i < y; i += 97) black = f[i] <= 20;
+          if (black && GetTickCount64() - startAt < 3000) return;
+          *drawn = true;
+        }
+        OnFrame cb;
+        {
+          std::lock_guard l(frameMu_);
+          cb = onFrame_;
+        }
+        if (cb) cb(std::move(f));
+      });
+    }
+    if (cap_.running()) cap_.SetPopups(showPopups);
+    // Steam takes Big Picture for the foreground window while the pad shows
+    // it (its controllers get Big Picture's configuration).
+    {
+      std::lock_guard l(mu_);
+      HWND focus = nullptr;
+      for (auto& a : apps_)
+        if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && !a->closing) focus = a->window;
+      if (steam_ && steam_->v.sh) {
+        const uint64_t f = (uint64_t)(uintptr_t)focus;
+        if (steam_->v.sh->focusHwnd != f) focusSince_ = f ? GetTickCount64() : 0;
+        steam_->v.sh->focusHwnd = f;
+      }
+    }
+    if (changed && onChanged) onChanged();
+  }
+}
+
+}  // namespace space

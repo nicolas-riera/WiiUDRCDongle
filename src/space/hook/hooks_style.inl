@@ -1,0 +1,256 @@
+// Hooks: extended style, key state, cursor, XInput, display modes, raw input, z-order.
+// (part of space_hook.cpp, inside its anonymous namespace)
+
+// GWL_EXSTYLE as the program set it (see Managed::origEx).
+decltype(&GetWindowLongW) oGetWindowLongW;
+decltype(&GetWindowLongPtrW) oGetWindowLongPtrW;
+
+bool ExStyleOf(HWND h, DWORD* orig) {
+  std::lock_guard l(g_mu);
+  Managed* m = Find(h);
+  if (!m || !m->origKnown) return false;
+  *orig = m->origEx;
+  return true;
+}
+LONG_PTR SetExStyle(SetLongFn real, HWND h, int idx, LONG_PTR v, BOOL ansi) {
+  if (idx == GWL_EXSTYLE && !t_internal && g_sh) {
+    std::unique_lock l(g_mu);
+    if (Managed* m = Find(h); m && m->origKnown) {
+      DWORD old = m->origEx;
+      m->origEx = (DWORD)v;
+      l.unlock();
+      LONG_PTR prev = real(h, idx, (LONG_PTR)RealExStyle((DWORD)v), ansi);
+      return ((DWORD)prev & ~kTaskbarBits) | (old & kTaskbarBits);
+    }
+  }
+  return real(h, idx, v, ansi);
+}
+LONG_PTR NTAPI HkNtSetWindowLong(HWND h, int idx, LONG_PTR v, BOOL ansi) { return SetExStyle(oNtSetWindowLong, h, idx, v, ansi); }
+LONG_PTR NTAPI HkNtSetWindowLongPtr(HWND h, int idx, LONG_PTR v, BOOL ansi) {
+  return SetExStyle(oNtSetWindowLongPtr, h, idx, v, ansi);
+}
+LONG WINAPI HkGetWindowLongW(HWND h, int idx) {
+  LONG r = oGetWindowLongW(h, idx);
+  DWORD orig;
+  if (idx == GWL_EXSTYLE && !t_internal && ExStyleOf(h, &orig)) r = (LONG)(((DWORD)r & ~kTaskbarBits) | (orig & kTaskbarBits));
+  return r;
+}
+LONG_PTR WINAPI HkGetWindowLongPtrW(HWND h, int idx) {
+  LONG_PTR r = oGetWindowLongPtrW(h, idx);
+  DWORD orig;
+  if (idx == GWL_EXSTYLE && !t_internal && ExStyleOf(h, &orig)) r = (LONG_PTR)(((DWORD)r & ~kTaskbarBits) | (orig & kTaskbarBits));
+  return r;
+}
+
+BOOL WINAPI HkSetWindowPlacement(HWND h, const WINDOWPLACEMENT* wp) {
+  if (g_sh && !t_internal) {
+    std::unique_lock l(g_mu);
+    Managed* m = Find(h);
+    if (m && !m->popup) {
+      m->virt = *wp;
+      m->virt.length = sizeof(WINDOWPLACEMENT);
+      m->virtValid = true;
+      bool show = wp->showCmd != SW_HIDE;
+      l.unlock();
+      if (show) oShowWindow(h, SW_SHOWNOACTIVATE);
+      return TRUE;
+    }
+  }
+  return oSetWindowPlacement(h, wp);
+}
+
+BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
+  if (g_sh) {
+    std::lock_guard l(g_mu);
+    if (Managed* m = MainManaged(h)) {
+      *wp = m->virt;
+      wp->length = sizeof(WINDOWPLACEMENT);
+      return TRUE;
+    }
+  }
+  return oGetWindowPlacement(h, wp);
+}
+
+// Where the program believes its pad window is: for the window's own thread.
+// Another thread (Chromium's occlusion tracker) gets the real rect, the
+// pad's size: with its believed place and size (Chrome maximized), the pad
+// window, first in z-order for it, covered the PC's Chrome window, which
+// Chrome then stopped drawing.
+BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
+  if (g_sh && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) {
+    std::lock_guard l(g_mu);
+    if (Managed* m = MainManaged(h)) {
+      *r = VirtScreenRect(*m);
+      return TRUE;
+    }
+  }
+  return oGetWindowRect(h, r);
+}
+
+BOOL WINAPI HkIsZoomed(HWND h) {
+  if (g_sh) {
+    std::lock_guard l(g_mu);
+    if (Managed* m = MainManaged(h)) return m->virt.showCmd == SW_SHOWMAXIMIZED;
+  }
+  return oIsZoomed(h);
+}
+
+BOOL WINAPI HkIsIconic(HWND h) {
+  if (g_sh) {
+    std::lock_guard l(g_mu);
+    if (Managed* m = MainManaged(h)) return m->virt.showCmd == SW_SHOWMINIMIZED;
+  }
+  return oIsIconic(h);
+}
+
+HWND WINAPI HkGetForegroundWindow() {
+  if (space::Shared* sh = g_sh; sh && sh->focusHwnd) {
+    HWND f = (HWND)(uintptr_t)sh->focusHwnd;
+    if (IsWindow(f)) return f;
+  }
+  if (Virt()) {
+    std::lock_guard l(g_mu);
+    if (g_main) return g_main;
+  }
+  return oGetForegroundWindow();
+}
+
+BOOL WINAPI HkSetForegroundWindow(HWND h) {
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;  // never steals the PC's focus
+  return oSetForegroundWindow(h);
+}
+
+BOOL WINAPI HkBringWindowToTop(HWND h) {
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;
+  return oBringWindowToTop(h);
+}
+
+HWND WINAPI HkGetActiveWindow() {
+  if (Virt() && OnThisThread(g_vactive)) return g_vactive;
+  return oGetActiveWindow();
+}
+
+BOOL WINAPI HkGetCursorPos(LPPOINT p) {
+  if (!Virt()) return oGetCursorPos(p);
+  if (!p) return FALSE;
+  *p = g_cursor;
+  return TRUE;
+}
+
+decltype(&GetMessagePos) oGetMessagePos;
+DWORD WINAPI HkGetMessagePos() {  // (the pad's pointer, as GetCursorPos)
+  if (!Virt()) return oGetMessagePos();
+  return MAKELONG((short)g_cursor.x, (short)g_cursor.y);
+}
+
+// Keys and mouse buttons as the pad's input left them: the PC's own keyboard
+// and mouse are not seen (a hidden game polling the keyboard would otherwise
+// react to what is typed on the PC).
+uint8_t g_keys[256];  // bit 7 down, bit 0 toggled
+decltype(&GetKeyState) oGetKeyState;
+decltype(&GetAsyncKeyState) oGetAsyncKeyState;
+decltype(&GetKeyboardState) oGetKeyboardState;
+void SetKey(UINT vk, bool down) {
+  vk &= 0xff;
+  if (down && !(g_keys[vk] & 0x80)) g_keys[vk] ^= 1;
+  g_keys[vk] = (uint8_t)((g_keys[vk] & 1) | (down ? 0x80 : 0));
+  UINT generic = vk == VK_LSHIFT || vk == VK_RSHIFT ? VK_SHIFT : vk == VK_LCONTROL || vk == VK_RCONTROL ? VK_CONTROL
+                 : vk == VK_LMENU || vk == VK_RMENU ? VK_MENU : 0;
+  if (generic) g_keys[generic] = (uint8_t)((g_keys[generic] & 1) | (down ? 0x80 : 0));
+}
+SHORT WINAPI HkGetKeyState(int vk) {
+  if (!KeysVirt()) return oGetKeyState(vk);
+  uint8_t k = g_keys[vk & 0xff];
+  if ((vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL)) return (SHORT)((k & 0x80 ? 0x8000 : 0) | (oGetKeyState(vk) & 1));
+  return (SHORT)((k & 0x80 ? 0x8000 : 0) | (k & 1));
+}
+SHORT WINAPI HkGetAsyncKeyState(int vk) {
+  if (!KeysVirt()) return oGetAsyncKeyState(vk);
+  return (SHORT)(g_keys[vk & 0xff] & 0x80 ? 0x8000 : 0);
+}
+BOOL WINAPI HkGetKeyboardState(PBYTE out) {
+  if (!KeysVirt()) return oGetKeyboardState(out);
+  if (!out) return FALSE;
+  memcpy(out, g_keys, 256);
+  for (int vk : {VK_CAPITAL, VK_NUMLOCK, VK_SCROLL}) out[vk] = (uint8_t)((out[vk] & 0x80) | (oGetKeyState(vk) & 1));
+  return TRUE;
+}
+
+BOOL WINAPI HkSetCursorPos(int x, int y) {  // the PC's pointer stays where the PC user put it
+  if (!Virt()) return oSetCursorPos(x, y);
+  g_cursor = {x, y};
+  return TRUE;
+}
+
+// XInput: user 0 is the pad, the PC's own controllers are not seen.
+XInputGetStateFn oXGetState[5];
+XInputGetCapsFn oXGetCaps[5];
+
+DWORD PadState(DWORD user, XINPUT_STATE* s) {
+  space::Shared* sh = g_sh;
+  if (user != 0 || !sh || !sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
+  if (!s) return ERROR_BAD_ARGUMENTS;
+  space::PadState p = sh->pad;
+  s->dwPacketNumber = p.packet;
+  s->Gamepad.wButtons = p.buttons;
+  s->Gamepad.bLeftTrigger = p.lt;
+  s->Gamepad.bRightTrigger = p.rt;
+  s->Gamepad.sThumbLX = p.lx;
+  s->Gamepad.sThumbLY = p.ly;
+  s->Gamepad.sThumbRX = p.rx;
+  s->Gamepad.sThumbRY = p.ry;
+  return ERROR_SUCCESS;
+}
+DWORD PadCaps(DWORD user, XINPUT_CAPABILITIES* c) {
+  space::Shared* sh = g_sh;
+  if (user != 0 || !sh || !sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
+  if (!c) return ERROR_BAD_ARGUMENTS;
+  *c = {};
+  c->Type = XINPUT_DEVTYPE_GAMEPAD;
+  c->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+  c->Gamepad.wButtons = 0xF3FF;
+  c->Gamepad.bLeftTrigger = c->Gamepad.bRightTrigger = 255;
+  c->Gamepad.sThumbLX = c->Gamepad.sThumbLY = c->Gamepad.sThumbRX = c->Gamepad.sThumbRY = 32767;
+  return ERROR_SUCCESS;
+}
+template <int I>
+DWORD WINAPI HkXGetState(DWORD u, XINPUT_STATE* s) {
+  if (!Virt()) return oXGetState[I] ? oXGetState[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadState(u, s);
+}
+template <int I>
+DWORD WINAPI HkXGetCaps(DWORD u, DWORD f, XINPUT_CAPABILITIES* c) {
+  if (!Virt()) return oXGetCaps[I] ? oXGetCaps[I](u, f, c) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadCaps(u, c);
+}
+XInputGetStateFn oXGetStateEx[5];
+template <int I>
+DWORD WINAPI HkXGetStateEx(DWORD u, XINPUT_STATE* s) {
+  if (!Virt()) return oXGetStateEx[I] ? oXGetStateEx[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadState(u, s);
+}
+
+const wchar_t* kXInputDlls[5] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinput1_2.dll",
+                                 L"xinput1_1.dll"};
+bool g_xHooked[5];
+
+template <int I>
+void HookXInput() {
+  if (g_xHooked[I]) return;
+  HMODULE m = GetModuleHandleW(kXInputDlls[I]);
+  if (!m) return;
+  g_xHooked[I] = true;
+  if (auto p = GetProcAddress(m, "XInputGetState")) {
+    MH_CreateHook((void*)p, (void*)&HkXGetState<I>, (void**)&oXGetState[I]);
+    MH_EnableHook((void*)p);
+  }
+  if (auto p = GetProcAddress(m, (LPCSTR)100)) {  // XInputGetStateEx (guide button)
+    MH_CreateHook((void*)p, (void*)&HkXGetStateEx<I>, (void**)&oXGetStateEx[I]);
+    MH_EnableHook((void*)p);
+  }
+  if (auto p = GetProcAddress(m, "XInputGetCapabilities")) {
+    MH_CreateHook((void*)p, (void*)&HkXGetCaps<I>, (void**)&oXGetCaps[I]);
+    MH_EnableHook((void*)p);
+  }
+  HookLog("hook: XInput hooked in %ls", kXInputDlls[I]);
+}

@@ -94,21 +94,29 @@ inline HMODULE RemoteModule(HANDLE process, const wchar_t* name) {
 }
 
 // The module of another build already in `process` (it stays until the
-// program quits): joined again with this build, both would answer the same
-// shared block.
-inline bool OtherBuildLoaded(HANDLE process, const std::wstring& dll) {
+// program quits). One that speaks this shared block's version is used again
+// (`reuse`: its file; two modules in one program would both answer the same
+// block); one of an earlier version cannot be: false (restart the program).
+inline bool UsableModule(HANDLE process, const std::wstring& dll, std::wstring* reuse) {
+  reuse->clear();
   const size_t slash = dll.find_last_of(L"\\/");
   const std::wstring base = slash == std::wstring::npos ? dll : dll.substr(slash + 1);
+  wchar_t same[32];
+  swprintf(same, 32, L"space_hook-v%u-", kSharedVersion);
   HMODULE mods[1024];
   DWORD need = 0;
-  if (!K32EnumProcessModulesEx(process, mods, sizeof mods, &need, LIST_MODULES_64BIT)) return false;
+  if (!K32EnumProcessModulesEx(process, mods, sizeof mods, &need, LIST_MODULES_64BIT)) return true;
   for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 1024; ++i) {
     wchar_t n[MAX_PATH];
-    if (K32GetModuleBaseNameW(process, mods[i], n, MAX_PATH) && !_wcsnicmp(n, L"space_hook", 10) &&
-        _wcsicmp(n, base.c_str()))
-      return true;
+    if (!K32GetModuleBaseNameW(process, mods[i], n, MAX_PATH) || _wcsnicmp(n, L"space_hook", 10) ||
+        !_wcsicmp(n, base.c_str()))
+      continue;
+    if (_wcsnicmp(n, same, wcslen(same))) return false;
+    wchar_t path[MAX_PATH];
+    if (!K32GetModuleFileNameExW(process, mods[i], path, MAX_PATH)) return false;
+    *reuse = path;
   }
-  return false;
+  return true;
 }
 
 inline bool RunRemote(HANDLE process, void* fn, void* arg, DWORD timeoutMs, DWORD* exitCode) {
@@ -134,7 +142,7 @@ inline std::wstring StageDll(const std::wstring& built) {
   d += L"\\space";
   CreateDirectoryW(d.c_str(), nullptr);
   wchar_t name[96];
-  swprintf(name, 96, L"\\space_hook-%08lx%08lx-%lx.dll", fa.ftLastWriteTime.dwHighDateTime,
+  swprintf(name, 96, L"\\space_hook-v%u-%08lx%08lx-%lx.dll", kSharedVersion, fa.ftLastWriteTime.dwHighDateTime,
            fa.ftLastWriteTime.dwLowDateTime, fa.nFileSizeLow);
   std::wstring staged = d + name;
   if (GetFileAttributesW(staged.c_str()) == INVALID_FILE_ATTRIBUTES && !CopyFileW(built.c_str(), staged.c_str(), TRUE))
