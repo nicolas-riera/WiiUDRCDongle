@@ -101,6 +101,9 @@ void Controller::Start(const ui::WiiAssets& assets) {
     bi.learnedHours = st.learnedHours;
     bi.fullMinutes = st.fullMinutes;
     bi.chargeMinutes = st.chargeMinutes;
+    bi.healthPct = st.healthPct;
+    for (int f = 0; f < 5; ++f) bi.share[f] = st.share[f];
+    bi.fastSessions = st.fastSessions;
     return bi;
   };
   h.resetBattery = [this] {

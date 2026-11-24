@@ -83,6 +83,9 @@ struct BatteryInfo {
   double learnedHours = 0;
   int fullMinutes = -1;    // autonomy of a full charge
   int chargeMinutes = -1;  // full charge duration
+  int healthPct = -1;      // capacity left against a new battery (estimated)
+  double share[5] = {};    // share of the usual drain: base, screen, vibration, camera, speaker
+  int fastSessions = 0;    // last 7 days: sessions draining far faster than their load explains
 };
 
 class Shell {

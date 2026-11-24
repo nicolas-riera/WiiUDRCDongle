@@ -152,18 +152,34 @@ void Shell::DrawBatteryGraph(Canvas& c) {
   if (!any) c.Text(L"Pas encore de mesures sur cette période", g, 15, pal::kTextDim, Align::Center);
 
   std::wstring l1 = graphInfo_.fullMinutes >= 0
-                        ? L"Autonomie d'une charge complète : environ " + Dur(graphInfo_.fullMinutes)
+                        ? L"Autonomie d'une charge complète : environ " + Dur(graphInfo_.fullMinutes) + L" (usage habituel)"
                         : L"Autonomie : pas encore assez de mesures (au moins 30 min sur batterie)";
   std::wstring l2 = graphInfo_.chargeMinutes >= 0
                         ? L"Charge complète : environ " + Dur(graphInfo_.chargeMinutes)
                         : L"Durée de charge : apprise après une charge suivie jusqu'au bout";
-  std::wstring l3 = graphInfo_.learnedHours > 0
-                        ? L"Appris sur " + Dur((int)(graphInfo_.learnedHours * 60)) + L" d'utilisation sur batterie"
+  std::wstring l3 = graphInfo_.healthPct >= 0
+                        ? std::format(L"Santé estimée de la batterie : {} % de sa capacité d'origine", graphInfo_.healthPct)
                         : L"";
-  c.Text(l1, {card.left + 24, 342, card.right - 24, 364}, 15, pal::kText);
-  c.Text(l2, {card.left + 24, 364, card.right - 24, 386}, 15, pal::kText);
-  c.Text(l3, {card.left + 24, 386, card.right - 24, 408}, 13, pal::kTextDim);
-  c.Text(L"En vert : en charge", {card.left + 24, 418, card.left + 300, 450}, 13, pal::kTextDim);
+  if (graphInfo_.learnedHours > 0)
+    l3 += (l3.empty() ? L"Appris sur " : L" (appris sur ") + Dur((int)(graphInfo_.learnedHours * 60)) +
+          (graphInfo_.healthPct >= 0 ? L")" : L" d'utilisation sur batterie");
+  // What drains it (the features that count). Left of the Close button.
+  std::wstring l4;
+  static const wchar_t* kNames[] = {nullptr, L"écran", L"vibrations", L"caméra", L"son"};
+  for (int f = 1; f < 5; ++f)
+    if (graphInfo_.share[f] >= 0.01)
+      l4 += std::format(L"{}{} {} %", l4.empty() ? L"" : L", ", kNames[f], (int)std::lround(graphInfo_.share[f] * 100));
+  if (!l4.empty()) l4 = L"Part de la consommation : " + l4;
+  std::wstring legend = L"En vert : en charge";
+  if (graphInfo_.fastSessions > 0)
+    legend += std::format(L" · {} session{} anormale{} cette semaine", graphInfo_.fastSessions,
+                          graphInfo_.fastSessions > 1 ? L"s" : L"", graphInfo_.fastSessions > 1 ? L"s" : L"");
+  const float textRight = kW - 250;  // (the Close button)
+  c.Text(l1, {card.left + 24, 340, card.right - 24, 361}, 15, pal::kText);
+  c.Text(l2, {card.left + 24, 361, card.right - 24, 382}, 15, pal::kText);
+  c.Text(l3, {card.left + 24, 382, card.right - 24, 403}, 13, pal::kTextDim);
+  c.Text(l4, {card.left + 24, 405, textRight, 426}, 13, pal::kTextDim);
+  c.Text(legend, {card.left + 24, 428, textRight, 452}, 13, pal::kTextDim);
   // Zoom label: the span of the target level.
   {
     auto spans = GraphSpans();

@@ -234,7 +234,16 @@ void Controller::RefreshPadStatus(bool periodic) {
     status_.chargeMinutes = status_.charging ? (100 - emuPower_.pct) * 150 / 100 : -1;
     status_.batteryAlert = emuPower_.charging || emuPower_.full ? 0 : emuPower_.pct <= 5 ? 2 : emuPower_.pct <= 15 ? 1 : 0;
   } else {
-    BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_);
+    // What the pad is doing, for the drain model.
+    PadLoad load;
+    load.backlight = displayOff_ ? 0 : std::clamp(backlight_.load(), 1, 5);
+    load.camera = padCamOn_;
+    if (dongle_) {
+      load.vibrationS = dongle_->session().vibrationUs / 1e6;
+      load.speakerS = dongle_->session().speakerUs / 1e6;
+    }
+    load.volume = padVolume_ >= 0 ? std::clamp(padVolume_ / 255.0, 0.0, 1.0) : 1;
+    BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_, load);
     status_.charging = bv.state == PowerState::Charging;
     status_.batteryFull = bv.state == PowerState::Full;
     status_.batteryPct = bv.pct;

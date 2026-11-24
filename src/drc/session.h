@@ -131,6 +131,9 @@ class Session {
   std::atomic<int32_t> audioClockPpm{0};
   std::atomic<uint64_t> audioSoundPackets{0};  // diagnostics: packets carrying sound
   std::atomic<int> audioPeak{0};
+  // Battery load: what was sent to the pad, in microseconds (they only grow).
+  std::atomic<uint64_t> vibrationUs{0};  // the motor asked to run
+  std::atomic<uint64_t> speakerUs{0};    // sound, weighted by its loudness (RMS / full scale)
   // Diagnostics: nothing goes out (video, audio) until this tick (ms), like a radio stall.
   std::atomic<int64_t> blackoutUntilMs{0};
   std::atomic<int64_t> videoCutUntilMs{0};  // diagnostics: video packets dropped until then

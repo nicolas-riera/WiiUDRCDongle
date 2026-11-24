@@ -1,7 +1,7 @@
 #pragma once
 // App-level glue, living on the UI thread: owns the dongle, the GamePad UI and
 // the settings; follows USB hotplug; turns backend events into UI state.
-#include "app/battery.h"
+#include "battery/battery.h"
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"

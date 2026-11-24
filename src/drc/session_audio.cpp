@@ -83,6 +83,13 @@ void Session::AudioThread() {
         int peak = 0;
         for (int16_t v : pcm) peak = std::max(peak, std::abs((int)v));
         if (peak > audioPeak) audioPeak = peak;
+        const uint64_t us = frames * 1000000 / 48000;
+        if (vib) vibrationUs += us;
+        if (aud) {
+          double e = 0;
+          for (int16_t v : pcm) e += (double)v * v;
+          speakerUs += (uint64_t)(us * std::min(1.0, std::sqrt(e / pcm.size()) / 32768 * 2));  // (x2: music RMS ~ -6 dBFS)
+        }
         // Diagnostics: DRC_AUDIO_DUMP=path appends what is sent (s16 stereo 48 kHz raw).
         static FILE* dump = [] {
           char v[260] = {};

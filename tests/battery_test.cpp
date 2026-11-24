@@ -1,30 +1,42 @@
 // Offline simulation of the battery estimator (no pad needed).
-// Full charge -> unplug (inflated raw) -> 3 h on battery -> plug at ~15 % ->
-// charge -> unplug.
-#include "app/battery.h"
+//
+// A "true" pad: its own voltage curve (a little off the estimator's), its own
+// drain per load feature, a voltage sag under load, a cut-off. Scenarios:
+//  1. a healthy battery: full charge, 3 h on battery, short charge, restart;
+//  2. a worn battery played with and without vibration, sessions from full to
+//     shut-down: the drain per feature is learned, the time left follows the
+//     load, a session much heavier than usual is flagged.
+//  3. replay: `battery_test --replay app.log` runs the app log's readings.
+#include "battery/battery.h"
 
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <string>
 
 using namespace app;
 
 namespace {
 int g_fail = 0;
-#define CHECK(c, ...)                         \
-  do {                                        \
-    if (!(c)) {                               \
-      ++g_fail;                               \
+#define CHECK(c, ...)                             \
+  do {                                            \
+    if (!(c)) {                                   \
+      ++g_fail;                                   \
       printf("FAIL line %d: %s  ", __LINE__, #c); \
-      printf(__VA_ARGS__);                    \
-      printf("\n");                           \
-    }                                         \
+      printf(__VA_ARGS__);                        \
+      printf("\n");                               \
+    }                                             \
   } while (0)
 
-// "True" pad: its own voltage curve (differs a little from the estimator's).
-double RawFromSoc(double s, double extra) {
+// The true curve: the estimator's default shape (a pad like the user's), or
+// the textbook S (a pad whose curve must be learned).
+bool g_sCurve = false;
+double OcvTrue(double s) {
+  if (!g_sCurve) return battery::OcvCurve().Raw(s) + 1.5;
   static const double kX[] = {0, 6, 14, 30, 50, 68, 84, 95, 100};
   static const double kV[] = {0, 0.11, 0.24, 0.37, 0.52, 0.66, 0.81, 0.93, 1};
   s = std::fmax(0, std::fmin(100, s));
@@ -34,29 +46,66 @@ double RawFromSoc(double s, double extra) {
       x = kV[i - 1] + (kV[i] - kV[i - 1]) * (s - kX[i - 1]) / (kX[i] - kX[i - 1]);
       break;
     }
-  return 139 + x * 21 + extra;
+  return 141 + x * 21;
+}
+// The pad's level follows its loaded voltage.
+int LevelFromRaw(double raw) {
+  double s = 0;
+  while (s < 100 && OcvTrue(s + 0.5) <= raw) s += 0.5;
+  return s <= 5 ? 2 : s <= 15 ? 3 : s < 45 ? 4 : s < 70 ? 5 : 6;
 }
 int LevelFromSoc(double s) { return s <= 5 ? 2 : s <= 15 ? 3 : s < 45 ? 4 : s < 70 ? 5 : 6; }
 
+struct Truth {
+  double w[5];   // % per minute per feature
+  double rho;    // raw per % per minute
+  double cut;    // loaded raw at which the pad shuts down
+};
+
 struct Sim {
   BatteryTracker bt;
+  Truth tr;
   int64_t t;
-  double soc;  // truth
+  double soc;          // truth
   double charged = 0;  // time since unplug (s), for the inflation
+  double vibS = 0, spkS = 0;
   int seq = 0;
-  explicit Sim(std::filesystem::path d, double s0) : bt(d), t((int64_t)time(nullptr) - 20 * 24 * 3600), soc(s0) {}
+  bool off = false;    // shut down empty
+  double levelRaw = 0;
+  Sim(std::filesystem::path d, double s0, Truth truth)
+      : bt(d), tr(truth), t((int64_t)time(nullptr) - 20 * 24 * 3600), soc(s0) {}
 
   double Noise() { return ((seq++ * 7919) % 101 - 50) / 50.0 * 0.8; }  // +-0.8 raw, deterministic
 
-  BatteryView Battery(int minutes, double drainPerMin, bool afterCharge, int* lastPct, bool* monotonic, int* maxPct) {
+  // minutes on battery at a brightness and a vibration duty (bursts: the
+  // motor on for `duty` of each 2 min).
+  BatteryView Battery(int minutes, int backlight, double duty, bool afterCharge, int* lastPct, bool* monotonic,
+                      int* maxPct) {
     BatteryView v;
-    for (int s = 0; s < minutes * 60; s += 5) {
+    for (int s = 0; s < minutes * 60 && !off; s += 5) {
       t += 5;
-      soc -= drainPerMin * 5 / 60.0;
+      const bool motor = std::fmod((double)t, 120.0) < duty * 120;
+      const double x[5] = {1, backlight / 5.0, motor ? 1.0 : 0.0, 0, 0};
+      double rate = 0;
+      for (int f = 0; f < 5; ++f) rate += tr.w[f] * x[f];
+      soc -= rate * 5 / 60.0;
+      if (motor) vibS += 5;
       if (afterCharge) charged += 5;
-      double infl = afterCharge ? 9 * std::exp(-charged / 400.0) : 0;
-      int lvl = LevelFromSoc(soc + (afterCharge && charged < 600 ? 25 : 0));
-      v = bt.UpdateAt(t, (uint8_t)lvl, (uint8_t)std::lround(RawFromSoc(soc, infl) + Noise()), 0);
+      const double infl = afterCharge ? 9 * std::exp(-charged / 400.0) : 0;
+      const double raw = OcvTrue(soc) - tr.rho * rate + infl + Noise();
+      if (raw <= tr.cut || soc <= 0) {  // the pad cuts off
+        off = true;
+        if (getenv("BT_VERBOSE")) printf("    cut off: soc %.1f raw %.1f rate %.2f\n", soc, raw, rate);
+        bt.DisconnectedAt(t);
+        break;
+      }
+      levelRaw = levelRaw ? levelRaw + (raw - levelRaw) * (1 - std::exp(-5 / 60.0)) : raw;  // (filtered by the pad)
+      int lvl = afterCharge && charged < 600 ? LevelFromSoc(soc + 25) : LevelFromRaw(levelRaw);
+      PadLoad load;
+      load.backlight = backlight;
+      load.vibrationS = vibS;
+      load.speakerS = spkS;
+      v = bt.UpdateAt(t, (uint8_t)lvl, (uint8_t)std::lround(raw), 0, load);
       if (v.pct > *maxPct) *maxPct = v.pct;
       if (*lastPct >= 0 && v.pct > *lastPct) *monotonic = false;
       *lastPct = v.pct;
@@ -65,34 +114,48 @@ struct Sim {
   }
   BatteryView Charge(int minutes, bool* gotFull) {
     BatteryView v;
+    off = false;
     for (int s = 0; s < minutes * 60; s += 5) {
       t += 5;
       double rate = soc < 80 ? 52.0 : 20.8;  // %/h truth: ~2.5 h for 0 -> 100
       soc = std::fmin(100, soc + rate * 5 / 3600.0);
       bool full = soc >= 100;
       uint8_t power = full ? 0x81 : 0xC1;  // external (+ charging bit)
-      v = bt.UpdateAt(t, 0, (uint8_t)std::lround(RawFromSoc(soc, 18) + Noise()), power);
+      v = bt.UpdateAt(t, 0, (uint8_t)std::lround(OcvTrue(soc) + 16 + Noise()), power);
       if (v.state == PowerState::Full) *gotFull = true;
     }
     charged = 0;
     return v;
   }
 };
-}  // namespace
 
-int main() {
-  auto dir = std::filesystem::temp_directory_path() / L"battery_test_dir";
+std::filesystem::path FreshDir(const wchar_t* name) {
+  auto dir = std::filesystem::temp_directory_path() / name;
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
   std::filesystem::create_directories(dir);
+  return dir;
+}
 
-  const double kDrain = 100.0 / 200;  // this pad truly lasts 3 h 20
-  Sim sim(dir, 60);
+void PrintModel(const BatteryTracker& bt) {
+  const auto& m = bt.model();
+  const auto st = bt.Stats();
+  printf("  model: base %.3f screen %.3f vib %.3f cam %.3f spk %.3f  rho %.2f  learned %.1f h  full %d min  health %d %%"
+         "  fast sessions %d\n",
+         m.weight(0), m.weight(1), m.weight(2), m.weight(3), m.weight(4), m.rho(), st.learnedHours, st.fullMinutes,
+         st.healthPct, st.fastSessions);
+}
+
+void Healthy() {
+  printf("== healthy battery\n");
+  auto dir = FreshDir(L"battery_test_healthy");
+  // 200 min at brightness 4: base 0.38 + screen 0.15 x 0.8.
+  Sim sim(dir, 60, {{0.38, 0.15, 0.25, 0.08, 0.1}, 3, 137});
   bool mono = true, gotFull = false;
   int last = -1, maxPct = 0;
 
   // 1. Start at 60 % on battery for 10 min, then a full charge.
-  auto v = sim.Battery(10, kDrain, false, &last, &mono, &maxPct);
+  auto v = sim.Battery(10, 4, 0, false, &last, &mono, &maxPct);
   printf("start: truth %.1f shown %d\n", sim.soc, v.pct);
   CHECK(std::abs(v.pct - sim.soc) <= 15, "initial estimate %d vs %.1f", v.pct, sim.soc);
   v = sim.Charge(180, &gotFull);
@@ -103,35 +166,36 @@ int main() {
   last = -1;
   mono = true;
   maxPct = 0;
-  v = sim.Battery(1, kDrain, true, &last, &mono, &maxPct);
+  v = sim.Battery(1, 4, 0, true, &last, &mono, &maxPct);
   printf("unplug after full: truth %.1f shown %d\n", sim.soc, v.pct);
   CHECK(v.pct >= 97 && v.pct <= 100, "after full charge shown %d", v.pct);
 
-  // 3. 3 h on battery down to ~15 %: monotonic, tracks the truth.
+  // 3. 2 h 50 on battery down to ~15 %: monotonic, tracks the truth.
   int worst = 0;
-  for (int m = 0; m < 150; m += 10) {
-    v = sim.Battery(10, kDrain, true, &last, &mono, &maxPct);
+  for (int m = 0; m < 170; m += 10) {
+    v = sim.Battery(10, 4, 0, true, &last, &mono, &maxPct);
     worst = std::max(worst, (int)std::lround(std::abs(v.pct - sim.soc)));
     printf("  +%3d min: truth %5.1f shown %3d left %d min\n", m + 10, sim.soc, v.pct, v.minutesLeft);
   }
   printf("worst error %d, monotonic %d\n", worst, (int)mono);
   CHECK(mono, "percentage went up on battery");
   CHECK(worst <= 12, "worst error %d", worst);
+  PrintModel(sim.bt);
 
   // 4. Plug at about 15 %, charge 25 min, unplug: not 100, near the truth.
   CHECK(sim.soc > 5 && sim.soc < 25, "scenario: truth at plug %.1f", sim.soc);
   double atPlug = sim.soc;
   v = sim.Charge(2, &gotFull);  // plug flap handled; charging now
   v = sim.Charge(23, &gotFull);
-  printf("charging: shown pct %d, %d min to full\n", v.pct, v.minutesToFull);
+  printf("charging: %d min to full\n", v.minutesToFull);
   last = -1;
   mono = true;
   maxPct = 0;
-  v = sim.Battery(1, kDrain, true, &last, &mono, &maxPct);
+  v = sim.Battery(1, 4, 0, true, &last, &mono, &maxPct);
   printf("unplug after short charge: from %.1f truth %.1f shown %d\n", atPlug, sim.soc, v.pct);
   CHECK(v.pct < 100 && v.pct >= sim.soc - 12 && v.pct <= sim.soc + 14, "shown %d truth %.1f", v.pct, sim.soc);
   for (int m = 0; m < 30; m += 5) {
-    v = sim.Battery(5, kDrain, true, &last, &mono, &maxPct);
+    v = sim.Battery(5, 4, 0, true, &last, &mono, &maxPct);
     printf("  +%2d min: truth %5.1f shown %3d\n", m + 5 + 1, sim.soc, v.pct);
   }
   CHECK(mono, "percentage went up after the short charge");
@@ -141,12 +205,119 @@ int main() {
   int before = v.pct;
   {
     BatteryTracker again(dir);
-    auto w = again.UpdateAt(sim.t + 10, (uint8_t)LevelFromSoc(sim.soc), (uint8_t)std::lround(RawFromSoc(sim.soc, 0)), 0);
+    auto w = again.UpdateAt(sim.t + 10, (uint8_t)LevelFromSoc(sim.soc), (uint8_t)std::lround(OcvTrue(sim.soc) - 2), 0);
     printf("after restart: before %d now %d\n", before, w.pct);
     CHECK(std::abs(w.pct - before) <= 3, "restart %d vs %d", w.pct, before);
   }
-
+  std::error_code ec;
   std::filesystem::remove_all(dir, ec);
+}
+
+void Worn() {
+  printf("== worn battery, vibration\n");
+  auto dir = FreshDir(L"battery_test_worn");
+  // Like the user's pad (2026-11-24: ~45 min from full, raw 168 -> 141): base 1.5,
+  // screen 0.4 (x0.8), the motor 1.2 % per minute running all the time, a
+  // moderate sag. ~55 min without vibration, ~40 with the motor half the time.
+  g_sCurve = true;
+  Sim sim(dir, 100, {{1.5, 0.4, 1.2, 0.15, 0.2}, 2, 139});
+  bool gotFull = false;
+  double worstLeft = 0;
+  for (int cycle = 0; cycle < 8; ++cycle) {
+    sim.Charge(200, &gotFull);
+    sim.Charge(3, &gotFull);
+    const double duty = cycle % 2 ? 0.5 : 0.05;
+    const int backlight = cycle % 3 == 2 ? 2 : 4;
+    bool mono = true;
+    int last = -1, maxPct = 0, minutes = 0;
+    BatteryView v, mid;
+    int midAt = -1;
+    double midSoc = 0;
+    const int64_t t0 = sim.t;
+    while (!sim.off && minutes < 400) {
+      v = sim.Battery(1, backlight, duty, true, &last, &mono, &maxPct);
+      ++minutes;
+      if (minutes == 15) {
+        mid = v;
+        midAt = minutes;
+        midSoc = sim.soc;
+      }
+    }
+    const double lasted = (sim.t - t0) / 60.0;
+    const double predicted = midAt + mid.minutesLeft;
+    const double err = std::abs(predicted - lasted) / lasted;
+    if (cycle >= 4) worstLeft = std::max(worstLeft, err);
+    printf("cycle %d: duty %.2f brightness %d lasted %.0f min; at 15 min (truth %.0f %%) shown %d %%, %d min left -> "
+           "%.0f (%+.0f %%) %s\n",
+           cycle, duty, backlight, lasted, midSoc, mid.pct, mid.minutesLeft, predicted, 100 * (predicted - lasted) / lasted,
+           mono ? "" : "NOT MONOTONIC");
+    CHECK(mono, "cycle %d not monotonic", cycle);
+    PrintModel(sim.bt);
+  }
+  CHECK(worstLeft < 0.2, "time left off by %.0f %% after learning", worstLeft * 100);
+  const auto& m = sim.bt.model();
+  CHECK(std::abs(m.weight(2) - 1.2) < 0.5, "vibration weight %.2f (truth 1.2)", m.weight(2));
+  const auto st = sim.bt.Stats();
+  CHECK(st.healthPct >= 15 && st.healthPct <= 40, "health %d", st.healthPct);
+
+  // A session much heavier than usual (the motor all the time, a weight the
+  // model has not seen that high): flagged.
+  sim.Charge(200, &gotFull);
+  sim.Charge(3, &gotFull);
+  sim.tr.w[0] *= 1.8;  // (an anomaly: something else drains)
+  bool mono = true;
+  int last = -1, maxPct = 0;
+  while (!sim.off) sim.Battery(1, 4, 0.05, true, &last, &mono, &maxPct);
+  printf("heavy session: fast sessions %d\n", sim.bt.Stats().fastSessions);
+  if (getenv("BT_VERBOSE")) {
+    std::ifstream f(dir / L"battery_sessions.csv");
+    for (std::string l; std::getline(f, l);) printf("    %s\n", l.c_str());
+  }
+  PrintModel(sim.bt);
+  {
+    std::ifstream f(dir / L"battery_sessions.csv");
+    std::string l, lastLine;
+    while (std::getline(f, l)) lastLine = l;
+    CHECK(!lastLine.empty() && lastLine.back() == 'H', "the heavy session was not flagged: %s", lastLine.c_str());
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+// The app log's periodic lines: "HH:MM:SS.mmm GamePad : batterie niveau L brut R alim 0xPP -> ..."
+int Replay(const char* path) {
+  auto dir = FreshDir(L"battery_test_replay");
+  BatteryTracker bt(dir);
+  std::ifstream in(path);
+  std::string line;
+  int64_t t0 = (int64_t)time(nullptr) - 24 * 3600, last = -1;
+  int n = 0;
+  while (std::getline(in, line)) {
+    auto p = line.find("batterie niveau");
+    if (p == std::string::npos) continue;
+    int h, mi, s, lvl, raw, pw;
+    if (sscanf(line.c_str(), "%d:%d:%d", &h, &mi, &s) != 3) continue;
+    if (sscanf(line.c_str() + p, "batterie niveau %d brut %d alim 0x%x", &lvl, &raw, &pw) != 3) continue;
+    const int64_t t = t0 + h * 3600 + mi * 60 + s;
+    auto v = bt.UpdateAt(t, (uint8_t)lvl, (uint8_t)raw, (uint8_t)pw);
+    if (t - last >= 60) {
+      printf("%02d:%02d level %d raw %3d -> %s %3d %% left %d min, soc %.1f\n", h, mi, lvl, raw,
+             v.state == PowerState::Battery ? "battery" : v.state == PowerState::Charging ? "charging" : "full", v.pct,
+             v.minutesLeft, bt.model().soc());
+      last = t;
+    }
+    ++n;
+  }
+  PrintModel(bt);
+  printf("%d readings\n", n);
+  return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc >= 3 && !strcmp(argv[1], "--replay")) return Replay(argv[2]);
+  Healthy();
+  Worn();
   printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
   return g_fail ? 1 : 0;
 }
