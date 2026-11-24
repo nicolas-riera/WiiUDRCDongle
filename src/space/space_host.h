@@ -60,7 +60,9 @@ class Host {
   void Touch(bool down, float x, float y);  // 0..1 across the pad picture
   // Controller state (forApp false: released). `keys`: Big Picture gets its
   // keyboard controls from it (no virtual controller for Steam).
-  void Pad(const drc::InputState& s, bool forApp, bool keys = true);
+  // `steamController`: the virtual controller reaches the shown app through
+  // Steam: a Steam game reads it (real XInput), not the pad's emulated one.
+  void Pad(const drc::InputState& s, bool forApp, bool keys = true, bool steamController = false);
   // The programs started for the pad (not the PC's programs joined in claim
   // mode): their sound goes to the pad.
   std::set<DWORD> PadPrograms() const;

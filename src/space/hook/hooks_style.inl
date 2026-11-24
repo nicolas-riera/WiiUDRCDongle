@@ -200,8 +200,15 @@ BOOL WINAPI HkSetCursorPos(int x, int y) {  // the PC's pointer stays where the 
   return TRUE;
 }
 
-// XInput: user 0 is the pad, the PC's own controllers are not seen.
+// XInput: user 0 is the pad, the PC's own controllers are not seen. A Steam
+// game gets the real XInput instead (padConnected 2): the pad comes to it as
+// the virtual controller through Steam Input, so Steam's overlay takes the
+// controller from the game while it is open.
 XInputGetStateFn oXGetState[5];
+bool XPass() {
+  space::Shared* sh = g_sh;
+  return sh && sh->padConnected == 2;
+}
 XInputGetCapsFn oXGetCaps[5];
 
 DWORD PadState(DWORD user, XINPUT_STATE* s) {
@@ -233,18 +240,18 @@ DWORD PadCaps(DWORD user, XINPUT_CAPABILITIES* c) {
 }
 template <int I>
 DWORD WINAPI HkXGetState(DWORD u, XINPUT_STATE* s) {
-  if (!Virt()) return oXGetState[I] ? oXGetState[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  if (!Virt() || XPass()) return oXGetState[I] ? oXGetState[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
   return PadState(u, s);
 }
 template <int I>
 DWORD WINAPI HkXGetCaps(DWORD u, DWORD f, XINPUT_CAPABILITIES* c) {
-  if (!Virt()) return oXGetCaps[I] ? oXGetCaps[I](u, f, c) : ERROR_DEVICE_NOT_CONNECTED;
+  if (!Virt() || XPass()) return oXGetCaps[I] ? oXGetCaps[I](u, f, c) : ERROR_DEVICE_NOT_CONNECTED;
   return PadCaps(u, c);
 }
 XInputGetStateFn oXGetStateEx[5];
 template <int I>
 DWORD WINAPI HkXGetStateEx(DWORD u, XINPUT_STATE* s) {
-  if (!Virt()) return oXGetStateEx[I] ? oXGetStateEx[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  if (!Virt() || XPass()) return oXGetStateEx[I] ? oXGetStateEx[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
   return PadState(u, s);
 }
 

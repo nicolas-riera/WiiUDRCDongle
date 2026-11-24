@@ -103,7 +103,7 @@ void Host::PrepareController() {
   steamCheckAt_ = GetTickCount64();
 }
 
-void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {
+void Host::Pad(const drc::InputState& s, bool forApp, bool keys, bool steamController) {
   using namespace drc;
   uint32_t b = forApp ? s.buttons : 0;
   PadState ps{};
@@ -133,6 +133,7 @@ void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {
   std::lock_guard l(mu_);
   for (auto& a : apps_) {
     if (a->id != shown_) continue;
+    const uint32_t connected = steamController && (a->bigPicture || a->fromBigPicture || a->steamGame) ? 2 : 1;
     for (auto& p : a->procs) {
       if (!p->v.sh) continue;
       PadState& cur = p->v.sh->pad;
@@ -140,7 +141,7 @@ void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {
         ps.packet = ++packet_;
         cur = ps;
       }
-      p->v.sh->padConnected = 1;
+      p->v.sh->padConnected = connected;
     }
   }
   // Big Picture itself (not a game): its keyboard controls (arrows, Enter,

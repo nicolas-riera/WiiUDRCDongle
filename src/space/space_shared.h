@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 6;
+inline constexpr uint32_t kSharedVersion = 7;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;
@@ -73,7 +73,8 @@ struct Shared {
   // windows are not composed, so nothing could be captured).
   int32_t clientW, clientH;
   int32_t parkX, parkY;
-  uint32_t padConnected;   // 1: XInput user 0 is the pad
+  uint32_t padConnected;   // 1: XInput user 0 is the pad; 2: the real XInput (a Steam game: the pad through
+                           // the virtual controller and Steam Input, which its overlay takes over)
   uint64_t pcForeground;   // the PC's foreground window (given back if the program ever takes it)
   PadState pad;
   // Claim mode: the next top-level window shown whose title contains

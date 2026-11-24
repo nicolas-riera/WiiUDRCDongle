@@ -212,8 +212,8 @@ void Controller::OnInput(const drc::InputState& s) {
       bool toShown = false;
       if (space_) space_->SetPadFocus(spaceActive_ && padIn && !(shell_ && shell_->sleeping));
       if (spaceActive_ && space_) {
-        space_->Pad(sIn, padIn && !latchedMask, !vpadOn);
         toShown = space_->ControllerToShown();
+        space_->Pad(sIn, padIn && !latchedMask, !vpadOn, vpadOn && toShown);
       }
       if (vpad_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
         const auto& d = dongle_->session().device();
