@@ -34,6 +34,7 @@ struct AppView {
   std::vector<std::wstring> more;  // programs it started that have a window (a game from Big Picture): their files
   bool splash = false;   // its window is a start-up splash (no frame, fixed size, small): still loading
   int fromBigPicture = 0;  // a game started from Big Picture (that app's id): shown once it has a window
+  HWND hwnd = nullptr;     // its window on the pad (the PC window's previews)
 };
 
 class Host {

@@ -67,6 +67,7 @@ std::vector<AppView> Host::Apps() const {
     if (!a->error.empty() || a->closing) continue;  // (closing: gone for the user already)
     AppView view{a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized};
     view.fromBigPicture = a->fromBigPicture;
+    view.hwnd = a->window;
     for (auto& p : a->procs)
       if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
           std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())

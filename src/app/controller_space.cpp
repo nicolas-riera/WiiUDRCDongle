@@ -29,6 +29,20 @@ void Controller::SpaceFrame(int id, std::vector<uint8_t>&& f) {
   if (dongle_ && shown) dongle_->video().PushFrame(std::move(f));
 }
 
+std::vector<space::AppView> Controller::SpaceApps() const {
+  return space_ ? space_->Apps() : std::vector<space::AppView>{};
+}
+
+void Controller::CloseSpaceApp(int id) {
+  if (!space_) return;
+  Log(std::format("space: app {} closed from the PC", id));
+  {
+    std::lock_guard l(frameMutex_);
+    spaceLastFrame_.erase(id);
+  }
+  space_->Close(id);
+}
+
 // The app list: the top level (folders first where the Start menu has them,
 // then programs, in its order), or a folder's programs.
 std::vector<pad::SpaceItem> Controller::SpaceList(const std::wstring& folder) const {

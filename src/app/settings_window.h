@@ -7,7 +7,9 @@
 #include "ui/gfx.h"
 
 #include <windows.h>
+#include <dwmapi.h>
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +41,13 @@ class SettingsWindow {
   void Click(int id);
   int HitTest(float x, float y) const;
   void RefreshDriverState();
+  // Second espace card (settings_window_space.cpp): the pad's apps with a live
+  // preview each (DWM thumbnails of their windows: composed by Windows, only
+  // while this window shows) and a button to close them.
+  float LayoutSpace(ui::Canvas& c, float y);
+  void UpdateThumbnails();
+  void ClearThumbnails();
+  void FitHeight();  // the window's height follows its content
 
   Controller& ctl_;
   ui::WiiAssets assets_;
@@ -49,6 +58,13 @@ class SettingsWindow {
   bool tracking_ = false;
   float dpi_ = 96;
   int driverState_ = 0;  // usb::DriverState
+  float contentH_ = 780;  // (DIPs) what Layout drew
+  struct Thumb {
+    HWND src = nullptr;
+    HTHUMBNAIL id = nullptr;
+    D2D1_RECT_F r{};  // (DIPs) where it goes
+  };
+  std::map<int, Thumb> thumbs_;  // pad app id -> its preview
   std::unique_ptr<PreviewWindow> preview_;
   std::unique_ptr<DiagWindow> diag_;
 };

@@ -126,6 +126,10 @@ class Controller {
   // --pad-off): the picture fades out first.
   bool PadConnected() const { return status_.pad == PadState::Connected; }
   void TurnPadOff();
+  // Second espace, for the settings window: the apps open on the pad, and
+  // closing one (as if it closed itself: the pad goes on with the others).
+  std::vector<space::AppView> SpaceApps() const;
+  void CloseSpaceApp(int id);
   // Windows is shutting down / restarting / going to sleep, or the app quits:
   // the pad fades to black and turns off (blocking, < 1 s). `wakeAfter`: turn
   // it back on when the app starts again soon (a restart).

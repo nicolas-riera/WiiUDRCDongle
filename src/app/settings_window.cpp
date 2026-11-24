@@ -50,6 +50,7 @@ SettingsWindow::SettingsWindow(Controller& ctl, const WiiAssets& assets) : ctl_(
 }
 
 SettingsWindow::~SettingsWindow() {
+  ClearThumbnails();
   if (hwnd_) DestroyWindow(hwnd_);
 }
 
@@ -91,6 +92,7 @@ LRESULT SettingsWindow::Handle(UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
       ShowWindow(hwnd_, SW_HIDE);  // stays in the tray
       rt_.Reset();  // (nothing drawn while hidden; rebuilt when shown)
+      ClearThumbnails();  // (previews only while it shows)
       if (ctl_.capturing()) ctl_.CancelComboCapture();
       return 0;
     case WM_DPICHANGED: {
@@ -161,6 +163,11 @@ int SettingsWindow::HitTest(float x, float y) const {
 }
 
 void SettingsWindow::Click(int id) {
+  if (id >= 1000) {  // (the Second espace card: an app's Close)
+    ctl_.CloseSpaceApp(id - 1000);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
   switch (id) {
     case kPair: ctl_.StartPairing(); break;
     case kCancelPair: ctl_.CancelPairing(); break;
@@ -212,6 +219,8 @@ void SettingsWindow::Paint() {
   Canvas c(rt_.Get());
   Layout(c);
   if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) rt_.Reset();
+  UpdateThumbnails();
+  FitHeight();
 }
 
 void SettingsWindow::DrawButton(Canvas& c, const Button& b) {
@@ -250,7 +259,7 @@ void SettingsWindow::Layout(Canvas& c) {
   const AppStatus& s = ctl_.status();
   const Settings& st = ctl_.settings();
   buttons_.clear();
-  c.Background({0, 0, kW, kH});
+  c.Background({0, 0, kW, 4000});  // (the height follows the content)
 
   // Header: title left, dongle + GamePad status pills right.
   c.VGradient({0, 0, kW, 64}, pal::Rgb(0x6e6e6e), pal::Rgb(0x505050));
@@ -367,6 +376,9 @@ void SettingsWindow::Layout(Canvas& c) {
                       true, !s.usbipInstalled});
   y += 112;
 
+  // ---- Second espace (the pad's apps, live previews)
+  y = LayoutSpace(c, y);
+
   // ---- Options + footer
   buttons_.push_back({{30, y, 300, y + 30}, kAutostart, L"Lancer avec Windows", true, false, true, st.autostart});
   buttons_.push_back({{kW - 250, y - 2, kW - 30, y + 32}, kToggle,
@@ -377,6 +389,7 @@ void SettingsWindow::Layout(Canvas& c) {
   y += 38;
   // Only operation feedback (install progress, errors) goes there.
   if (!s.message.empty()) c.Text(s.message, {30, y, kW - 30, y + 24}, 13, pal::kTextDim);
+  contentH_ = y + 30;
 
   for (auto& b : buttons_) DrawButton(c, b);
 }
