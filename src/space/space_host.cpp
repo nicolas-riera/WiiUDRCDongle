@@ -64,8 +64,9 @@ std::vector<AppView> Host::Apps() const {
   std::lock_guard l(mu_);
   std::vector<AppView> v;
   for (auto& a : apps_) {
-    if (!a->error.empty() || a->closing) continue;  // (closing: gone for the user already)
+    if (!a->error.empty() || (a->closing && !a->asking)) continue;  // (closing: gone for the user already)
     AppView view{a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized};
+    view.asking = a->asking;
     view.fromBigPicture = a->fromBigPicture;
     view.hwnd = a->window;
     for (auto& p : a->procs)
@@ -100,6 +101,13 @@ std::vector<std::pair<int, std::wstring>> Host::TakeErrors() {
   std::lock_guard l(mu_);
   std::vector<std::pair<int, std::wstring>> v;
   v.swap(errors_);
+  return v;
+}
+
+std::vector<int> Host::TakeAsks() {
+  std::lock_guard l(mu_);
+  std::vector<int> v;
+  v.swap(asks_);
   return v;
 }
 
@@ -165,6 +173,26 @@ void Host::Close(int id) {
       if (p->claim && p->v.sh) p->v.sh->claimUntil = 0;
     }
     if (!a->closeAt) a->closeAt = GetTickCount64();
+  }
+  SetEvent(wake_);
+}
+
+void Host::ForceClose(int id) {
+  std::lock_guard l(mu_);
+  for (auto& a : apps_) {
+    if (a->id != id) continue;
+    a->closing = true;
+    a->asking = false;
+    if (!a->closeAt) a->closeAt = GetTickCount64();
+    for (auto& p : a->procs) {
+      if (p->claim) {
+        InputEvent e{InputType::Release};
+        p->v.Send(e);
+      } else if (p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) {
+        Log(std::format("space: pid {} ended (closed without answering)", p->pid));
+        TerminateProcess(p->h, 0);
+      }
+    }
   }
   SetEvent(wake_);
 }

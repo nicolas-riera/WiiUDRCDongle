@@ -130,6 +130,7 @@ class Controller {
   // closing one (as if it closed itself: the pad goes on with the others).
   std::vector<space::AppView> SpaceApps() const;
   void CloseSpaceApp(int id);
+  void ForceCloseSpaceApp(int id);  // (it asks a question: ended unanswered)
   // Windows is shutting down / restarting / going to sleep, or the app quits:
   // the pad fades to black and turns off (blocking, < 1 s). `wakeAfter`: turn
   // it back on when the app starts again soon (a restart).

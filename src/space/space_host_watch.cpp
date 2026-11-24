@@ -179,9 +179,34 @@ void Host::Watch() {
           showWindow = w;
           showPopups = pops;
         }
-        // Closing: what was started for the pad and does not close (a
-        // question it asks, a tray icon) is ended after a while.
-        if (a.closing && now - a.closeAt > 6000)
+        // Closing, it asks a question first (save the document? end the
+        // remote session?): a window of its over the main one, or the main
+        // one disabled under a dialog. Never ended then: the app comes back
+        // to the pad for an answer. The question gone and the app still
+        // there: it was cancelled, the app stays open.
+        if (a.closing) {
+          const bool question = w && now - a.closeAt > 250 && (!pops.empty() || !IsWindowEnabled(w));
+          if (question) {
+            a.calmSince = 0;
+            if (!a.asking) {
+              a.asking = true;
+              asks_.push_back(a.id);
+              Log("space: " + Narrow(a.name) + " asks a question before closing: back on the pad");
+              changed = true;
+            }
+          } else if (a.asking) {
+            if (!a.calmSince) a.calmSince = now;
+            if (now - a.calmSince > 3000) {
+              Log("space: " + Narrow(a.name) + " stays open (its question was cancelled)");
+              a.closing = a.asking = false;
+              a.closeAt = a.calmSince = 0;
+              changed = true;
+            }
+          }
+        }
+        // Closing: what was started for the pad and does not close (a tray
+        // icon, hung) is ended after a while; not while it asks.
+        if (a.closing && !a.asking && now - a.closeAt > 6000)
           for (auto pi = a.procs.begin(); pi != a.procs.end();) {
             Proc& p = **pi;
             if (p.claim || !p.h || WaitForSingleObject(p.h, 0) != WAIT_TIMEOUT) {

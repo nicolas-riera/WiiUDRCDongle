@@ -48,8 +48,14 @@ void SettingsWindow::CardSpace(Canvas& c, D2D1_RECT_F r) {
       c.Fill(thumb, pal::Rgb(0x1e1e1e), 8);  // (behind the preview: its bars, or no window yet)
       if (!a.hwnd) c.Text(L"Chargement…", thumb, 13, pal::Rgb(0xb4b4b4), Align::Center);
       else wanted[a.id] = {a.hwnd, nullptr, thumb};
-      c.Text(a.name, {tx, ty + kThumbH + 6, tx + kTileW, ty + kThumbH + 28}, 14, pal::kText, Align::Center);
-      buttons_.push_back({{tx + 20, ty + kThumbH + 34, tx + kTileW - 20, ty + kThumbH + 64}, kCloseSpaceBase + a.id, L"Fermer"});
+      // Asking a question before closing (answered on the pad): it can be
+      // ended unanswered from here.
+      c.Text(a.asking ? L"Question sur le GamePad" : a.name, {tx, ty + kThumbH + 6, tx + kTileW, ty + kThumbH + 28}, 14,
+             a.asking ? pal::kOrange : pal::kText, Align::Center, a.asking);
+      if (a.asking)
+        buttons_.push_back({{tx + 20, ty + kThumbH + 34, tx + kTileW - 20, ty + kThumbH + 64}, kForceSpaceBase + a.id, L"Forcer"});
+      else
+        buttons_.push_back({{tx + 20, ty + kThumbH + 34, tx + kTileW - 20, ty + kThumbH + 64}, kCloseSpaceBase + a.id, L"Fermer"});
     }
   }
   // Previews: kept for windows still there, new ones registered, the others dropped.

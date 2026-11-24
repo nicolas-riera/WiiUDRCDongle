@@ -18,6 +18,7 @@ enum Id {
   kPreview, kDiag, kUsbIp, kWake, kWakeOnStart, kPadOff, kCloseAllSpace,
   kTab0 = 100,  // + section
   kCloseSpaceBase = 1000,  // + pad app id
+  kForceSpaceBase = 100000,  // + pad app id (it asks a question: ended unanswered)
 };
 
 inline const wchar_t* kSections[] = {L"GamePad", L"Second espace", L"Système"};

@@ -254,6 +254,11 @@ void SettingsWindow::Click(int id) {
     ScrollTo(sectionY_[id - kTab0], true);
     return;
   }
+  if (id >= kForceSpaceBase) {
+    ctl_.ForceCloseSpaceApp(id - kForceSpaceBase);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
   if (id >= kCloseSpaceBase) {  // (the Second espace card: an app's Close)
     ctl_.CloseSpaceApp(id - kCloseSpaceBase);
     InvalidateRect(hwnd_, nullptr, FALSE);

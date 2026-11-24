@@ -35,6 +35,7 @@ struct AppView {
   bool splash = false;   // its window is a start-up splash (no frame, fixed size, small): still loading
   int fromBigPicture = 0;  // a game started from Big Picture (that app's id): shown once it has a window
   HWND hwnd = nullptr;     // its window on the pad (the PC window's previews)
+  bool asking = false;     // closing, it waits for an answer to a question of its
 };
 
 class Host {
@@ -73,6 +74,11 @@ class Host {
   std::function<void()> onChanged;
   // Apps that could not start (id, message for the user), since the last call.
   std::vector<std::pair<int, std::wstring>> TakeErrors();
+  // Ends an app at once (its question unanswered): what was started for the
+  // pad is terminated, the PC's programs only give their windows back.
+  void ForceClose(int id);
+  // Apps that, closing, ask a question first (the pad shows them), since the last call.
+  std::vector<int> TakeAsks();
 
  private:
   struct Proc {
@@ -101,6 +107,8 @@ class Host {
     ULONGLONG minimizedAt = 0;         // minimized itself (confirmed 1.2 s later)
     HWND minimizedWindow = nullptr;    // (its window then)  // only the PC's instances left (claim mode) since
     bool closing = false;
+    bool asking = false;      // closing, it asks a question first (shown on the pad again)
+    ULONGLONG calmSince = 0;  // ... the question gone since
     bool starting = false;  // its programs being started / joined (launch thread)
     long minimized = 0;  // times it minimized itself (confirmed)
     bool elevation = false;  // a program of it asked to start as administrator
@@ -128,6 +136,7 @@ class Host {
   std::unique_ptr<Proc> steam_;  // steam.exe, joined while Big Picture / a Steam game is on the pad
   int steamTarget_ = 0;          // the app the games Steam starts belong to
   std::vector<std::pair<int, std::wstring>> errors_;
+  std::vector<int> asks_;
   int nextId_ = 1;
   std::atomic<int> shown_{0};
   std::mutex frameMu_;

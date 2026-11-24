@@ -43,6 +43,12 @@ void Controller::CloseSpaceApp(int id) {
   space_->Close(id);
 }
 
+void Controller::ForceCloseSpaceApp(int id) {
+  if (!space_) return;
+  Log(std::format("space: app {} forced closed from the PC", id));
+  space_->ForceClose(id);
+}
+
 // The app list: the top level (folders first where the Start menu has them,
 // then programs, in its order), or a folder's programs.
 std::vector<pad::SpaceItem> Controller::SpaceList(const std::wstring& folder) const {

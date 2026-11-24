@@ -57,6 +57,9 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         }
       }
       if (shell_) shell_->SpaceChanged();
+      // Closing, an app asks a question first: back on the pad for an answer.
+      if (space_ && shell_)
+        for (int id : space_->TakeAsks()) shell_->SpaceAsk(id);
       if (spaceActive_ && space_) SetVirtualPad(space_->BigPictureOpen());
       if (space_ && spaceAudio_) spaceAudio_->SetPrograms(space_->PadPrograms());
       Changed();

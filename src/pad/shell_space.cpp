@@ -109,6 +109,21 @@ void Shell::SpaceShowApp(int id, D2D1_RECT_F from, bool reveal) {
   Render();
 }
 
+void Shell::SpaceAsk(int id) {
+  std::wstring name;
+  for (auto& r : spaceRuns_)
+    if (r.id == id) name = r.name;
+  if (name.empty()) return;  // (gone meanwhile)
+  host_.sound(Sfx::Popup);
+  if (connected_ && !asleep_ && mode_ == Mode::Space && !Popup()) {
+    // Growing out of the middle, over what was there.
+    SpaceShowApp(id, {kW / 2 - 40, kH / 2 - 30, kW / 2 + 40, kH / 2 + 30});
+    return;
+  }
+  if (running_ == Mode::Space) spaceApp_ = id;  // (shown when the Second espace comes back)
+  Notify(name + L" attend une réponse avant de se fermer (Second espace)");
+}
+
 void Shell::SpaceChanged() {
   spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
   auto find = [&](int id) -> SpaceRun* {

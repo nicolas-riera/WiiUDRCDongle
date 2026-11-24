@@ -239,6 +239,9 @@ class Shell {
   void SetDebugLabel(const std::wstring& s) { debugLabel_ = s; Render(); }
   // Second espace: the apps changed (started, got a window, closed); icons loaded.
   void SpaceChanged();
+  // Closing, the app asks a question first (save? end the session?): it
+  // comes back on the pad for an answer (a notice if the pad is elsewhere).
+  void SpaceAsk(int id);
   void SpaceIconsReady() { Render(); }
   void SetSpaceSteamIcon(const std::wstring& file) { spaceSteamIcon_ = file; }
   void DebugSpace(const std::wstring& folder, int page) {
