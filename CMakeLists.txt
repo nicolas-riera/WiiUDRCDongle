@@ -49,6 +49,19 @@ add_library(ui STATIC
   src/ui/assets.cpp
   src/ui/wiisound.cpp
   src/pad/shell.cpp
+  src/pad/shell_status.cpp
+  src/pad/shell_items.cpp
+  src/pad/shell_graph.cpp
+  src/pad/shell_input.cpp
+  src/pad/shell_activate.cpp
+  src/pad/shell_popups.cpp
+  src/pad/shell_anim.cpp
+  src/pad/shell_menu.cpp
+  src/pad/shell_settings.cpp
+  src/pad/shell_aod.cpp
+  src/pad/shell_space.cpp
+  src/pad/shell_space_draw.cpp
+  src/pad/shell_space_launch.cpp
   src/win/usbip_server.cpp
   src/win/usbip_client.cpp
   src/win/switch_pro.cpp
