@@ -7,6 +7,7 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   (void)held;
   if (capture_ || !pressed) return;
   lastActivity_ = NowMs();
+  activityWhy_ = "buttons";
   if (WakeScreen()) return;
   bool overlay = powerMenu_ || confirm_;
   if (!overlay && KbButtons(pressed)) return;  // (the on-screen keyboard has them while open)
@@ -46,6 +47,7 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
 void Shell::OnTouch(bool down, float x, float y) {
   if (capture_) return;
   lastActivity_ = NowMs();
+  activityWhy_ = "touch";
   if (down && !touchDown_ && WakeScreen()) {
     touchDown_ = true;
     touchIgnored_ = true;  // this contact only wakes the screen

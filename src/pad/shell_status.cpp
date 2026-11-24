@@ -102,7 +102,10 @@ void Shell::ToggleSleep() {
   else Sleep();
 }
 
-void Shell::NoteInUse() { lastActivity_ = NowMs(); }
+void Shell::NoteInUse(const char* why) {
+  lastActivity_ = NowMs();
+  activityWhy_ = why;
+}
 
 // Marks the focused item: the cursor is drawn over everything afterwards.
 void Shell::DrawFocus(Canvas& c, const Item& it, float radius) {

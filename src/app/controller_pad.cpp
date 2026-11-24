@@ -252,6 +252,7 @@ void Controller::RefreshPadStatus(bool periodic) {
     BatteryView bv = battery_->Update(batteryLevel_, batteryRaw_, power_, load);
     status_.charging = bv.state == PowerState::Charging;
     status_.batteryFull = bv.state == PowerState::Full;
+    padPlugged_ = status_.charging || status_.batteryFull;
     status_.batteryPct = bv.pct;
     status_.batteryMinutes = bv.minutesLeft;
     status_.chargeMinutes = bv.minutesToFull;
@@ -308,9 +309,10 @@ void Controller::RefreshPadStatus(bool periodic) {
       Log(std::format("latency: {} new pictures, wait for the tick avg {} us max {} us, tick -> encoded avg {} us, last chunk out at tick + 14.1 ms",
                       n, age, v.ageMaxUs.exchange(0), enc));
     }
-    Log(std::format("interface : mode {}, animation {}, {} rendus{}{}", (int)shell_->mode(), shell_->animating() ? "oui" : "non",
-                    shell_->renders - lastRenders_, shell_->asleep() ? ", asleep" : "",
-                    shell_->screenShown ? ", duplicated screen shown" : ""));
+    Log(std::format("interface : mode {}, animation {}, {} rendus{}{}, idle {} s (last: {})", (int)shell_->mode(),
+                    shell_->animating() ? "oui" : "non", shell_->renders - lastRenders_,
+                    shell_->asleep() ? ", asleep" : "", shell_->screenShown ? ", duplicated screen shown" : "",
+                    shell_->IdleMs() / 1000, shell_->lastActivityWhy()));
     lastRenders_ = shell_->renders;
     auto lat = dongle_->wifi().TakeTxLatency();
     std::string rate;

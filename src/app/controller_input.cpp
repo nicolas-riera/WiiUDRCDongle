@@ -74,10 +74,12 @@ void Controller::OnInput(const drc::InputState& s) {
           if (!still) stillSince_ = 0;
           else if (!stillSince_) stillSince_ = now;
           // Any motion, gentle or not, means the pad is in hand: not idle
-          // (only waking up needs a clear movement).
-          if (!still && now - lastUsePost_ >= 1000) {
+          // (only waking up needs a clear movement). Not on the charger: a
+          // pad lying there (a table touched, a cable pulled) never went to
+          // sleep; a clear movement still counts (below).
+          if (!still && !padPlugged_ && now - lastUsePost_ >= 1000) {
             lastUsePost_ = now;
-            inEvents_.push_back({kInUseRequest, held, false, 0, 0, false});
+            inEvents_.push_back({kMotionInUseRequest, held, false, 0, 0, false});
             post = true;
           }
           if (padAsleep_ && !motionArmed_ && stillSince_ && now - stillSince_ > 2000) motionArmed_ = true;
@@ -275,8 +277,12 @@ void Controller::DrainInputEvents() {
       shell_->ToggleSleep();
       continue;
     }
+    if (e.pressed == kMotionInUseRequest) {
+      shell_->NoteInUse("motion");
+      continue;
+    }
     if (e.pressed == kInUseRequest) {
-      shell_->NoteInUse();
+      shell_->NoteInUse("held input");
       continue;
     }
     if (e.pressed == kActivityRequest) {

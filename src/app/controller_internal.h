@@ -53,6 +53,7 @@ constexpr uint32_t kPowerShortRequest = 0x10000000u; // POWER clicked: sleep / w
 constexpr uint32_t kActivityRequest = 0x08000000u;   // significant motion
 constexpr uint32_t kInUseRequest = 0x04000000u;      // any motion / held input: not idle (no wake)
 constexpr uint32_t kKeyboardRequest = 0x02000000u;   // the keyboard combination: on-screen keyboard
+constexpr uint32_t kMotionInUseRequest = 0x01000000u;  // gentle motion (pad in hand): not idle (no wake)
 // The on-screen keyboard's combination (duplication, Second espace): L + Down + Plus.
 constexpr uint32_t kKeyboardCombo = drc::BTN_L | drc::BTN_DOWN | drc::BTN_PLUS;
 

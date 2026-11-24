@@ -219,6 +219,7 @@ class Controller {
   bool startChecked_ = false;    // start-up wake decided (once)
   bool padWasOn_ = false;        // connected before the PC went to sleep
   bool pcLocked_ = false;
+  std::atomic<bool> padPlugged_{false};  // charging or full (RX thread: gentle motion is not use then)
   ULONGLONG lastUsePost_ = 0;  // RX thread: last "in use" (held buttons / sticks) activity
   std::atomic<bool> padAsleep_{false};  // shell sleeping (sounds cut)
   // Motion (RX thread): wakes the sleeping pad once it has been still a moment.

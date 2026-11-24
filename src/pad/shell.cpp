@@ -253,6 +253,7 @@ bool Shell::OverlayAnimating() const {
 
 void Shell::UserActivity() {
   lastActivity_ = NowMs();
+  activityWhy_ = "activity";
   WakeScreen();
 }
 
@@ -277,7 +278,7 @@ void Shell::SetStatus(const Status& s) {
   if (s.batteryAlert == 0) battAlertAt_ = 0;
   bool plugged = s.charging || s.batteryFull;
   const bool unplugged = Plugged() && !plugged;
-  if (plugged != Plugged()) lastActivity_ = NowMs();  // (plugged / unplugged: handled)
+  if (plugged != Plugged()) lastActivity_ = NowMs(), activityWhy_ = "charger";  // (plugged / unplugged: handled)
   status_ = s;
   // Taken off the charger (or the charging stand): the pad is picked up,
   // it wakes from sleep (not while the PC is locked).

@@ -182,7 +182,10 @@ class Shell {
   void Sleep();            // short POWER press, power menu, 3 min without input
   void ToggleSleep();
   void UserActivity();     // significant motion: wakes, resets the sleep timer
-  void NoteInUse();  // gentle motion / held input: not idle (no wake)
+  void NoteInUse(const char* why = "input");  // gentle motion / held input: not idle (no wake)
+  // Since when nothing kept it awake, and what last did (diagnostics: auto sleep).
+  int64_t IdleMs() const { return (int64_t)GetTickCount64() - lastActivity_; }
+  const char* lastActivityWhy() const { return activityWhy_; }
   bool asleep() const { return asleep_; }
   // PC locked: the pad is forced asleep and nothing on it wakes it; unlocking
   // wakes it only if the lock put it to sleep. The AOD shows a padlock.
@@ -559,6 +562,7 @@ class Shell {
   int64_t wakeBarUntil_ = 0;   // woken in a mode without the bar: shown until then
   void EndSleep();
   int64_t sleepAt_ = 0, lastActivity_ = 0, aodDrawn_ = 0;
+  const char* activityWhy_ = "start";
   ui::ComPtr<ID2D1Bitmap> sleepSnap_;  // what was shown, blurred away into the AOD
   ui::ComPtr<ID2D1Effect> blurFx_;
   void DrawAod(ui::Canvas& c);
