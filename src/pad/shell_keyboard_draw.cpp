@@ -10,12 +10,13 @@ constexpr D2D1_COLOR_F kCyan = pal::Rgb(0x0bb0ef), kCyanLight = pal::Rgb(0x22c4f
 
 // A chevron pointing left (-1, 0), right (1, 0), up (0, -1) or down (0, 1).
 void Chevron(Canvas& c, D2D1_POINT_2F m, float s, int dx, int dy, D2D1_COLOR_F col) {
+  // (the tip on the side it points to)
   if (dx) {
-    c.Line({m.x + dx * s * 0.5f, m.y - s}, {m.x - dx * s * 0.5f, m.y}, col, 2.5f);
-    c.Line({m.x - dx * s * 0.5f, m.y}, {m.x + dx * s * 0.5f, m.y + s}, col, 2.5f);
+    c.Line({m.x - dx * s * 0.5f, m.y - s}, {m.x + dx * s * 0.5f, m.y}, col, 2.5f);
+    c.Line({m.x + dx * s * 0.5f, m.y}, {m.x - dx * s * 0.5f, m.y + s}, col, 2.5f);
   } else {
-    c.Line({m.x - s, m.y + dy * s * 0.5f}, {m.x, m.y - dy * s * 0.5f}, col, 2.5f);
-    c.Line({m.x, m.y - dy * s * 0.5f}, {m.x + s, m.y + dy * s * 0.5f}, col, 2.5f);
+    c.Line({m.x - s, m.y - dy * s * 0.5f}, {m.x, m.y + dy * s * 0.5f}, col, 2.5f);
+    c.Line({m.x, m.y + dy * s * 0.5f}, {m.x + s, m.y - dy * s * 0.5f}, col, 2.5f);
   }
 }
 }  // namespace
