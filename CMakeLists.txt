@@ -32,6 +32,10 @@ add_library(dongle STATIC
   src/net/ip.cpp
   src/drc/input.cpp
   src/drc/session.cpp
+  src/drc/session_cmd.cpp
+  src/drc/session_audio.cpp
+  src/drc/session_video.cpp
+  src/drc/session_diag.cpp
   src/video/h264_encoder.cpp
   src/video/streamer.cpp
   src/video/convert.cpp
