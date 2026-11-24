@@ -10,7 +10,7 @@ constexpr float kHeadH = 64;         // header bar
 constexpr float kTabsH = 46;         // category tabs under it
 constexpr float kTopH = kHeadH + kTabsH;
 constexpr float kMargin = 20, kGap = 16;
-constexpr float kTwoColumns = 1160;  // layout width from which the cards go in two columns
+constexpr float kTwoColumns = 1440;  // layout width from which the cards go in two columns (each as wide as the base layout less 15 %)
 constexpr float kMinW = 640;         // narrowest layout
 
 enum Id {

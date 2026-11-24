@@ -51,7 +51,7 @@ enum class Align { Left, Center, Right };
 
 class Canvas {
  public:
-  explicit Canvas(ID2D1RenderTarget* rt) : rt_(rt) {}
+  explicit Canvas(ID2D1RenderTarget* rt, bool fitText = false) : rt_(rt), fit_(fitText) {}
   ID2D1RenderTarget* rt() const { return rt_; }
 
   void Clear(D2D1_COLOR_F c) { rt_->Clear(c); }
@@ -63,7 +63,10 @@ class Canvas {
   void Circle(D2D1_POINT_2F c, float r, D2D1_COLOR_F col);
   void Ring(D2D1_POINT_2F c, float r, D2D1_COLOR_F col, float width);
   void Line(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_COLOR_F c, float width = 1);
-  // Text in a box. size in DIPs. Vertically centered.
+  // Text in a box. size in DIPs. Vertically centered. With fitText (the PC
+  // windows), a text too long for its box wraps if the box has room for more
+  // lines, else gets smaller (to 80 %), else ends with an ellipsis; without
+  // (the pad, whose animations move boxes), it is clipped.
   void Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, Align a = Align::Left,
             bool bold = false);
   float TextWidth(const std::wstring& s, float size, bool bold = false);
@@ -87,6 +90,7 @@ class Canvas {
   IDWriteTextFormat* Format(float size, bool bold, Align a, bool wrap = true);
 
   ID2D1RenderTarget* rt_;
+  bool fit_ = false;
   ComPtr<ID2D1SolidColorBrush> brush_;
 };
 

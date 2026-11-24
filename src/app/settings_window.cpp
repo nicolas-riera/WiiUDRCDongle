@@ -320,7 +320,7 @@ void SettingsWindow::Paint() {
   width_ = rc.right / s;
   viewH_ = std::max(1.f, rc.bottom / s - kTopH);
   rt_->BeginDraw();
-  Canvas c(rt_.Get());
+  Canvas c(rt_.Get(), true);
   Layout(c);
   if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) rt_.Reset();
   UpdateThumbnails();

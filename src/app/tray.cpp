@@ -66,7 +66,7 @@ HICON Tray::MakeIcon(int size, bool connected, bool off) {
     rt->BindDC(dc, &rc);
     rt->BeginDraw();
     rt->Clear({0, 0, 0, 0});
-    ui::Canvas c(rt.Get());
+    ui::Canvas c(rt.Get(), true);
     float s = (float)size;
     D2D1_COLOR_F body = off ? ui::pal::Rgb(0x8c8c8c) : ui::pal::Rgb(0xf0f0f0);
     D2D1_COLOR_F screen = connected ? ui::pal::Rgb(0x3cd23c) : ui::pal::Rgb(0x141414);

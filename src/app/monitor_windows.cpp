@@ -159,7 +159,7 @@ void PreviewWindow::Paint() {
     fresh_ = false;
   }
   rt_->BeginDraw();
-  Canvas c(rt_.Get());
+  Canvas c(rt_.Get(), true);
   c.Clear(pal::kBlack);
   auto sz = rt_->GetSize();
   if (bgra_.empty() || !bitmap_) {
@@ -239,7 +239,7 @@ LRESULT DiagWindow::Handle(UINT m, WPARAM w, LPARAM l) {
 void DiagWindow::Paint() {
   if (!MakeTarget(hwnd_, rt_, &dpi_)) return;
   rt_->BeginDraw();
-  Canvas c(rt_.Get());
+  Canvas c(rt_.Get(), true);
   auto sz = rt_->GetSize();
   c.Background({0, 0, sz.width, sz.height});
   const DiagSnapshot& d = cur_;

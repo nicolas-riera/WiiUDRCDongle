@@ -15,6 +15,7 @@ ComPtr<IWICImagingFactory> g_wic;
 ComPtr<IDWriteFontCollection1> g_fonts;  // custom collection (Wii U font) or null
 std::wstring g_family = L"Segoe UI";
 std::map<std::tuple<int, bool, int, bool>, ComPtr<IDWriteTextFormat>> g_formats;
+std::map<std::tuple<std::wstring, int, bool>, float> g_widths;  // (g_mutex) single-line widths measured
 }  // namespace
 
 ID2D1Factory1* D2D() {
@@ -60,6 +61,7 @@ std::wstring LoadUiFont(const std::filesystem::path& ttf) {
   g_fonts = coll;
   g_family = name;
   g_formats.clear();
+  g_widths.clear();
   return g_family;
 }
 
@@ -132,17 +134,55 @@ void Canvas::Line(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_COLOR_F c, float w) {
 }
 
 void Canvas::Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, Align a, bool bold) {
-  // Single lines never wrap (measured widths are not pixel-exact).
-  bool wrap = s.find(L'\n') != std::wstring::npos || s.size() > 60;
-  rt_->DrawTextW(s.c_str(), (UINT32)s.size(), Format(size, bold, a, wrap), r, Brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  // Text never spills out of its box: a line too long wraps when the box
+  // has room for more lines, otherwise its size goes down (to 80 %), and
+  // what still does not fit ends with an ellipsis. (Single lines that fit
+  // never wrap: measured widths are not pixel-exact.)
+  const float w = r.right - r.left, h = r.bottom - r.top;
+  if (s.empty() || w <= 0 || h <= 0) return;
+  const bool lines = s.find(L'\n') != std::wstring::npos;
+  auto draw = [&](float sz, bool wrap) {
+    rt_->DrawTextW(s.c_str(), (UINT32)s.size(), Format(sz, bold, a, wrap), r, Brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  };
+  auto wrappedFits = [&](float sz) {
+    ComPtr<IDWriteTextLayout> lay;
+    DWrite()->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(sz, bold, a, true), w, 4000, lay.GetAddressOf());
+    DWRITE_TEXT_METRICS m{};
+    if (!lay || FAILED(lay->GetMetrics(&m))) return false;
+    return m.height <= h + 1 && m.width <= w + 0.5f;
+  };
+  if (!fit_) return draw(size, lines || s.size() > 60);
+  const float smallest = size * 0.8f;
+  for (float sz = size;; sz = std::max(smallest, sz - size * 0.05f)) {
+    if (!lines && TextWidth(s, sz, bold) <= w + 0.5f) return draw(sz, false);
+    if ((lines || h >= sz * 2.3f) && wrappedFits(sz)) return draw(sz, true);
+    if (sz <= smallest) break;
+  }
+  ComPtr<IDWriteTextLayout> lay;
+  const bool wrap = lines || h >= smallest * 2.3f;
+  DWrite()->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(smallest, bold, a, wrap), w, h, lay.GetAddressOf());
+  if (!lay) return draw(smallest, wrap);
+  ComPtr<IDWriteInlineObject> dots;
+  DWrite()->CreateEllipsisTrimmingSign(lay.Get(), dots.GetAddressOf());
+  DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+  lay->SetTrimming(&trim, dots.Get());
+  rt_->DrawTextLayout({r.left, r.top}, lay.Get(), Brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 float Canvas::TextWidth(const std::wstring& s, float size, bool bold) {
+  const auto key = std::make_tuple(s, (int)std::lround(size * 10), bold);
+  {
+    std::lock_guard l(g_mutex);
+    if (auto it = g_widths.find(key); it != g_widths.end()) return it->second;
+  }
   ComPtr<IDWriteTextLayout> lay;
   DWrite()->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(size, bold, Align::Left), 4000, 200,
                              lay.GetAddressOf());
   DWRITE_TEXT_METRICS m{};
   if (lay) lay->GetMetrics(&m);
+  std::lock_guard l(g_mutex);
+  if (g_widths.size() > 4000) g_widths.clear();  // (changing texts: clocks, percentages)
+  g_widths[key] = m.widthIncludingTrailingWhitespace;
   return m.widthIncludingTrailingWhitespace;
 }
 

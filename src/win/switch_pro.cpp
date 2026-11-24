@@ -159,11 +159,16 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     memcpy(turn, gyroTurn_, sizeof turn);
   }
   // Gyroscope, in the Pro's units (factory sensitivity 0x343B: 0.07 deg/s a
-  // unit), from the pad's calibrated turns a second. Its axes map to the
-  // Pro's as the accelerometer's below, the pad held upright being the Pro
-  // held flat: the pad's axis 0 (top to bottom) is the yaw, 1 (side to side)
-  // the pitch, 2 (through the screen) the roll (Steam's gyro test,
-  // 2026-11-24).
+  // unit), from the pad's calibrated turns a second. The pad held upright is
+  // the Pro held flat, as a rigid body (gyroscope and gravity agree: a game
+  // fusing both saw the steering of the pad as a tilt too while gravity was
+  // on the Pro's X, Super Mario Odyssey, 2026-11-25). The pad's accelerometer
+  // reads +1 g along its axis pointing up: axis 0 runs from the top edge
+  // down, 2 into the screen, 1 to the left; its gyroscope turns the other way
+  // round from that frame (tilting the top away, gravity moved from -axis 0
+  // to -axis 2 while it read a negative rate around axis 1). The Pro: X
+  // forward, Y left, Z up, rates right-handed. So: X = into the screen
+  // (roll: steering), Y = left (pitch: tilting), Z = up (yaw: turning).
   auto rate = [&](int i) {
     const double dps = GyroDps(s.gyro[i], zero[i], turn[i]);
     return (int)std::clamp(dps / 0.07, -32767.0, 32767.0);
@@ -187,12 +192,12 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     // IMU: 3 identical samples. GamePad accel is ~8192/g, the Pro's ~4096/g.
     for (int k = 0; k < 3; ++k) {
       uint8_t* p = &r[13 + 12 * k];
-      Put16(p + 0, -s.accel[0] / 2);
+      Put16(p + 0, s.accel[2] / 2);
       Put16(p + 2, s.accel[1] / 2);
-      Put16(p + 4, -s.accel[2] / 2);
-      Put16(p + 6, g0);
+      Put16(p + 4, -s.accel[0] / 2);
+      Put16(p + 6, -g2);
       Put16(p + 8, -g1);
-      Put16(p + 10, g2);
+      Put16(p + 10, g0);
     }
   }
   return r;
