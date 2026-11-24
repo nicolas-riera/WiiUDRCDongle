@@ -1,9 +1,12 @@
-// Second espace feasibility probe: launches a program hidden with space_hook.dll,
-// captures its main window (Windows.Graphics.Capture) and closes it.
-// usage: space_proto [--secs N] [--click X Y] <exe> [args...]
+// Second espace probe: launches a program for the pad with space_hook.dll (or
+// attaches to a running one and claims a window of it), captures its pad
+// window (Windows.Graphics.Capture), sends it some input and closes it.
+// usage: space_proto [--secs N] [--click X Y] [--key VK] <exe> [args...]
+//        space_proto --attach PID [--claim TITLE] [--run URL] [--keep] (a running program: claim mode)
 #include <windows.h>
 #include <d3d11.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
@@ -16,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "space/space_shared.h"
+#include "space/space_inject.h"
 
 using namespace winrt;
 namespace wgc = winrt::Windows::Graphics::Capture;
@@ -41,8 +44,8 @@ static void SaveBmp(const char* path, const uint8_t* bgra, int w, int h, int pit
   fclose(f);
 }
 
+static space::SharedView g_view;
 static space::Shared* g_sh;
-static HANDLE g_in;
 static LONG g_logSeen;
 
 static void PumpLog() {
@@ -52,11 +55,7 @@ static void PumpLog() {
   }
 }
 
-static void Send(const space::InputEvent& e) {
-  g_sh->in[g_sh->inHead % space::kInputRing] = e;
-  InterlockedIncrement(&g_sh->inHead);
-  SetEvent(g_in);
-}
+static void Send(const space::InputEvent& e) { g_view.Send(e); }
 
 static void Capture(HWND target, int secs) {
   com_ptr<ID3D11Device> dev;
@@ -118,84 +117,126 @@ static void Capture(HWND target, int secs) {
   if (lw) SaveBmp("space_last.bmp", last.data(), lw, lh, lp);
 }
 
+static void Fill(space::Shared& init) {
+  HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi{sizeof mi};
+  GetMonitorInfoW(mon, &mi);
+  UINT dpi = GetDpiForSystem();
+  init.version = space::kSharedVersion;
+  init.clientW = MulDiv(854, dpi, 96);
+  init.clientH = MulDiv(480, dpi, 96);
+  init.parkX = mi.rcMonitor.left + 40;
+  init.parkY = mi.rcMonitor.top + 40;
+  init.pcForeground = (uint64_t)(uintptr_t)GetForegroundWindow();
+}
+
 int wmain(int argc, wchar_t** argv) {
   init_apartment(apartment_type::multi_threaded);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   int secs = 3, i = 1;
   std::vector<POINT> clicks;
+  std::vector<UINT> keys;
+  DWORD attachPid = 0;
+  std::vector<DWORD> also;
+  std::wstring claim, run;
+  bool release = true;
   for (; i < argc; ++i) {
     if (!wcscmp(argv[i], L"--secs") && i + 1 < argc) secs = _wtoi(argv[++i]);
     else if (!wcscmp(argv[i], L"--click") && i + 2 < argc) {
       int x = _wtoi(argv[++i]);
       clicks.push_back({x, _wtoi(argv[++i])});
-    }
+    } else if (!wcscmp(argv[i], L"--key") && i + 1 < argc) keys.push_back(wcstoul(argv[++i], nullptr, 0));
+    else if (!wcscmp(argv[i], L"--attach") && i + 1 < argc) attachPid = _wtoi(argv[++i]);
+    else if (!wcscmp(argv[i], L"--claim") && i + 1 < argc) claim = argv[++i];
+    else if (!wcscmp(argv[i], L"--run") && i + 1 < argc) run = argv[++i];
+    else if (!wcscmp(argv[i], L"--keep")) release = false;
+    else if (!wcscmp(argv[i], L"--also") && i + 1 < argc) also.push_back(_wtoi(argv[++i]));
     else break;
   }
-  if (i >= argc) {
-    printf("usage: space_proto [--secs N] [--click X Y] <exe> [args...]\n");
+  if (i >= argc && !attachPid) {
+    printf("usage: space_proto [--secs N] [--click X Y] [--key VK] <exe> [args...]\n"
+           "       space_proto --attach PID [--claim TITLE] [--run URL|CMD] [--keep] [--secs N]\n");
     return 1;
   }
-  std::wstring cmd = L"\"" + std::wstring(argv[i]) + L"\"";
-  for (int j = i + 1; j < argc; ++j) cmd += L" " + std::wstring(argv[j]);
-
   wchar_t self[MAX_PATH];
   GetModuleFileNameW(nullptr, self, MAX_PATH);
   std::wstring dll = self;
   dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"space_hook.dll";
-
-  STARTUPINFOW si{sizeof si};
-  PROCESS_INFORMATION pi{};
-  std::wstring dir = argv[i];
-  dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
   SetCurrentDirectoryW(dll.substr(0, dll.find_last_of(L'\\') + 1).c_str());  // (space_last.bmp goes next to us)
-  if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
-                      dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+  dll = space::StageDll(dll);
+  printf("module %ls\n", dll.c_str());
 
-    printf("CreateProcess failed %lu\n", GetLastError());
+  static space::Shared init{};
+  Fill(init);
+  HWND fgBefore = (HWND)(uintptr_t)init.pcForeground;
+  PROCESS_INFORMATION pi{};
+  std::wstring err;
+  if (attachPid) {
+    pi.dwProcessId = attachPid;
+    pi.hProcess = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+                                  PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE,
+                              FALSE, attachPid);
+    if (!pi.hProcess) {
+      printf("OpenProcess %lu failed %lu\n", attachPid, GetLastError());
+      return 1;
+    }
+    init.mode = space::Mode::Claim;
+    init.claimUntil = GetTickCount64() + 120000;
+    wcsncpy(init.claimTitle, claim.c_str(), 63);
+    init.adoptChildren = 1;
+  } else {
+    std::wstring cmd = L"\"" + std::wstring(argv[i]) + L"\"";
+    for (int j = i + 1; j < argc; ++j) cmd += L" " + std::wstring(argv[j]);
+    STARTUPINFOW si{sizeof si};
+    std::wstring dir = argv[i];
+    dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
+                        dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+      printf("CreateProcess failed %lu\n", GetLastError());
+      return 1;
+    }
+    init.mode = space::Mode::Full;
+    init.adoptChildren = 1;
+  }
+  if (!space::CreateShared(pi.dwProcessId, &init, &g_view)) {
+    printf("CreateShared failed %lu\n", GetLastError());
     return 1;
   }
-  wchar_t name[64];
-  swprintf(name, 64, L"%ls%lu", space::kSharedName, pi.dwProcessId);
-  HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(space::Shared), name);
-  g_sh = (space::Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(space::Shared));
-  swprintf(name, 64, L"%ls%lu", space::kInputEventName, pi.dwProcessId);
-  g_in = CreateEventW(nullptr, FALSE, FALSE, name);
-  HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-  MONITORINFO mi{sizeof mi};
-  GetMonitorInfoW(mon, &mi);
-  UINT dpi = GetDpiForSystem();
-  g_sh->version = space::kSharedVersion;
-  g_sh->clientW = MulDiv(854, dpi, 96);
-  g_sh->clientH = MulDiv(480, dpi, 96);
-  g_sh->parkX = mi.rcMonitor.left + 40;
-  g_sh->parkY = mi.rcMonitor.top + 40;
-  HWND fgBefore = GetForegroundWindow();
-  g_sh->pcForeground = (uint64_t)(uintptr_t)fgBefore;
-  printf("pid %lu, pad client %dx%d at %d,%d (dpi %u)\n", pi.dwProcessId, g_sh->clientW, g_sh->clientH, g_sh->parkX,
-         g_sh->parkY, dpi);
-
-  size_t bytes = (dll.size() + 1) * sizeof(wchar_t);
-  void* remote = VirtualAllocEx(pi.hProcess, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-  WriteProcessMemory(pi.hProcess, remote, dll.c_str(), bytes, nullptr);
-  auto loadLib = (LPTHREAD_START_ROUTINE)GetProcAddress(GetModuleHandleW(L"kernel32"), "LoadLibraryW");
-  HANDLE th = CreateRemoteThread(pi.hProcess, nullptr, 0, loadLib, remote, 0, nullptr);
-  if (!th) {
-    printf("CreateRemoteThread failed %lu\n", GetLastError());
-    TerminateProcess(pi.hProcess, 1);
-    return 1;
-  }
-  WaitForSingleObject(th, 10000);
-  DWORD mod = 0;
-  GetExitCodeThread(th, &mod);
-  printf("hook loaded: %s\n", mod ? "yes" : "NO");
-  for (int k = 0; k < 100 && !g_sh->hookReady; ++k) Sleep(20);
-  printf("hook ready: %s\n", g_sh->hookReady ? "yes" : "NO");
+  g_sh = g_view.sh;
+  printf("pid %lu (%s), pad client %dx%d at %d,%d\n", pi.dwProcessId, attachPid ? "attached, claim mode" : "started",
+         init.clientW, init.clientH, init.parkX, init.parkY);
+  bool ok = space::Inject(pi.hProcess, dll.c_str(), g_sh, 10000, &err);
+  printf("hook attached: %s %ls\n", ok ? "yes" : "NO", err.c_str());
   PumpLog();
-  if (_wgetenv(L"SPACE_LOCKFG")) printf("LockSetForegroundWindow: %d\n", LockSetForegroundWindow(LSFW_LOCK));
-  ResumeThread(pi.hThread);
+  if (!ok) {
+    if (!attachPid) TerminateProcess(pi.hProcess, 1);
+    return 1;
+  }
+  if (!attachPid) ResumeThread(pi.hThread);
+  // Other running processes (steam.exe: the games it starts go to the pad).
+  static std::vector<space::SharedView> alsoViews;
+  for (DWORD pid : also) {
+    HANDLE ph = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+                                PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE,
+                            FALSE, pid);
+    space::Shared a = init;
+    a.mode = space::Mode::Claim;
+    a.claimUntil = 0;
+    a.claimTitle[0] = 0;
+    a.adoptChildren = 1;
+    space::SharedView v;
+    std::wstring e2;
+    bool ok2 = ph && space::CreateShared(pid, &a, &v) && space::Inject(ph, dll.c_str(), v.sh, 10000, &e2);
+    printf("also pid %lu: %s %ls\n", pid, ok2 ? "attached" : "NOT attached", e2.c_str());
+    alsoViews.push_back(v);
+  }
+  if (!run.empty()) {
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", run.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
+    printf("run %ls: %lld\n", run.c_str(), (long long)(intptr_t)r);
+  }
 
   HWND main = nullptr;
-  for (int k = 0; k < 200 && !main; ++k) {
+  for (int k = 0; k < 1200 && !main; ++k) {
     Sleep(100);
     PumpLog();
     main = (HWND)(uintptr_t)g_sh->mainHwnd;
@@ -203,10 +244,11 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (!main) {
     printf("no main window (process %s)\n", WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 ? "exited" : "running");
-    TerminateProcess(pi.hProcess, 1);
+    if (!attachPid) TerminateProcess(pi.hProcess, 1);
     return 1;
   }
   Sleep(1500);  // let it lay out
+  main = (HWND)(uintptr_t)g_sh->mainHwnd;
   RECT wr, cr;
   GetWindowRect(main, &wr);
   GetClientRect(main, &cr);
@@ -230,17 +272,14 @@ int wmain(int argc, wchar_t** argv) {
          (realEx & WS_EX_TOOLWINDOW) && !(realEx & WS_EX_APPWINDOW) ? "left out (tool window)" : "LISTED", realEx,
          (void*)GetWindow(main, GW_OWNER));
   HWND fg = GetForegroundWindow();
-
   DWORD fgPid = 0;
   GetWindowThreadProcessId(fg, &fgPid);
   printf("PC foreground %p (%s)\n", (void*)fg,
-         fgPid == pi.dwProcessId ? "STOLEN" : fg == fgBefore ? "untouched" : "changed, not by the program");
+         fg == main ? "STOLEN" : fg == fgBefore ? "untouched" : "changed");
   POINT probe{g_sh->parkX + 200, g_sh->parkY + 200};
   HWND hit = WindowFromPoint(probe);
-  DWORD hitPid = 0;
-  GetWindowThreadProcessId(hit, &hitPid);
   printf("PC mouse at %ld,%ld would hit %s\n", probe.x, probe.y,
-         hitPid == pi.dwProcessId ? "THE HIDDEN PROGRAM" : "the PC's own windows");
+         GetAncestor(hit, GA_ROOT) == main ? "THE HIDDEN WINDOW" : "the PC's own windows");
   for (POINT c : clicks) {
     space::InputEvent e{space::InputType::MouseDown, c.x, c.y};
     Send(e);
@@ -249,9 +288,35 @@ int wmain(int argc, wchar_t** argv) {
     printf("clicked %ld,%ld\n", c.x, c.y);
     Sleep(500);
   }
-  printf("PC foreground after clicks: %s\n", GetForegroundWindow() == fgBefore ? "untouched" : "CHANGED");
-
+  for (UINT vk : keys) {
+    space::InputEvent e{space::InputType::KeyDown};
+    e.vk = vk;
+    Send(e);
+    Sleep(60);
+    e.type = space::InputType::KeyUp;
+    Send(e);
+    printf("key 0x%x\n", vk);
+    Sleep(700);
+  }
+  printf("PC foreground after input: %s\n", GetForegroundWindow() == fgBefore ? "untouched" : "CHANGED");
   Capture(main, secs);
+  for (LONG k = 0; k < g_sh->childCount; ++k) printf("child process %u adopted\n", g_sh->children[k]);
+  for (auto& v : alsoViews)
+    if (v.sh) {
+      for (LONG k = 0; k < v.sh->childCount; ++k) printf("child process %u adopted (by another)\n", v.sh->children[k]);
+      printf("  [other hook] %s\n", v.sh->log);
+    }
+  printf("PC foreground at the end: %s\n", GetForegroundWindow() == fgBefore ? "untouched" : "CHANGED");
+  if (attachPid) {
+    if (release) {
+      space::InputEvent c{space::InputType::Release};
+      Send(c);
+      for (int k = 0; k < 50 && !g_sh->closed; ++k) Sleep(100);
+      printf("release: %s\n", g_sh->closed ? "pad windows closed" : "still open");
+    }
+    PumpLog();
+    return 0;
+  }
   space::InputEvent c{space::InputType::Close};
   Send(c);
   DWORD w = WaitForSingleObject(pi.hProcess, 10000);

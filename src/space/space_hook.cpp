@@ -1,20 +1,27 @@
-// space_hook.dll: loaded into every program launched on the GamePad
-// ("Second espace"), before its first instruction runs.
+// space_hook.dll: put into programs whose windows go to the GamePad ("Second
+// espace"): started for the pad (attached before their first instruction
+// runs, every window of theirs is the pad's), or already running on the PC
+// (Steam, a browser: only the windows claimed for the pad, and those they own).
 //
-//  - Every top-level window of the program is cloaked (DWM) the moment it is
-//    created: never drawn on the PC's screens, never hit by the PC's mouse,
-//    left out of Alt+Tab and the taskbar, but still composed by DWM so the
-//    host can capture it (Windows.Graphics.Capture). Off-screen windows are
-//    not composed: the windows are parked on a monitor instead.
-//  - The main window gets the pad's size (client area); the program never
+//  - A pad window is cloaked (DWM) the moment it is created: never drawn on
+//    the PC's screens, never hit by the PC's mouse, left out of Alt+Tab and
+//    (created as a tool window) of the taskbar, but still composed by DWM so
+//    the host can capture it (Windows.Graphics.Capture). Off-screen windows
+//    are not composed: they are parked on a monitor instead.
+//  - The main pad window gets the pad's size (client area); the program never
 //    sees it: the placement it sets or reads (SetWindowPos, MoveWindow,
 //    SetWindowPlacement, ShowWindow, GetWindowPlacement, GetWindowRect,
 //    IsZoomed, IsIconic) is kept apart, so what it saves for its next run on
 //    the PC is what it would have saved without us; and before the window
 //    closes it is put back there for real (still cloaked).
-//  - Fake focus: the program believes it is in the foreground (activation
-//    messages, GetForegroundWindow, GetActiveWindow) while the PC keeps the
-//    real focus. Its input comes from the host (mouse, keys, XInput user 0).
+//  - Fake focus: the program believes its pad window is in the foreground
+//    (activation messages, GetForegroundWindow, GetActiveWindow, GetFocus)
+//    while the PC keeps the real focus. Its input comes from the host (mouse,
+//    keys, XInput user 0). In a program with windows on both sides, what it
+//    asks about the cursor, keys, focus is answered for the side whose message
+//    its thread is handling.
+//  - Programs it starts go to the pad too when asked (games started by Steam,
+//    launchers): created suspended, the module is put into them first.
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -23,57 +30,78 @@
 #include <MinHook.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cwctype>
 #include <mutex>
+#include <set>
 #include <vector>
 
-#include "space/space_shared.h"
+#include "space/space_inject.h"
 
 namespace {
 
-space::Shared* g_sh = nullptr;
+space::Shared* volatile g_sh = nullptr;  // null: not attached (every hook passes through)
 HANDLE g_inEvent = nullptr;
 HMODULE g_self = nullptr;
+wchar_t g_selfPath[MAX_PATH];
 std::recursive_mutex g_mu;
+bool g_hooked = false;
 thread_local int t_internal = 0;  // > 0 while we move windows ourselves
 POINT g_cursor{};                 // the pad's pointer, screen coordinates
+UINT g_adoptMsg = 0;              // (registered) adopt the window on its own thread
 
 struct Managed {
   HWND h;
-  bool popup;            // owned / tool / menu window: not the pad's main window
+  bool popup;            // owned / tool / menu window: not a pad main window
   bool shown = false;
   bool subclassed = false;
   WINDOWPLACEMENT virt{sizeof(WINDOWPLACEMENT)};  // what the program believes
   bool virtValid = false;
-  // Its own WS_EX_TOOLWINDOW / WS_EX_APPWINDOW: for real every top-level
-  // window is a tool window (the taskbar never lists it; cloaking alone does
-  // not keep it off the taskbar), what the program reads is its own choice.
+  // Its own WS_EX_TOOLWINDOW / WS_EX_APPWINDOW: for real every pad window is a
+  // tool window (the taskbar never lists it; cloaking alone does not keep it
+  // off the taskbar), what the program reads is its own choice.
   DWORD origEx = 0;
   bool origKnown = false;
 };
-thread_local DWORD t_createEx = 0;
-thread_local bool t_creatingTop = false;
-constexpr DWORD kTaskbarBits = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
-DWORD RealExStyle(DWORD wanted) { return (wanted & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW; }
 std::vector<Managed> g_wins;
 HWND g_main = nullptr;
+std::set<HWND> g_pcShown;     // the program's visible top-level windows on the PC
+ULONGLONG g_foreignAt = 0;    // last WM_COPYDATA from another process (a launch forwarded from the PC)
+
+// Creation in progress on this thread (top-level windows, innermost last).
+struct Creating {
+  DWORD ex;
+  bool pad;
+};
+thread_local std::vector<Creating> t_creating;
+// The message this thread handles is for a pad window (WH_GETMESSAGE).
+thread_local bool t_padCtx = false;
+
+constexpr DWORD kTaskbarBits = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
+DWORD RealExStyle(DWORD wanted) { return (wanted & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW; }
 
 void HookLog(const char* fmt, ...) {
-  if (!g_sh) return;
+  space::Shared* sh = g_sh;
   char buf[512];
   va_list a;
   va_start(a, fmt);
   vsnprintf(buf, sizeof buf, fmt, a);
   va_end(a);
-  memcpy(g_sh->log, buf, sizeof buf);
   if (const char* lf = getenv("SPACE_LOG")) {
     if (FILE* f = fopen(lf, "a")) {
-      fprintf(f, "%lu %s\n", GetTickCount(), buf);
+      fprintf(f, "%lu [%lu] %s\n", GetTickCount(), GetCurrentProcessId(), buf);
       fclose(f);
     }
   }
-  InterlockedIncrement(&g_sh->logSeq);
   OutputDebugStringA(buf);
+  if (!sh) return;
+  memcpy(sh->log, buf, sizeof buf);
+  InterlockedIncrement(&sh->logSeq);
+}
+bool Tracing() {
+  static int on = getenv("SPACE_LOG") ? 1 : 0;
+  return on;
 }
 
 // ---------------------------------------------------------------- originals
@@ -102,11 +130,30 @@ decltype(&GetCursorPos) oGetCursorPos;
 decltype(&SetCursorPos) oSetCursorPos;
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using XInputGetCapsFn = DWORD(WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
+using SetLongFn = LONG_PTR(NTAPI*)(HWND, int, LONG_PTR, BOOL);
+SetLongFn oNtSetWindowLong, oNtSetWindowLongPtr;
 
 Managed* Find(HWND h) {
   for (auto& w : g_wins)
     if (w.h == h) return &w;
   return nullptr;
+}
+
+bool IsPad(HWND h) {  // a pad window of ours, or a child of one
+  if (!h) return false;
+  std::lock_guard l(g_mu);
+  return Find(h) || Find(GetAncestor(h, GA_ROOT));
+}
+
+// The program's view is the pad's: the message being handled is for a pad
+// window, or every visible window of a program started for the pad is.
+bool Virt() {
+  space::Shared* sh = g_sh;
+  if (!sh) return false;
+  if (t_padCtx) return true;
+  if (sh->mode != space::Mode::Full) return false;
+  std::lock_guard l(g_mu);
+  return g_pcShown.empty();
 }
 
 bool IsTopLevel(HWND h) {
@@ -122,16 +169,17 @@ void Cloak(HWND h) {
 }
 
 void PublishWindows() {
-  if (!g_sh) return;
+  space::Shared* sh = g_sh;
+  if (!sh) return;
   std::lock_guard l(g_mu);
   uint32_t n = 0;
   for (auto& w : g_wins) {
     if (n >= (uint32_t)space::kMaxWindows) break;
-    g_sh->windows[n++] = {(uint64_t)(uintptr_t)w.h, w.shown ? 1u : 0u, w.popup ? 1u : 0u};
+    sh->windows[n++] = {(uint64_t)(uintptr_t)w.h, w.shown ? 1u : 0u, w.popup ? 1u : 0u};
   }
-  g_sh->windowCount = n;
-  g_sh->mainHwnd = (uint64_t)(uintptr_t)g_main;
-  InterlockedIncrement(&g_sh->windowsSeq);
+  sh->windowCount = n;
+  sh->mainHwnd = (uint64_t)(uintptr_t)g_main;
+  InterlockedIncrement(&sh->windowsSeq);
 }
 
 // Workspace <-> screen offset of the monitor a rect is on (rcNormalPosition is
@@ -163,7 +211,8 @@ void SetVirtFromScreenRect(Managed& m, const RECT& screen) {
 
 // The pad's geometry, for real: client area clientW x clientH at the park spot.
 void ApplyPadGeometry(HWND h) {
-  if (!g_sh) return;
+  space::Shared* sh = g_sh;
+  if (!sh) return;
   ++t_internal;
   RECT wr, cr;
   oGetWindowRect(h, &wr);
@@ -174,7 +223,7 @@ void ApplyPadGeometry(HWND h) {
   POINT c0{0, 0};
   ClientToScreen(h, &c0);
   int dx = c0.x - wr.left, dy = c0.y - wr.top;
-  oSetWindowPos(h, HWND_BOTTOM, g_sh->parkX - dx, g_sh->parkY - dy, g_sh->clientW + bw, g_sh->clientH + bh,
+  oSetWindowPos(h, HWND_BOTTOM, sh->parkX - dx, sh->parkY - dy, sh->clientW + bw, sh->clientH + bh,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
   --t_internal;
 }
@@ -188,7 +237,6 @@ void PutBackForReal(HWND h) {  // before a close: what the program believes, sti
   // Normal position for real; "maximized" stays virtual (IsZoomed and
   // GetWindowPlacement report it): showing it maximized would activate it.
   wp.showCmd = SW_SHOWNOACTIVATE;
-
   wp.flags = 0;
   oSetWindowPlacement(h, &wp);
   --t_internal;
@@ -227,21 +275,212 @@ LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWOR
 }
 
 void ChooseMain() {
-  if (g_main && IsWindow(g_main)) return;
+  if (g_main && IsWindow(g_main)) {
+    if (Managed* m = Find(g_main); m && m->shown) return;
+  }
   g_main = nullptr;
-  for (auto& w : g_wins)
-    if (w.shown && !w.popup) {
-      g_main = w.h;
+  for (auto it = g_wins.rbegin(); it != g_wins.rend(); ++it)  // (the last shown)
+    if (it->shown && !it->popup) {
+      g_main = it->h;
       break;
     }
 }
 
+// A main window shown: placement noted, pad geometry, activation.
+void OnPadShown(Managed* m) {
+  HWND h = m->h;
+  if (!m->virtValid) {  // where it would be on the PC: as created / restored by the program
+    ++t_internal;
+    oGetWindowPlacement(h, &m->virt);
+    --t_internal;
+    m->virtValid = true;
+  }
+  if (!m->subclassed && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId())
+    m->subclassed = SetWindowSubclass(h, MainSubclass, 1, 0);
+  HWND before = g_main;
+  ChooseMain();
+  if (g_main == h) {
+    ApplyPadGeometry(h);
+    if (before != h) SendActivation(h);
+  }
+}
+
+// Programs with windows on both sides: per-thread message hooks tell which
+// side the thread is working for, and adopt windows on their own thread.
+std::set<DWORD> g_hookedThreads;
+LRESULT CALLBACK GetMsgProc(int code, WPARAM w, LPARAM l) {
+  if (code == HC_ACTION && w == PM_REMOVE) {
+    const MSG* m = (const MSG*)l;
+    t_padCtx = m->hwnd && IsPad(m->hwnd);
+  }
+  return CallNextHookEx(nullptr, code, w, l);
+}
+void AdoptHere(HWND h);
+LRESULT CALLBACK CallWndProc(int code, WPARAM w, LPARAM l) {
+  if (code == HC_ACTION) {
+    const CWPSTRUCT* c = (const CWPSTRUCT*)l;
+    if (c->message == WM_COPYDATA) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId((HWND)c->wParam, &pid);
+      if (pid != GetCurrentProcessId()) g_foreignAt = GetTickCount64();
+    } else if (c->message == g_adoptMsg && g_adoptMsg && c->wParam == 0x5350) {
+      AdoptHere(c->hwnd);
+    }
+  }
+  return CallNextHookEx(nullptr, code, w, l);
+}
+void HookThread(DWORD tid) {
+  {
+    std::lock_guard l(g_mu);
+    if (!g_hookedThreads.insert(tid).second) return;
+  }
+  SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, g_self, tid);
+  SetWindowsHookExW(WH_CALLWNDPROC, CallWndProc, g_self, tid);
+}
+
+// ---------------------------------------------------------------- which side a new window is on
+// Titles compared without case, any kind of space alike ("Steam : mode
+// Big Picture" has no-break spaces in French).
+std::wstring Folded(const wchar_t* s) {
+  std::wstring r;
+  for (; s && *s; ++s) {
+    wchar_t c = *s;
+    if (c == 0xA0 || c == 0x202F || c == 0x2009 || c == 0x2007 || c == 9) c = L' ';
+    r += (wchar_t)towlower(c);
+  }
+  return r;
+}
+
+// Claim mode, the PC's windows of the program as they were (Steam shows its
+// library window when Big Picture closes, hides it when it opens): for a
+// moment around a claim and a release, they are neither shown nor hidden.
+ULONGLONG g_quietUntil = 0;
+std::set<HWND> g_attachVisible;
+bool Quiet() {
+  space::Shared* sh = g_sh;
+  return sh && sh->mode == space::Mode::Claim && GetTickCount64() < g_quietUntil;
+}
+
+bool ClaimArmed(const wchar_t* title, bool consume) {
+  space::Shared* sh = g_sh;
+  if (!sh || GetTickCount64() > sh->claimUntil) return false;
+  if (sh->claimTitle[0] && (!title || Folded(title).find(Folded(sh->claimTitle)) == std::wstring::npos)) return false;
+  if (consume) {
+    sh->claimUntil = 0;
+    g_quietUntil = GetTickCount64() + 3000;
+  }
+  return true;
+}
+
+// A window the program may show as a main window (not a helper, not an IME).
+bool Eligible(DWORD style, DWORD ex, int w, int h) {
+  if (style & WS_CHILD) return false;
+  if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
+  return w == CW_USEDEFAULT || (w >= 200 && h >= 100);
+}
+
+bool PadOwner(HWND owner) {
+  if (!owner) return false;
+  return IsPad(owner);
+}
+
+// New top-level window, unowned or owned.
+bool DecideNew(HWND owner, const wchar_t* title, DWORD style, DWORD ex, int w, int h) {
+  space::Shared* sh = g_sh;
+  if (!sh) return false;
+  if (owner) return PadOwner(owner) || (sh->mode == space::Mode::Full && Virt());
+  if (Eligible(style, ex, w, h) && ClaimArmed(title, true)) return true;
+  if (sh->mode != space::Mode::Full) return false;
+  // A window asked for from the PC (another instance forwarding its command
+  // line): the PC's.
+  if (GetTickCount64() - g_foreignAt < 3000) return false;
+  return true;
+}
+
+// Reads a LARGE_UNICODE_STRING (NtUserCreateWindowEx's window name).
+const wchar_t* LargeString(void* p, wchar_t* buf, size_t n) {
+  struct LargeStr {
+    ULONG Length;
+    ULONG MaximumLength : 31;
+    ULONG bAnsi : 1;
+    void* Buffer;
+  };
+  auto* s = (LargeStr*)p;
+  if (!s || s->bAnsi || !s->Buffer) return nullptr;
+  size_t len = std::min<size_t>(s->Length / 2, n - 1);
+  memcpy(buf, s->Buffer, len * 2);
+  buf[len] = 0;
+  return buf;
+}
+
+void Register(HWND h, bool popup, DWORD origEx, bool origKnown) {
+  std::lock_guard l(g_mu);
+  if (Find(h)) return;
+  Managed m{h, popup};
+  m.origEx = origEx;
+  m.origKnown = origKnown;
+  g_wins.push_back(m);
+}
+
+// An existing window of ours goes to the pad (claimed when shown): on its
+// own thread (subclassing needs it).
+void AdoptHere(HWND h) {
+  if (!g_sh || !IsWindow(h)) return;
+  {
+    std::lock_guard l(g_mu);
+    if (Find(h)) return;
+  }
+  Cloak(h);
+  ++t_internal;
+  DWORD ex = (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE);
+  oNtSetWindowLongPtr(h, GWL_EXSTYLE, (LONG_PTR)RealExStyle(ex), FALSE);
+  --t_internal;
+  Register(h, GetWindow(h, GW_OWNER) != nullptr, ex, true);
+  {
+    std::lock_guard l(g_mu);
+    g_pcShown.erase(h);
+    Managed* m = Find(h);
+    m->shown = IsWindowVisible(h) != FALSE;
+    if (m->shown && !m->popup) OnPadShown(m);
+  }
+  HookLog("hook: window %p claimed for the pad", (void*)h);
+  PublishWindows();
+}
+void Adopt(HWND h) {
+  if (GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) AdoptHere(h);
+  else {
+    HookThread(GetWindowThreadProcessId(h, nullptr));
+    SendMessageTimeoutW(h, g_adoptMsg, 0x5350, 0, SMTO_NORMAL, 2000, nullptr);
+  }
+}
+
+// About to be shown, not ours yet: claimed now?
+void MaybeClaimOnShow(HWND h) {
+  if (!g_sh || t_internal) return;
+  {
+    std::lock_guard l(g_mu);
+    if (Find(h)) return;
+  }
+  if (!IsTopLevel(h) || GetWindow(h, GW_OWNER)) return;
+  RECT r;
+  oGetWindowRect(h, &r);
+  wchar_t title[128] = {};
+  GetWindowTextW(h, title, 128);
+  if (!Eligible((DWORD)GetWindowLongW(h, GWL_STYLE), (DWORD)GetWindowLongW(h, GWL_EXSTYLE), r.right - r.left,
+                r.bottom - r.top) ||
+      !ClaimArmed(title, true))
+    return;
+  Adopt(h);
+}
+
 // In-context WinEvent hook: runs in the thread that created / shows the window.
 void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, DWORD, DWORD) {
+  space::Shared* sh = g_sh;
+  if (!sh) return;
   if (ev == EVENT_SYSTEM_FOREGROUND) {
     // Taken anyway (granted by Windows to a freshly started program): give
     // the PC its foreground window back at once.
-    HWND pc = g_sh ? (HWND)(uintptr_t)g_sh->pcForeground : nullptr;
+    HWND pc = (HWND)(uintptr_t)sh->pcForeground;
     bool ours;
     {
       std::lock_guard l(g_mu);
@@ -255,51 +494,58 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
   }
   if (obj != OBJID_WINDOW || child != CHILDID_SELF || !h) return;
   if (ev == EVENT_OBJECT_CREATE) {
+    HookThread(GetCurrentThreadId());
     if (!IsTopLevel(h)) return;
-    Cloak(h);  // before it is ever shown
-    std::lock_guard l(g_mu);
-    if (!Find(h)) {
-      Managed m{h};
-      wchar_t cls[64] = {};
-      GetClassNameW(h, cls, 64);
-      DWORD ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);
-      if (t_creatingTop) {
-        ex = t_createEx;
-        m.origEx = ex;
-        m.origKnown = true;
-      } else {  // (created by the system: menus...)
-        ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);
-        if (!(ex & WS_EX_TOOLWINDOW)) SetWindowLongW(h, GWL_EXSTYLE, (LONG)RealExStyle(ex));
-      }
-      m.popup = GetWindow(h, GW_OWNER) || (ex & WS_EX_TOOLWINDOW) || !wcscmp(cls, L"#32768");
-      g_wins.push_back(m);
+    bool pad;
+    DWORD ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);
+    bool known = false;
+    if (!t_creating.empty()) {  // (through NtUserCreateWindowEx: decided there)
+      pad = t_creating.back().pad;
+      ex = t_creating.back().ex;
+      known = true;
+    } else {  // created by the system (menus...): the side of what the thread works for
+      HWND owner = GetWindow(h, GW_OWNER);
+      pad = owner ? PadOwner(owner) : Virt();
     }
+    if (!pad) return;
+    Cloak(h);  // before it is ever shown
+    if (!known && !(ex & WS_EX_TOOLWINDOW)) {
+      ++t_internal;
+      oNtSetWindowLongPtr(h, GWL_EXSTYLE, (LONG_PTR)RealExStyle(ex), FALSE);
+      --t_internal;
+    }
+    wchar_t cls[64] = {};
+    GetClassNameW(h, cls, 64);
+    Register(h, GetWindow(h, GW_OWNER) || (ex & WS_EX_TOOLWINDOW) || !wcscmp(cls, L"#32768"), ex, known);
     PublishWindows();
   } else if (ev == EVENT_OBJECT_DESTROY) {
     std::lock_guard l(g_mu);
+    g_pcShown.erase(h);
     auto it = std::find_if(g_wins.begin(), g_wins.end(), [&](auto& w) { return w.h == h; });
     if (it == g_wins.end()) return;
     g_wins.erase(it);
     if (g_main == h) g_main = nullptr, ChooseMain();
     PublishWindows();
-    if (g_wins.empty() && g_sh) InterlockedExchange(&g_sh->closed, 1);
+    bool anyMain = std::any_of(g_wins.begin(), g_wins.end(), [](auto& w) { return !w.popup; });
+    if (!anyMain) InterlockedExchange(&sh->closed, 1);
   } else if (ev == EVENT_OBJECT_SHOW || ev == EVENT_OBJECT_HIDE) {
+    bool show = ev == EVENT_OBJECT_SHOW;
+    if (show) MaybeClaimOnShow(h);
     std::lock_guard l(g_mu);
     Managed* m = Find(h);
-    if (!m) return;
-    m->shown = ev == EVENT_OBJECT_SHOW;
-    if (m->shown && !m->popup) {
-      if (!m->virtValid) {  // where it would be on the PC: as created / restored by the program
-        oGetWindowPlacement(h, &m->virt);
-        m->virtValid = true;
+    if (!m) {
+      if (IsTopLevel(h)) {
+        if (show) g_pcShown.insert(h);
+        else g_pcShown.erase(h);
       }
-      if (!m->subclassed) m->subclassed = SetWindowSubclass(h, MainSubclass, 1, 0);
-      HWND before = g_main;
+      return;
+    }
+    m->shown = show;
+    if (show && !m->popup) OnPadShown(m);
+    else if (!show && h == g_main) {
+      g_main = nullptr;
       ChooseMain();
-      if (g_main == h) {
-        ApplyPadGeometry(h);
-        if (before != h) SendActivation(h);
-      }
+      if (g_main) ApplyPadGeometry(g_main);
     }
     PublishWindows();
   } else if (ev == EVENT_OBJECT_LOCATIONCHANGE) {
@@ -308,36 +554,71 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
     if (h != g_main) return;
     // Moved by something we did not see (window manager, DeferWindowPos...):
     // back to the pad's geometry.
-    RECT wr, cr;
-    oGetWindowRect(h, &wr);
+    RECT cr;
     GetClientRect(h, &cr);
     POINT c0{0, 0};
     ClientToScreen(h, &c0);
-    if (c0.x != g_sh->parkX || c0.y != g_sh->parkY || cr.right != g_sh->clientW || cr.bottom != g_sh->clientH)
+    if (c0.x != sh->parkX || c0.y != sh->parkY || cr.right != sh->clientW || cr.bottom != sh->clientH)
       ApplyPadGeometry(h);
   }
 }
 
+// ---------------------------------------------------------------- windows of other processes
+// A pad window of another process (Steam bringing its Big Picture window
+// forward from steam.exe): left where it is, never activated.
+bool ForeignPad(HWND h) {
+  if (!h) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (!pid || pid == GetCurrentProcessId()) return false;
+  static std::mutex mu;
+  static HWND lastH = nullptr;
+  static bool lastR = false;
+  static ULONGLONG lastAt = 0;
+  std::lock_guard l(mu);
+  ULONGLONG now = GetTickCount64();
+  if (h == lastH && now - lastAt < 1000) return lastR;
+  bool r = false;
+  space::SharedView v;
+  if (space::OpenShared(pid, &v)) {
+    for (uint32_t i = 0; i < v.sh->windowCount && i < (uint32_t)space::kMaxWindows; ++i)
+      if (v.sh->windows[i].hwnd == (uint64_t)(uintptr_t)h) r = true;
+    v.Close();
+  }
+  lastH = h, lastR = r, lastAt = now;
+  return r;
+}
+
 // ---------------------------------------------------------------- hooks
-Managed* MainManaged(HWND h) {  // the program's own calls about a non-popup managed window
+Managed* MainManaged(HWND h) {  // the program's own calls about a non-popup pad window
   if (t_internal) return nullptr;
   Managed* m = Find(h);
   if (!m || m->popup) return nullptr;
   if (!m->virtValid) {  // first call about it: where it is now is where the program put it
+    ++t_internal;
     oGetWindowPlacement(h, &m->virt);
+    --t_internal;
     m->virtValid = true;
   }
   return m;
 }
 
 BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UINT f) {
+  if (!g_sh || t_internal) return oSetWindowPos(h, after, x, y, cx, cy, f);
+  if (f & SWP_SHOWWINDOW) MaybeClaimOnShow(h);
   std::unique_lock l(g_mu);
   Managed* m = MainManaged(h);
   if (!m) {
+    bool popup = Find(h) != nullptr;
     l.unlock();
     // Popups of the program may be placed anywhere; they just never come on top
     // of the PC's windows (they are cloaked anyway) nor take the focus.
-    if (!t_internal && Find(h)) f |= SWP_NOACTIVATE;
+    if (popup) f |= SWP_NOACTIVATE;
+    else if (ForeignPad(h)) f |= SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE;
+    else if (Quiet() && (f & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) && IsTopLevel(h)) {
+      f &= ~(SWP_SHOWWINDOW | SWP_HIDEWINDOW);
+      f |= SWP_NOACTIVATE | SWP_NOZORDER;
+    }
     return oSetWindowPos(h, after, x, y, cx, cy, f);
   }
   RECT r = VirtScreenRect(*m);
@@ -354,7 +635,7 @@ BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UIN
 }
 
 BOOL WINAPI HkMoveWindow(HWND h, int x, int y, int cx, int cy, BOOL repaint) {
-  {
+  if (g_sh) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
       if (m->virt.showCmd != SW_SHOWMAXIMIZED) SetVirtFromScreenRect(*m, RECT{x, y, x + cx, y + cy});
@@ -367,84 +648,96 @@ BOOL WINAPI HkMoveWindow(HWND h, int x, int y, int cx, int cy, BOOL repaint) {
 int RealShowCmd(int cmd) {
   switch (cmd) {
     case SW_HIDE: return SW_HIDE;
-    case SW_MINIMIZE: case SW_SHOWMINIMIZED: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE:
-      return SW_SHOWNOACTIVATE;  // keeps rendering for the pad
-    default: return SW_SHOWNOACTIVATE;
+    default: return SW_SHOWNOACTIVATE;  // (minimized too: keeps rendering for the pad)
   }
 }
 
 BOOL WINAPI HkShowWindow(HWND h, int cmd) {
-  if (getenv("SPACE_LOG")) HookLog("trace: ShowWindow %p %d internal %d (fg %p)", (void*)h, cmd, t_internal, (void*)oGetForegroundWindow());
-  {
-    std::unique_lock l(g_mu);
-    if (Managed* m = MainManaged(h)) {
-      switch (cmd) {
-        case SW_MAXIMIZE: m->virt.showCmd = SW_SHOWMAXIMIZED; break;
-        case SW_MINIMIZE: case SW_SHOWMINIMIZED: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE:
-          m->virt.showCmd = SW_SHOWMINIMIZED; break;
-        case SW_RESTORE: case SW_SHOWNORMAL: m->virt.showCmd = SW_SHOWNORMAL; break;
-        default: break;
-      }
-      l.unlock();
-      return oShowWindow(h, RealShowCmd(cmd));
+  if (!g_sh || t_internal) return oShowWindow(h, cmd);
+  if (Tracing()) HookLog("trace: ShowWindow %p %d (fg %p)", (void*)h, cmd, (void*)oGetForegroundWindow());
+  if (cmd != SW_HIDE) MaybeClaimOnShow(h);
+  std::unique_lock l(g_mu);
+  if (Managed* m = MainManaged(h)) {
+    switch (cmd) {
+      case SW_MAXIMIZE: m->virt.showCmd = SW_SHOWMAXIMIZED; break;
+      case SW_MINIMIZE: case SW_SHOWMINIMIZED: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE:
+        m->virt.showCmd = SW_SHOWMINIMIZED; break;
+      case SW_RESTORE: case SW_SHOWNORMAL: m->virt.showCmd = SW_SHOWNORMAL; break;
+      default: break;
     }
-    if (!t_internal && Find(h)) {  // a popup: shown without taking the focus
-      l.unlock();
-      if (cmd == SW_SHOW || cmd == SW_SHOWNORMAL || cmd == SW_RESTORE) cmd = SW_SHOWNOACTIVATE;
-      return oShowWindow(h, cmd);
+    l.unlock();
+    return oShowWindow(h, RealShowCmd(cmd));
+  }
+  if (Find(h)) {  // a popup: shown without taking the focus
+    l.unlock();
+    if (cmd == SW_SHOW || cmd == SW_SHOWNORMAL || cmd == SW_RESTORE) cmd = SW_SHOWNOACTIVATE;
+    return oShowWindow(h, cmd);
+  }
+  l.unlock();
+  if (ForeignPad(h)) return oShowWindow(h, RealShowCmd(cmd));
+  if (Quiet() && IsTopLevel(h)) {
+    bool was;
+    {
+      std::lock_guard l2(g_mu);
+      was = g_attachVisible.count(h) != 0;
+    }
+    if (cmd == SW_HIDE ? was : !was) {
+      HookLog("hook: PC window %p kept %s", (void*)h, was ? "shown" : "hidden");
+      return was ? TRUE : FALSE;
     }
   }
   return oShowWindow(h, cmd);
 }
 
 BOOL WINAPI HkShowWindowAsync(HWND h, int cmd) {
-  {
-    std::lock_guard l(g_mu);
-    if (!t_internal && Find(h)) return oShowWindowAsync(h, RealShowCmd(cmd) == SW_HIDE ? SW_HIDE : SW_SHOWNOACTIVATE);
+  if (g_sh && !t_internal) {
+    bool ours;
+    {
+      std::lock_guard l(g_mu);
+      ours = Find(h) != nullptr;
+    }
+    if (ours || ForeignPad(h)) return oShowWindowAsync(h, RealShowCmd(cmd));
+    if (Quiet() && IsTopLevel(h)) return TRUE;
   }
   return oShowWindowAsync(h, cmd);
 }
 
-// Top-level windows are created hidden (the kernel would show and activate
-// them during the creation), then shown without activation.
+// Pad windows are created hidden (the kernel would show and activate them
+// during the creation), then shown without activation.
 HWND NTAPI HkNtCreateWindowEx(DWORD exStyle, void* cls, void* clsVer, void* name, DWORD style, int x, int y, int w,
                               int h, HWND parent, HMENU menu, HINSTANCE inst, void* param, DWORD flags, void* a15,
                               void* a16, void* a17) {
-  bool top = !(style & WS_CHILD) && (!parent || parent == GetDesktopWindow());
-  bool show = top && (style & WS_VISIBLE);
+  // (Top-level: not a child; `parent` is then its owner, if any.)
+  bool top = g_sh && !(style & WS_CHILD) && parent != HWND_MESSAGE;
+  if (!top)
+    return oNtCreateWindowEx(exStyle, cls, clsVer, name, style, x, y, w, h, parent, menu, inst, param, flags, a15, a16,
+                             a17);
+  wchar_t tb[128];
+  const wchar_t* title = LargeString(name, tb, 128);
+  HWND owner = parent == GetDesktopWindow() ? nullptr : parent;
+  bool pad = DecideNew(owner, title, style, exStyle, w, h);
+  bool show = pad && (style & WS_VISIBLE);
   if (show) style &= ~WS_VISIBLE;
-  bool wasCreating = t_creatingTop;
-  DWORD wasEx = t_createEx;
-  if (top) {
-    t_creatingTop = true;
-    t_createEx = exStyle;
-    exStyle = RealExStyle(exStyle);
-  }
+  t_creating.push_back({exStyle, pad});
+  if (pad) exStyle = RealExStyle(exStyle);
   HWND r = oNtCreateWindowEx(exStyle, cls, clsVer, name, style, x, y, w, h, parent, menu, inst, param, flags, a15, a16,
                              a17);
-  t_creatingTop = wasCreating;
-  t_createEx = wasEx;
+  t_creating.pop_back();
   if (r && show) oShowWindow(r, SW_SHOWNOACTIVATE);
-
   return r;
 }
 
-// Virtual focus: the program's windows are never really activated (Windows
-// would give them the PC's foreground whenever the PC has been left alone
-// for a while), focus and activation are played out with their messages.
+// Virtual focus: pad windows are never really activated (Windows would give
+// them the PC's foreground whenever the PC has been left alone for a while),
+// focus and activation are played out with their messages.
 using HwndFn = HWND(WINAPI*)(HWND);
 HwndFn oNtSetFocus, oNtSetActiveWindow;
 decltype(&GetFocus) oGetFocus;
 HWND g_vfocus = nullptr, g_vactive = nullptr;
 
-bool OursRoot(HWND h) {
-  std::lock_guard l(g_mu);
-  return h && Find(GetAncestor(h, GA_ROOT)) != nullptr;
-}
-
 HWND WINAPI HkNtSetFocus(HWND h) {
   HWND old = g_vfocus;
-  if (h ? OursRoot(h) : OursRoot(old)) {
+  if (g_sh && (h ? IsPad(h) : (IsPad(old) && Virt()))) {
     if (old == h) return old;
     g_vfocus = h;
     if (old && IsWindow(old)) SendMessageW(old, WM_KILLFOCUS, (WPARAM)h, 0);
@@ -455,7 +748,7 @@ HWND WINAPI HkNtSetFocus(HWND h) {
 }
 
 HWND WINAPI HkNtSetActiveWindow(HWND h) {
-  if (OursRoot(h)) {
+  if (g_sh && IsPad(h)) {
     HWND old = g_vactive;
     g_vactive = GetAncestor(h, GA_ROOT);
     return old;
@@ -470,7 +763,7 @@ decltype(&GetCapture) oGetCapture;
 HWND g_vcapture = nullptr;
 
 HWND WINAPI HkNtSetCapture(HWND h) {
-  if (OursRoot(h)) {
+  if (g_sh && IsPad(h)) {
     HWND old = g_vcapture;
     g_vcapture = h;
     if (old && old != h && IsWindow(old)) SendMessageW(old, WM_CAPTURECHANGED, 0, (LPARAM)h);
@@ -480,7 +773,7 @@ HWND WINAPI HkNtSetCapture(HWND h) {
 }
 
 BOOL WINAPI HkReleaseCapture() {
-  if (HWND old = g_vcapture) {
+  if (HWND old = g_vcapture; old && Virt()) {
     g_vcapture = nullptr;
     if (IsWindow(old)) SendMessageW(old, WM_CAPTURECHANGED, 0, 0);
     return TRUE;
@@ -488,15 +781,15 @@ BOOL WINAPI HkReleaseCapture() {
   return oReleaseCapture();
 }
 
+bool OnThisThread(HWND h) { return h && IsWindow(h) && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId(); }
+
 HWND WINAPI HkGetCapture() {
-  HWND c = g_vcapture;
-  if (c && IsWindow(c) && GetWindowThreadProcessId(c, nullptr) == GetCurrentThreadId()) return c;
+  if (Virt() && OnThisThread(g_vcapture)) return g_vcapture;
   return oGetCapture();
 }
 
 HWND WINAPI HkGetFocus() {
-  HWND f = g_vfocus;
-  if (f && IsWindow(f) && GetWindowThreadProcessId(f, nullptr) == GetCurrentThreadId()) return f;
+  if (Virt() && OnThisThread(g_vfocus)) return g_vfocus;
   return oGetFocus();
 }
 
@@ -505,21 +798,20 @@ void SendActivation(HWND h) {
   SendMessageW(h, WM_ACTIVATEAPP, TRUE, 0);
   SendMessageW(h, WM_NCACTIVATE, TRUE, 0);
   SendMessageW(h, WM_ACTIVATE, WA_ACTIVE, 0);  // (DefWindowProc / dialogs set the focus: virtual)
-  if (!g_vfocus || !IsWindow(g_vfocus)) HkNtSetFocus(h);
+  if (!g_vfocus || !IsWindow(g_vfocus) || GetAncestor(g_vfocus, GA_ROOT) != h) HkNtSetFocus(h);
 }
 
 BOOL WINAPI HkNtSetForegroundWindow(HWND h) {
-
-  {
-    std::lock_guard l(g_mu);
-    if (Find(h)) return TRUE;
+  if (g_sh) {
+    if (IsPad(h) || ForeignPad(h)) return TRUE;
+    // A program asked from the pad for a window it already has (no new
+    // window): its PC window is not brought forward.
+    if (GetTickCount64() <= g_sh->claimUntil || Quiet()) return TRUE;
   }
   return oNtSetForegroundWindow(h);
 }
 
 // GWL_EXSTYLE as the program set it (see Managed::origEx).
-using SetLongFn = LONG_PTR(NTAPI*)(HWND, int, LONG_PTR, BOOL);
-SetLongFn oNtSetWindowLong, oNtSetWindowLongPtr;
 decltype(&GetWindowLongW) oGetWindowLongW;
 decltype(&GetWindowLongPtrW) oGetWindowLongPtrW;
 
@@ -531,7 +823,7 @@ bool ExStyleOf(HWND h, DWORD* orig) {
   return true;
 }
 LONG_PTR SetExStyle(SetLongFn real, HWND h, int idx, LONG_PTR v, BOOL ansi) {
-  if (idx == GWL_EXSTYLE && !t_internal) {
+  if (idx == GWL_EXSTYLE && !t_internal && g_sh) {
     std::unique_lock l(g_mu);
     if (Managed* m = Find(h); m && m->origKnown) {
       DWORD old = m->origEx;
@@ -561,10 +853,10 @@ LONG_PTR WINAPI HkGetWindowLongPtrW(HWND h, int idx) {
 }
 
 BOOL WINAPI HkSetWindowPlacement(HWND h, const WINDOWPLACEMENT* wp) {
-  {
+  if (g_sh && !t_internal) {
     std::unique_lock l(g_mu);
     Managed* m = Find(h);
-    if (!t_internal && m && !m->popup) {
+    if (m && !m->popup) {
       m->virt = *wp;
       m->virt.length = sizeof(WINDOWPLACEMENT);
       m->virtValid = true;
@@ -578,7 +870,7 @@ BOOL WINAPI HkSetWindowPlacement(HWND h, const WINDOWPLACEMENT* wp) {
 }
 
 BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
-  {
+  if (g_sh) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
       *wp = m->virt;
@@ -590,7 +882,7 @@ BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
 }
 
 BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
-  {
+  if (g_sh) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
       *r = VirtScreenRect(*m);
@@ -601,7 +893,7 @@ BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
 }
 
 BOOL WINAPI HkIsZoomed(HWND h) {
-  {
+  if (g_sh) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) return m->virt.showCmd == SW_SHOWMAXIMIZED;
   }
@@ -609,7 +901,7 @@ BOOL WINAPI HkIsZoomed(HWND h) {
 }
 
 BOOL WINAPI HkIsIconic(HWND h) {
-  {
+  if (g_sh) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) return m->virt.showCmd == SW_SHOWMINIMIZED;
   }
@@ -617,27 +909,30 @@ BOOL WINAPI HkIsIconic(HWND h) {
 }
 
 HWND WINAPI HkGetForegroundWindow() {
-  std::lock_guard l(g_mu);
-  return g_main ? g_main : oGetForegroundWindow();
+  if (Virt()) {
+    std::lock_guard l(g_mu);
+    if (g_main) return g_main;
+  }
+  return oGetForegroundWindow();
 }
 
 BOOL WINAPI HkSetForegroundWindow(HWND h) {
-  std::lock_guard l(g_mu);
-  return Find(h) ? TRUE : oSetForegroundWindow(h);  // never steals the PC's focus
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;  // never steals the PC's focus
+  return oSetForegroundWindow(h);
 }
 
 BOOL WINAPI HkBringWindowToTop(HWND h) {
-  std::lock_guard l(g_mu);
-  return Find(h) ? TRUE : oBringWindowToTop(h);
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;
+  return oBringWindowToTop(h);
 }
 
 HWND WINAPI HkGetActiveWindow() {
-  HWND a = g_vactive;
-  if (a && IsWindow(a) && GetWindowThreadProcessId(a, nullptr) == GetCurrentThreadId()) return a;
+  if (Virt() && OnThisThread(g_vactive)) return g_vactive;
   return oGetActiveWindow();
 }
 
 BOOL WINAPI HkGetCursorPos(LPPOINT p) {
+  if (!Virt()) return oGetCursorPos(p);
   if (!p) return FALSE;
   *p = g_cursor;
   return TRUE;
@@ -645,6 +940,7 @@ BOOL WINAPI HkGetCursorPos(LPPOINT p) {
 
 decltype(&GetMessagePos) oGetMessagePos;
 DWORD WINAPI HkGetMessagePos() {  // (the pad's pointer, as GetCursorPos)
+  if (!Virt()) return oGetMessagePos();
   return MAKELONG((short)g_cursor.x, (short)g_cursor.y);
 }
 
@@ -664,12 +960,17 @@ void SetKey(UINT vk, bool down) {
   if (generic) g_keys[generic] = (uint8_t)((g_keys[generic] & 1) | (down ? 0x80 : 0));
 }
 SHORT WINAPI HkGetKeyState(int vk) {
+  if (!Virt()) return oGetKeyState(vk);
   uint8_t k = g_keys[vk & 0xff];
   if ((vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL)) return (SHORT)((k & 0x80 ? 0x8000 : 0) | (oGetKeyState(vk) & 1));
   return (SHORT)((k & 0x80 ? 0x8000 : 0) | (k & 1));
 }
-SHORT WINAPI HkGetAsyncKeyState(int vk) { return (SHORT)(g_keys[vk & 0xff] & 0x80 ? 0x8000 : 0); }
+SHORT WINAPI HkGetAsyncKeyState(int vk) {
+  if (!Virt()) return oGetAsyncKeyState(vk);
+  return (SHORT)(g_keys[vk & 0xff] & 0x80 ? 0x8000 : 0);
+}
 BOOL WINAPI HkGetKeyboardState(PBYTE out) {
+  if (!Virt()) return oGetKeyboardState(out);
   if (!out) return FALSE;
   memcpy(out, g_keys, 256);
   for (int vk : {VK_CAPITAL, VK_NUMLOCK, VK_SCROLL}) out[vk] = (uint8_t)((out[vk] & 0x80) | (oGetKeyState(vk) & 1));
@@ -677,6 +978,7 @@ BOOL WINAPI HkGetKeyboardState(PBYTE out) {
 }
 
 BOOL WINAPI HkSetCursorPos(int x, int y) {  // the PC's pointer stays where the PC user put it
+  if (!Virt()) return oSetCursorPos(x, y);
   g_cursor = {x, y};
   return TRUE;
 }
@@ -686,9 +988,10 @@ XInputGetStateFn oXGetState[5];
 XInputGetCapsFn oXGetCaps[5];
 
 DWORD PadState(DWORD user, XINPUT_STATE* s) {
-  if (user != 0 || !g_sh || !g_sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
+  space::Shared* sh = g_sh;
+  if (user != 0 || !sh || !sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
   if (!s) return ERROR_BAD_ARGUMENTS;
-  space::PadState p = g_sh->pad;
+  space::PadState p = sh->pad;
   s->dwPacketNumber = p.packet;
   s->Gamepad.wButtons = p.buttons;
   s->Gamepad.bLeftTrigger = p.lt;
@@ -700,7 +1003,8 @@ DWORD PadState(DWORD user, XINPUT_STATE* s) {
   return ERROR_SUCCESS;
 }
 DWORD PadCaps(DWORD user, XINPUT_CAPABILITIES* c) {
-  if (user != 0 || !g_sh || !g_sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
+  space::Shared* sh = g_sh;
+  if (user != 0 || !sh || !sh->padConnected) return ERROR_DEVICE_NOT_CONNECTED;
   if (!c) return ERROR_BAD_ARGUMENTS;
   *c = {};
   c->Type = XINPUT_DEVTYPE_GAMEPAD;
@@ -711,9 +1015,21 @@ DWORD PadCaps(DWORD user, XINPUT_CAPABILITIES* c) {
   return ERROR_SUCCESS;
 }
 template <int I>
-DWORD WINAPI HkXGetState(DWORD u, XINPUT_STATE* s) { return PadState(u, s); }
+DWORD WINAPI HkXGetState(DWORD u, XINPUT_STATE* s) {
+  if (!Virt()) return oXGetState[I] ? oXGetState[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadState(u, s);
+}
 template <int I>
-DWORD WINAPI HkXGetCaps(DWORD u, DWORD, XINPUT_CAPABILITIES* c) { return PadCaps(u, c); }
+DWORD WINAPI HkXGetCaps(DWORD u, DWORD f, XINPUT_CAPABILITIES* c) {
+  if (!Virt()) return oXGetCaps[I] ? oXGetCaps[I](u, f, c) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadCaps(u, c);
+}
+XInputGetStateFn oXGetStateEx[5];
+template <int I>
+DWORD WINAPI HkXGetStateEx(DWORD u, XINPUT_STATE* s) {
+  if (!Virt()) return oXGetStateEx[I] ? oXGetStateEx[I](u, s) : ERROR_DEVICE_NOT_CONNECTED;
+  return PadState(u, s);
+}
 
 const wchar_t* kXInputDlls[5] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll", L"xinput1_2.dll",
                                  L"xinput1_1.dll"};
@@ -730,8 +1046,7 @@ void HookXInput() {
     MH_EnableHook((void*)p);
   }
   if (auto p = GetProcAddress(m, (LPCSTR)100)) {  // XInputGetStateEx (guide button)
-    void* dummy;
-    MH_CreateHook((void*)p, (void*)&HkXGetState<I>, &dummy);
+    MH_CreateHook((void*)p, (void*)&HkXGetStateEx<I>, (void**)&oXGetStateEx[I]);
     MH_EnableHook((void*)p);
   }
   if (auto p = GetProcAddress(m, "XInputGetCapabilities")) {
@@ -741,14 +1056,124 @@ void HookXInput() {
   HookLog("hook: XInput hooked in %ls", kXInputDlls[I]);
 }
 
+// ---------------------------------------------------------------- programs it starts
+using CreateProcessInternalWFn = BOOL(WINAPI*)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
+                                                BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION,
+                                                PHANDLE);
+CreateProcessInternalWFn oCreateProcessInternalW;
+
+std::wstring Lower(std::wstring s) {
+  for (auto& c : s) c = (wchar_t)towlower(c);
+  return s;
+}
+
+// The program a command line starts (app name, else its first token).
+std::wstring ChildImage(LPCWSTR app, LPCWSTR cmd) {
+  if (app && *app) return app;
+  if (!cmd) return {};
+  std::wstring c = cmd;
+  size_t a = c.find_first_not_of(L" \t");
+  if (a == std::wstring::npos) return {};
+  if (c[a] == L'"') {
+    size_t b = c.find(L'"', a + 1);
+    return c.substr(a + 1, b == std::wstring::npos ? std::wstring::npos : b - a - 1);
+  }
+  size_t b = c.find_first_of(L" \t", a);
+  return c.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a);
+}
+
+bool AdoptableChild(LPCWSTR app, LPCWSTR cmd) {
+  space::Shared* sh = g_sh;
+  if (!sh || !sh->adoptChildren) return false;
+  std::wstring c = cmd ? Lower(cmd) : L"";
+  if (c.find(L"--type=") != std::wstring::npos) return false;  // (Chromium / Electron / CEF helpers)
+  std::wstring img = Lower(ChildImage(app, cmd));
+  std::wstring name = img.substr(img.find_last_of(L"\\/") + 1);
+  static const wchar_t* kSkip[] = {L"werfault.exe", L"conhost.exe", L"crashpad_handler.exe", L"steamwebhelper.exe",
+                                   L"steamerrorreporter.exe", L"steamerrorreporter64.exe", L"gldriverquery.exe",
+                                   L"gldriverquery64.exe", L"vulkandriverquery.exe", L"vulkandriverquery64.exe",
+                                   L"steamservice.exe", L"cmd.exe", L"reg.exe", L"rundll32.exe"};
+  for (auto* s : kSkip)
+    if (name == s) return false;
+  if (sh->mode == space::Mode::Claim) {
+    // (Steam: its own helpers live next to it; games in steamapps)
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring dir = Lower(self);
+    dir = dir.substr(0, dir.find_last_of(L'\\') + 1);
+    if (img.rfind(dir, 0) == 0 && img.find(L"\\steamapps\\") == std::wstring::npos) return false;
+  }
+  return true;
+}
+
+BOOL WINAPI HkCreateProcessInternalW(HANDLE tok, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                     LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir,
+                                     LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi, PHANDLE newTok) {
+  if (!AdoptableChild(app, cmd))
+    return oCreateProcessInternalW(tok, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, newTok);
+  BOOL ok = oCreateProcessInternalW(tok, app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED, env, dir, si, pi, newTok);
+  if (!ok || !pi) return ok;
+  space::Shared* sh = g_sh;
+  std::wstring img = ChildImage(app, cmd);
+  BOOL wow = FALSE;
+  IsWow64Process(pi->hProcess, &wow);
+  bool adopted = false;
+  if (sh && !wow) {
+    space::Shared init = *sh;
+    init.mode = space::Mode::Full;
+    init.adoptChildren = 1;
+    init.claimUntil = 0;
+    init.claimHwnd = 0;
+    space::SharedView v;  // (kept open: the host opens it by name)
+    std::wstring err;
+    if (space::CreateShared(pi->dwProcessId, &init, &v) && space::Inject(pi->hProcess, g_selfPath, v.sh, 8000, &err)) {
+      adopted = true;
+      LONG n = sh->childCount;
+      if (n < space::kMaxChildren) {
+        sh->children[n] = pi->dwProcessId;
+        InterlockedIncrement(&sh->childCount);
+      }
+    }
+    HookLog("hook: started %ls (pid %lu) %s %ls", img.c_str(), pi->dwProcessId, adopted ? "for the pad" : "ON THE PC:",
+            err.c_str());
+  } else {
+    HookLog("hook: started %ls (pid %lu, 32-bit) on the PC", img.c_str(), pi->dwProcessId);
+  }
+  if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+  return ok;
+}
+
+// Chromium (Chrome, Edge, Electron apps, Steam's Big Picture) stops drawing a
+// window it believes hidden: cloaked, or covered by other windows (its
+// occlusion tracker walks the windows in z-order, and a pad window sits at the
+// bottom, under the PC's). For the program, its pad windows are not cloaked
+// and come first in that order.
+decltype(&DwmGetWindowAttribute) oDwmGetWindowAttribute;
+HRESULT WINAPI HkDwmGetWindowAttribute(HWND h, DWORD attr, PVOID pv, DWORD cb) {
+  HRESULT hr = oDwmGetWindowAttribute(h, attr, pv, cb);
+  if (SUCCEEDED(hr) && attr == DWMWA_CLOAKED && pv && cb >= sizeof(DWORD) && g_sh && IsPad(h)) *(DWORD*)pv = 0;
+  return hr;
+}
+decltype(&EnumWindows) oEnumWindows;
+BOOL WINAPI HkEnumWindows(WNDENUMPROC proc, LPARAM lp) {
+  if (!g_sh) return oEnumWindows(proc, lp);
+  std::vector<HWND> all;
+  oEnumWindows([](HWND h, LPARAM p) -> BOOL { ((std::vector<HWND>*)p)->push_back(h); return TRUE; }, (LPARAM)&all);
+  {
+    std::lock_guard l(g_mu);
+    std::stable_partition(all.begin(), all.end(), [](HWND h) { return Find(h) != nullptr; });
+  }
+  for (HWND h : all)
+    if (!proc(h, lp)) break;
+  return TRUE;
+}
+
 template <typename T>
 bool Hook(LPCWSTR mod, LPCSTR name, void* detour, T* orig) {
-  void* target = nullptr;
   if (MH_CreateHookApi(mod, name, detour, (void**)orig) != MH_OK) {
     HookLog("hook: %s not hooked", name);
     return false;
   }
-  (void)target;
   return true;
 }
 
@@ -764,6 +1189,26 @@ HWND ChildAt(HWND top, POINT screen) {
   }
 }
 
+// The pad window under a screen point: the topmost shown one (popups,
+// dialogs over the main window), else the main window.
+HWND TopAt(POINT s, HWND main) {
+  std::vector<HWND> shown;
+  {
+    std::lock_guard l(g_mu);
+    for (auto& w : g_wins)
+      if (w.shown && w.h != main) shown.push_back(w.h);
+  }
+  if (shown.empty()) return main;
+  for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+    if (h == main) break;
+    if (std::find(shown.begin(), shown.end(), h) == shown.end()) continue;
+    RECT r;
+    oGetWindowRect(h, &r);
+    if (PtInRect(&r, s)) return h;
+  }
+  return main;
+}
+
 int g_buttons = 0;  // MK_* held
 
 void Dispatch(const space::InputEvent& e) {
@@ -771,6 +1216,17 @@ void Dispatch(const space::InputEvent& e) {
   {
     std::lock_guard l(g_mu);
     main = g_main;
+  }
+  if (e.type == space::InputType::Release) {
+    g_quietUntil = GetTickCount64() + 8000;
+    std::vector<HWND> tops;
+    {
+      std::lock_guard l(g_mu);
+      for (auto& w : g_wins)
+        if (!w.popup) tops.push_back(w.h);
+    }
+    for (HWND h : tops) PostMessageW(h, WM_CLOSE, 0, 0);
+    return;
   }
   if (!main) return;
   switch (e.type) {
@@ -781,60 +1237,81 @@ void Dispatch(const space::InputEvent& e) {
       POINT s{e.x, e.y};
       ClientToScreen(main, &s);
       g_cursor = s;
-      HWND target = g_vcapture && IsWindow(g_vcapture) ? g_vcapture : ChildAt(main, s);
+      HWND target = g_vcapture && IsWindow(g_vcapture) ? g_vcapture : ChildAt(TopAt(s, main), s);
       POINT c = s;
       ScreenToClient(target, &c);
-      if (getenv("SPACE_LOG") && e.type != space::InputType::MouseMove) {
+      if (Tracing() && e.type != space::InputType::MouseMove) {
         wchar_t cls[64] = {};
         GetClassNameW(target, cls, 64);
         HookLog("trace: mouse %d at %ld,%ld -> %p %ls %ld,%ld", (int)e.type, (long)e.x, (long)e.y, (void*)target, cls, c.x, c.y);
       }
-
       static const UINT downMsg[3] = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN};
       static const UINT upMsg[3] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP};
       static const int mk[3] = {MK_LBUTTON, MK_RBUTTON, MK_MBUTTON};
+      static const UINT vkb[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
       int b = std::clamp(e.button, 0, 2);
       LPARAM lp = MAKELPARAM(c.x, c.y);
+      // Non-client area (title bar, borders): the NC messages, screen coordinates.
+      LRESULT hit = SendMessageW(target, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y));
+      bool nc = hit != HTCLIENT && hit != HTNOWHERE && hit != HTTRANSPARENT && hit != HTERROR;
+      LPARAM slp = MAKELPARAM(s.x, s.y);
       if (e.type == space::InputType::MouseMove) {
-        PostMessageW(target, WM_MOUSEMOVE, g_buttons, lp);
+        if (nc) PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
+        else PostMessageW(target, WM_MOUSEMOVE, g_buttons, lp);
       } else if (e.type == space::InputType::MouseDown) {
-        static const UINT vkb[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
         SetKey(vkb[b], true);
         g_buttons |= mk[b];
-        PostMessageW(target, WM_MOUSEMOVE, g_buttons & ~mk[b], lp);
-        PostMessageW(target, downMsg[b], g_buttons, lp);
+        if (nc) {
+          PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
+          PostMessageW(target, downMsg[b] - WM_LBUTTONDOWN + WM_NCLBUTTONDOWN, hit, slp);
+        } else {
+          PostMessageW(target, WM_MOUSEMOVE, g_buttons & ~mk[b], lp);
+          PostMessageW(target, downMsg[b], g_buttons, lp);
+        }
       } else if (e.type == space::InputType::MouseUp) {
-        static const UINT vkb[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
         SetKey(vkb[b], false);
         g_buttons &= ~mk[b];
-        PostMessageW(target, upMsg[b], g_buttons, lp);
+        if (nc) PostMessageW(target, upMsg[b] - WM_LBUTTONUP + WM_NCLBUTTONUP, hit, slp);
+        else PostMessageW(target, upMsg[b], g_buttons, lp);
       } else {
-        PostMessageW(target, e.button ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL, MAKEWPARAM(g_buttons, (short)e.delta),
-                     MAKELPARAM(s.x, s.y));
+        PostMessageW(target, e.button ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL, MAKEWPARAM(g_buttons, (short)e.delta), slp);
       }
       break;
     }
     case space::InputType::KeyDown:
     case space::InputType::KeyUp:
     case space::InputType::Char: {
-      GUITHREADINFO gi{sizeof gi};
-      (void)gi;
       HWND focus = g_vfocus && IsWindow(g_vfocus) ? g_vfocus : main;
       UINT sc = MapVirtualKeyW(e.vk, MAPVK_VK_TO_VSC);
+      bool ext = e.vk == VK_LEFT || e.vk == VK_RIGHT || e.vk == VK_UP || e.vk == VK_DOWN || e.vk == VK_DELETE ||
+                 e.vk == VK_INSERT || e.vk == VK_HOME || e.vk == VK_END || e.vk == VK_PRIOR || e.vk == VK_NEXT;
+      LPARAM base = 1 | (sc << 16) | (ext ? 1u << 24 : 0);
       if (e.type != space::InputType::Char) SetKey(e.vk, e.type == space::InputType::KeyDown);
       if (e.type == space::InputType::KeyDown) {
-        PostMessageW(focus, WM_KEYDOWN, e.vk, 1 | (sc << 16));
-        if (e.ch) PostMessageW(focus, WM_CHAR, e.ch, 1 | (sc << 16));
+        PostMessageW(focus, WM_KEYDOWN, e.vk, base);
+        if (e.ch) PostMessageW(focus, WM_CHAR, e.ch, base);
       } else if (e.type == space::InputType::KeyUp) {
-        PostMessageW(focus, WM_KEYUP, e.vk, 1 | (sc << 16) | (1u << 30) | (1u << 31));
+        PostMessageW(focus, WM_KEYUP, e.vk, base | (1u << 30) | (1u << 31));
       } else if (e.ch) {
         PostMessageW(focus, WM_CHAR, e.ch, 1);
       }
       break;
     }
-    case space::InputType::Activate:
+    case space::InputType::Activate: {
+      HWND want = (HWND)(uintptr_t)(((uint64_t)(uint32_t)e.delta << 32) | (uint32_t)e.vk);
+      if (want && want != main) {
+        std::lock_guard l(g_mu);
+        Managed* m = Find(want);
+        if (m && !m->popup && m->shown) {  // another pad window of the program on the pad
+          g_main = want;
+          ApplyPadGeometry(want);
+          PublishWindows();
+          main = want;
+        }
+      }
       SendActivation(main);
       break;
+    }
     case space::InputType::Close: {
       std::vector<HWND> tops;
       {
@@ -864,12 +1341,20 @@ DWORD WINAPI Worker(LPVOID) {
     DWORD w = MsgWaitForMultipleObjects(1, &g_inEvent, FALSE, 250, QS_ALLINPUT);
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-    if (w == WAIT_OBJECT_0 && g_sh) {
-      while (g_sh->inTail != g_sh->inHead) {
-        space::InputEvent e = g_sh->in[g_sh->inTail % space::kInputRing];
-        InterlockedIncrement(&g_sh->inTail);
+    space::Shared* sh = g_sh;
+    if (!sh) continue;
+    if (w == WAIT_OBJECT_0) {
+      while (sh->inTail != sh->inHead) {
+        space::InputEvent e = sh->in[sh->inTail % space::kInputRing];
+        InterlockedIncrement(&sh->inTail);
         Dispatch(e);
       }
+    }
+    if (HWND h = (HWND)(uintptr_t)sh->claimHwnd) {  // an existing window claimed by the host
+      sh->claimHwnd = 0;
+      DWORD pid = 0;
+      GetWindowThreadProcessId(h, &pid);
+      if (pid == GetCurrentProcessId()) Adopt(h);
     }
     HookXInput<0>();
     HookXInput<1>();
@@ -879,16 +1364,28 @@ DWORD WINAPI Worker(LPVOID) {
   }
 }
 
-void Init() {
-  wchar_t name[64];
-  swprintf(name, 64, L"%ls%lu", space::kSharedName, GetCurrentProcessId());
-  HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
-  if (map) g_sh = (space::Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(space::Shared));
-  swprintf(name, 64, L"%ls%lu", space::kInputEventName, GetCurrentProcessId());
-  g_inEvent = OpenEventW(SYNCHRONIZE, FALSE, name);
-  if (!g_inEvent) g_inEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+// Threads that already have windows (attached to a running program).
+void HookExistingThreads() {
+  EnumWindows(
+      [](HWND h, LPARAM) -> BOOL {
+        DWORD pid = 0;
+        DWORD tid = GetWindowThreadProcessId(h, &pid);
+        if (pid == GetCurrentProcessId()) {
+          HookThread(tid);
+          if (IsWindowVisible(h)) {
+            std::lock_guard l(g_mu);
+            if (!Find(h)) g_pcShown.insert(h), g_attachVisible.insert(h);
+          }
+        }
+        return TRUE;
+      },
+      0);
+}
+
+void InstallHooks() {
   MH_Initialize();
   LoadLibraryW(L"user32.dll");  // (pulls win32u in)
+  g_adoptMsg = RegisterWindowMessageW(L"WiiUDRCSpaceAdopt");
   Hook(L"win32u", "NtUserCreateWindowEx", (void*)HkNtCreateWindowEx, &oNtCreateWindowEx);
   Hook(L"win32u", "NtUserSetWindowPos", (void*)HkSetWindowPos, &oSetWindowPos);
   Hook(L"win32u", "NtUserMoveWindow", (void*)HkMoveWindow, &oMoveWindow);
@@ -901,7 +1398,6 @@ void Init() {
   Hook(L"win32u", "NtUserSetWindowLongPtr", (void*)HkNtSetWindowLongPtr, &oNtSetWindowLongPtr);
   Hook(L"user32", "GetWindowLongW", (void*)HkGetWindowLongW, &oGetWindowLongW);
   Hook(L"user32", "GetWindowLongPtrW", (void*)HkGetWindowLongPtrW, &oGetWindowLongPtrW);
-
   Hook(L"win32u", "NtUserSetFocus", (void*)HkNtSetFocus, &oNtSetFocus);
   Hook(L"win32u", "NtUserSetActiveWindow", (void*)HkNtSetActiveWindow, &oNtSetActiveWindow);
   Hook(L"user32", "GetWindowRect", (void*)HkGetWindowRect, &oGetWindowRect);
@@ -915,27 +1411,61 @@ void Init() {
   Hook(L"win32u", "NtUserSetCapture", (void*)HkNtSetCapture, &oNtSetCapture);
   Hook(L"user32", "ReleaseCapture", (void*)HkReleaseCapture, &oReleaseCapture);
   Hook(L"user32", "GetCapture", (void*)HkGetCapture, &oGetCapture);
-
   Hook(L"user32", "GetCursorPos", (void*)HkGetCursorPos, &oGetCursorPos);
   Hook(L"user32", "SetCursorPos", (void*)HkSetCursorPos, &oSetCursorPos);
   Hook(L"user32", "GetMessagePos", (void*)HkGetMessagePos, &oGetMessagePos);
   Hook(L"user32", "GetKeyState", (void*)HkGetKeyState, &oGetKeyState);
   Hook(L"user32", "GetAsyncKeyState", (void*)HkGetAsyncKeyState, &oGetAsyncKeyState);
   Hook(L"user32", "GetKeyboardState", (void*)HkGetKeyboardState, &oGetKeyboardState);
-
-
+  Hook(L"kernelbase", "CreateProcessInternalW", (void*)HkCreateProcessInternalW, &oCreateProcessInternalW);
+  Hook(L"dwmapi", "DwmGetWindowAttribute", (void*)HkDwmGetWindowAttribute, &oDwmGetWindowAttribute);
+  Hook(L"user32", "EnumWindows", (void*)HkEnumWindows, &oEnumWindows);
   MH_EnableHook(MH_ALL_HOOKS);
-  oGetCursorPos(&g_cursor);
-  CloseHandle(CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr));
 }
 
 }  // namespace
 
+// Run by the host (or a hooked parent) in a thread of its own, outside the
+// loader lock, after the module is loaded; again for each new attachment
+// (the module stays in a program that keeps running, idle in between).
+extern "C" __declspec(dllexport) DWORD WINAPI SpaceAttach(LPVOID) {
+  wchar_t mn[64], en[64];
+  space::SharedNames(GetCurrentProcessId(), mn, en);
+  HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, mn);
+  if (!map) return 1;
+  auto* sh = (space::Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(space::Shared));
+  if (!sh) return 2;
+  HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, en);
+  if (g_hooked) {  // attached again: same section (kept alive by our view)
+    if (sh != g_sh) {
+      g_inEvent = ev ? ev : g_inEvent;
+      g_sh = sh;
+    }
+    {
+      std::lock_guard l(g_mu);
+      g_attachVisible.clear();
+    }
+    HookExistingThreads();
+    if (sh->mode == space::Mode::Claim) g_quietUntil = std::max<ULONGLONG>(sh->claimUntil, GetTickCount64() + 3000);
+    InterlockedExchange((LONG*)&sh->hookReady, 1);
+    return 0;
+  }
+  g_inEvent = ev ? ev : CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  g_sh = sh;
+  g_hooked = true;
+  InstallHooks();
+  oGetCursorPos(&g_cursor);
+  HookExistingThreads();
+  if (sh->mode == space::Mode::Claim) g_quietUntil = std::max<ULONGLONG>(sh->claimUntil, GetTickCount64() + 3000);
+  CloseHandle(CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr));
+  return 0;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH) {
     g_self = inst;
+    GetModuleFileNameW(inst, g_selfPath, MAX_PATH);
     DisableThreadLibraryCalls(inst);
-    Init();
   }
   return TRUE;
 }
