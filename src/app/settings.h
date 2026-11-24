@@ -19,6 +19,7 @@ struct Settings {
   int autoSleepMin = 3;         // home menu idle (no mode open) -> sleep; 0 = never
   int autoOffMin = 30;          // on battery, no input (menu or mode) -> pad off; 0 = never
   bool wakeOnStart = false;     // turn the GamePad on when the app starts
+  int windowZoom = 100;         // PC settings window zoom, % (Ctrl + wheel)
 
   uint32_t combo() const;
   static uint32_t DefaultCombo();

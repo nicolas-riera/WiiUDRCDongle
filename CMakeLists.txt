@@ -123,6 +123,7 @@ add_executable(WiiUDRCDongle WIN32
   src/app/settings.cpp
   src/app/tray.cpp
   src/app/settings_window.cpp
+  src/app/settings_window_layout.cpp
   src/app/settings_window_space.cpp
   src/app/monitor_windows.cpp
   src/app/emulator_window.cpp

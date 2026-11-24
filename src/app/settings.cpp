@@ -36,6 +36,7 @@ void Settings::Load() {
   autoSleepMin = std::clamp(GetInt(L"autoSleepMin", 3), 0, 24 * 60);
   autoOffMin = std::clamp(GetInt(L"autoOffMin", 30), 0, 24 * 60);
   wakeOnStart = GetInt(L"wakeOnStart", 0) != 0;
+  windowZoom = std::clamp(GetInt(L"windowZoom", 100), 70, 160);
   wchar_t buf[MAX_PATH] = {};
   GetPrivateProfileStringW(L"app", L"cemuDir", L"", buf, MAX_PATH, Ini().c_str());
   cemuDir = buf;
@@ -55,6 +56,7 @@ void Settings::Save() const {
   PutStr(L"autoSleepMin", std::to_wstring(autoSleepMin));
   PutStr(L"autoOffMin", std::to_wstring(autoOffMin));
   PutStr(L"wakeOnStart", wakeOnStart ? L"1" : L"0");
+  PutStr(L"windowZoom", std::to_wstring(windowZoom));
   PutStr(L"cemuDir", cemuDir);
 }
 
