@@ -137,6 +137,8 @@ bool PadSized(HWND h) {
          r.bottom - r.top >= mi.rcWork.bottom - mi.rcWork.top - 2;
 }
 
+void StartSmallScreen();
+
 // The pad's geometry, for real: client area clientW x clientH at the park spot.
 void ApplyPadGeometry(HWND h) {
   space::Shared* sh = g_sh;
@@ -173,7 +175,7 @@ void ApplyPadGeometry(HWND h) {
     // whole screen may be flipped straight to it, past the composition: not
     // captured, and not hidden either).
     GetClientRect(h, &cr);
-    bool moveOnly = false;
+    bool moveOnly = false, keeps = false;
     {
     std::lock_guard l(g_mu);
     Managed* m = Find(h);
@@ -186,12 +188,20 @@ void ApplyPadGeometry(HWND h) {
         m->ownSize = true;
         HookLog("hook: window %p keeps its own size %ldx%ld", (void*)h, cr.right, cr.bottom);
       }
+      // A borderless window keeping its whole monitor's size: a fullscreen
+      // one (the pad's screen is its from now on, small_screen.inl).
+      if (!resizable && !SmallScreen()) {
+        MONITORINFO mi{sizeof mi};
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+        keeps = cr.right == mi.rcMonitor.right - mi.rcMonitor.left && cr.bottom == mi.rcMonitor.bottom - mi.rcMonitor.top;
+      }
       m->refusedW = cr.right, m->refusedH = cr.bottom;
       moveOnly = true;
     } else if (m) {
       m->refusedW = m->refusedH = 0;
     }
     }
+    if (keeps) StartSmallScreen();
     if (moveOnly) {
       oGetWindowRect(h, &wr);
       c0 = {0, 0};

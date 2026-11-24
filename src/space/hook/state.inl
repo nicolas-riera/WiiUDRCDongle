@@ -11,7 +11,13 @@ thread_local int t_internal = 0;  // > 0 while we move windows ourselves
 POINT g_cursor{};                 // the pad's pointer, screen coordinates
 UINT g_adoptMsg = 0;              // (registered) adopt the window on its own thread
 UINT g_shownMsg = 0;              // (registered, posted) a main pad window was shown: its geometry, activation
-UINT g_pointerMsg = 0;            // (registered, sent) hand the window the pad's pointer message on its thread
+UINT g_pointerMsg = 0;
+// The program is told every screen is the pad's (small_screen.inl).
+std::atomic<bool> g_smallScreen{false}, g_smallScreenAsked{false};
+bool SmallScreen() {
+  space::Shared* sh = g_sh;
+  return g_smallScreen && sh && sh->mode == space::Mode::Full;
+}            // (registered, sent) hand the window the pad's pointer message on its thread
 
 struct Managed {
   HWND h;

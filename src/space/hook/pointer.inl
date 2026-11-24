@@ -351,8 +351,18 @@ BOOL WINAPI HkGetPointerDeviceProperties(HANDLE dev, UINT32* n, POINTER_DEVICE_P
 // device.
 using GetSystemMetricsFn = int(WINAPI*)(int);
 GetSystemMetricsFn oGetSystemMetrics;
+// (and the screen's size: the pad's, see small_screen.inl)
+int SmallScreenMetric(int i, int v) {
+  space::Shared* sh = g_sh;
+  if (!SmallScreen() || !sh) return v;
+  switch (i) {
+    case SM_CXSCREEN: case SM_CXFULLSCREEN: case SM_CXMAXIMIZED: return sh->clientW;
+    case SM_CYSCREEN: case SM_CYFULLSCREEN: case SM_CYMAXIMIZED: return sh->clientH;
+    default: return v;
+  }
+}
 int WINAPI HkGetSystemMetrics(int i) {
-  const int v = oGetSystemMetrics(i);
+  const int v = SmallScreenMetric(i, oGetSystemMetrics(i));
   if (i == SM_DIGITIZER) return v | NID_INTEGRATED_TOUCH | NID_MULTI_INPUT | NID_READY;
   if (i == SM_MAXIMUMTOUCHES) return std::max(v, 10);
   return v;
@@ -360,7 +370,7 @@ int WINAPI HkGetSystemMetrics(int i) {
 using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
 GetSystemMetricsForDpiFn oGetSystemMetricsForDpi;
 int WINAPI HkGetSystemMetricsForDpi(int i, UINT dpi) {
-  const int v = oGetSystemMetricsForDpi(i, dpi);
+  const int v = SmallScreenMetric(i, oGetSystemMetricsForDpi(i, dpi));
   if (i == SM_DIGITIZER) return v | NID_INTEGRATED_TOUCH | NID_MULTI_INPUT | NID_READY;
   if (i == SM_MAXIMUMTOUCHES) return std::max(v, 10);
   return v;
