@@ -97,6 +97,13 @@ add_executable(WiiUDRCDongle WIN32
   ${CMAKE_BINARY_DIR}/wiiu_assets.rc
   src/app/main.cpp
   src/app/controller.cpp
+  src/app/controller_audio.cpp
+  src/app/controller_messages.cpp
+  src/app/controller_dongle.cpp
+  src/app/controller_pad.cpp
+  src/app/controller_input.cpp
+  src/app/controller_ui.cpp
+  src/app/controller_space.cpp
   src/app/battery.cpp
   src/app/settings.cpp
   src/app/tray.cpp
