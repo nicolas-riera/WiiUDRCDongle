@@ -140,6 +140,7 @@ void Controller::OnPadDisconnected() {
   // controller is unplugged (plugged back when a mode runs again), the menu
   // sounds and the last pictures are freed.
   SetVirtualPad(false);
+  if (space_) space_->SetPadFocus(false);  // (Steam's foreground is the PC's again)
   UnloadSounds();
   {
     std::lock_guard l(frameMutex_);

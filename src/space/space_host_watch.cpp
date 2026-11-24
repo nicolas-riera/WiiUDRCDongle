@@ -344,7 +344,7 @@ void Host::Watch() {
       bool steamShown = false;
       for (auto& a : apps_)
         if (a->id == shown_ && (a->bigPicture || a->fromBigPicture || a->steamGame) && !a->closing) {
-          focus = a->window;
+          if (padFocus_) focus = a->window;
           steamShown = true;
         }
       if (steam_ && steam_->v.sh) {

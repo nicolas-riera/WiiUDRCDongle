@@ -208,6 +208,7 @@ void Controller::OnInput(const drc::InputState& s) {
       // controls until then.
       const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
       bool toShown = false;
+      if (space_) space_->SetPadFocus(spaceActive_ && padIn && !(shell_ && shell_->sleeping));
       if (spaceActive_ && space_) {
         space_->Pad(sIn, padIn && !latchedMask, !vpadOn);
         toShown = space_->ControllerToShown();

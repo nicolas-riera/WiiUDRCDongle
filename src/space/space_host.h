@@ -77,6 +77,13 @@ class Host {
   // Steam joined by the watch (started after the controller was plugged):
   // the controller is to be plugged again, for Steam to open it anew.
   int SteamJoins() const { return steamJoins_; }
+  // The pad really has the shown app: Second espace running, the pad awake
+  // and its input going to the app (not its HOME menu, a popup...). Only
+  // then is Steam told Big Picture / its game is the foreground window (a
+  // PC controller goes to the PC's foreground otherwise). Any thread.
+  void SetPadFocus(bool on) {
+    if (padFocus_.exchange(on) != on) SetEvent(wake_);
+  }
   void Key(UINT vk, bool down, wchar_t ch = 0);
   void Text(const std::wstring& s);
   void Repeat();  // the last picture again (after a popup of ours covered it)
@@ -145,6 +152,7 @@ class Host {
   mutable std::mutex mu_;
   ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
   std::atomic<bool> controllerWanted_{false};
+  std::atomic<bool> padFocus_{false};
   std::atomic<bool> controllerSafe_{false};  // Steam cannot see the controller's input unmuted
   std::atomic<int> steamJoins_{0};
   ULONGLONG steamCheckAt_ = 0;
