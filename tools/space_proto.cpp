@@ -225,7 +225,12 @@ int wmain(int argc, wchar_t** argv) {
     printf("  window %p %ls visible %u popup %u cloaked 0x%lx\n", (void*)h, cls, g_sh->windows[k].visible,
            g_sh->windows[k].popup, c);
   }
+  LONG realEx = GetWindowLongW(main, GWL_EXSTYLE);
+  printf("taskbar: %s (real ex style 0x%lx, owner %p)\n",
+         (realEx & WS_EX_TOOLWINDOW) && !(realEx & WS_EX_APPWINDOW) ? "left out (tool window)" : "LISTED", realEx,
+         (void*)GetWindow(main, GW_OWNER));
   HWND fg = GetForegroundWindow();
+
   DWORD fgPid = 0;
   GetWindowThreadProcessId(fg, &fgPid);
   printf("PC foreground %p (%s)\n", (void*)fg,

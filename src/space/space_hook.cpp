@@ -45,7 +45,16 @@ struct Managed {
   bool subclassed = false;
   WINDOWPLACEMENT virt{sizeof(WINDOWPLACEMENT)};  // what the program believes
   bool virtValid = false;
+  // Its own WS_EX_TOOLWINDOW / WS_EX_APPWINDOW: for real every top-level
+  // window is a tool window (the taskbar never lists it; cloaking alone does
+  // not keep it off the taskbar), what the program reads is its own choice.
+  DWORD origEx = 0;
+  bool origKnown = false;
 };
+thread_local DWORD t_createEx = 0;
+thread_local bool t_creatingTop = false;
+constexpr DWORD kTaskbarBits = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
+DWORD RealExStyle(DWORD wanted) { return (wanted & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW; }
 std::vector<Managed> g_wins;
 HWND g_main = nullptr;
 
@@ -253,7 +262,15 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
       Managed m{h};
       wchar_t cls[64] = {};
       GetClassNameW(h, cls, 64);
-      LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
+      DWORD ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);
+      if (t_creatingTop) {
+        ex = t_createEx;
+        m.origEx = ex;
+        m.origKnown = true;
+      } else {  // (created by the system: menus...)
+        ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);
+        if (!(ex & WS_EX_TOOLWINDOW)) SetWindowLongW(h, GWL_EXSTYLE, (LONG)RealExStyle(ex));
+      }
       m.popup = GetWindow(h, GW_OWNER) || (ex & WS_EX_TOOLWINDOW) || !wcscmp(cls, L"#32768");
       g_wins.push_back(m);
     }
@@ -396,8 +413,17 @@ HWND NTAPI HkNtCreateWindowEx(DWORD exStyle, void* cls, void* clsVer, void* name
   bool top = !(style & WS_CHILD) && (!parent || parent == GetDesktopWindow());
   bool show = top && (style & WS_VISIBLE);
   if (show) style &= ~WS_VISIBLE;
+  bool wasCreating = t_creatingTop;
+  DWORD wasEx = t_createEx;
+  if (top) {
+    t_creatingTop = true;
+    t_createEx = exStyle;
+    exStyle = RealExStyle(exStyle);
+  }
   HWND r = oNtCreateWindowEx(exStyle, cls, clsVer, name, style, x, y, w, h, parent, menu, inst, param, flags, a15, a16,
                              a17);
+  t_creatingTop = wasCreating;
+  t_createEx = wasEx;
   if (r && show) oShowWindow(r, SW_SHOWNOACTIVATE);
 
   return r;
@@ -489,6 +515,49 @@ BOOL WINAPI HkNtSetForegroundWindow(HWND h) {
     if (Find(h)) return TRUE;
   }
   return oNtSetForegroundWindow(h);
+}
+
+// GWL_EXSTYLE as the program set it (see Managed::origEx).
+using SetLongFn = LONG_PTR(NTAPI*)(HWND, int, LONG_PTR, BOOL);
+SetLongFn oNtSetWindowLong, oNtSetWindowLongPtr;
+decltype(&GetWindowLongW) oGetWindowLongW;
+decltype(&GetWindowLongPtrW) oGetWindowLongPtrW;
+
+bool ExStyleOf(HWND h, DWORD* orig) {
+  std::lock_guard l(g_mu);
+  Managed* m = Find(h);
+  if (!m || !m->origKnown) return false;
+  *orig = m->origEx;
+  return true;
+}
+LONG_PTR SetExStyle(SetLongFn real, HWND h, int idx, LONG_PTR v, BOOL ansi) {
+  if (idx == GWL_EXSTYLE && !t_internal) {
+    std::unique_lock l(g_mu);
+    if (Managed* m = Find(h); m && m->origKnown) {
+      DWORD old = m->origEx;
+      m->origEx = (DWORD)v;
+      l.unlock();
+      LONG_PTR prev = real(h, idx, (LONG_PTR)RealExStyle((DWORD)v), ansi);
+      return ((DWORD)prev & ~kTaskbarBits) | (old & kTaskbarBits);
+    }
+  }
+  return real(h, idx, v, ansi);
+}
+LONG_PTR NTAPI HkNtSetWindowLong(HWND h, int idx, LONG_PTR v, BOOL ansi) { return SetExStyle(oNtSetWindowLong, h, idx, v, ansi); }
+LONG_PTR NTAPI HkNtSetWindowLongPtr(HWND h, int idx, LONG_PTR v, BOOL ansi) {
+  return SetExStyle(oNtSetWindowLongPtr, h, idx, v, ansi);
+}
+LONG WINAPI HkGetWindowLongW(HWND h, int idx) {
+  LONG r = oGetWindowLongW(h, idx);
+  DWORD orig;
+  if (idx == GWL_EXSTYLE && !t_internal && ExStyleOf(h, &orig)) r = (LONG)(((DWORD)r & ~kTaskbarBits) | (orig & kTaskbarBits));
+  return r;
+}
+LONG_PTR WINAPI HkGetWindowLongPtrW(HWND h, int idx) {
+  LONG_PTR r = oGetWindowLongPtrW(h, idx);
+  DWORD orig;
+  if (idx == GWL_EXSTYLE && !t_internal && ExStyleOf(h, &orig)) r = (LONG_PTR)(((DWORD)r & ~kTaskbarBits) | (orig & kTaskbarBits));
+  return r;
 }
 
 BOOL WINAPI HkSetWindowPlacement(HWND h, const WINDOWPLACEMENT* wp) {
@@ -828,6 +897,11 @@ void Init() {
   Hook(L"win32u", "NtUserSetWindowPlacement", (void*)HkSetWindowPlacement, &oSetWindowPlacement);
   Hook(L"win32u", "NtUserGetWindowPlacement", (void*)HkGetWindowPlacement, &oGetWindowPlacement);
   Hook(L"win32u", "NtUserSetForegroundWindow", (void*)HkNtSetForegroundWindow, &oNtSetForegroundWindow);
+  Hook(L"win32u", "NtUserSetWindowLong", (void*)HkNtSetWindowLong, &oNtSetWindowLong);
+  Hook(L"win32u", "NtUserSetWindowLongPtr", (void*)HkNtSetWindowLongPtr, &oNtSetWindowLongPtr);
+  Hook(L"user32", "GetWindowLongW", (void*)HkGetWindowLongW, &oGetWindowLongW);
+  Hook(L"user32", "GetWindowLongPtrW", (void*)HkGetWindowLongPtrW, &oGetWindowLongPtrW);
+
   Hook(L"win32u", "NtUserSetFocus", (void*)HkNtSetFocus, &oNtSetFocus);
   Hook(L"win32u", "NtUserSetActiveWindow", (void*)HkNtSetActiveWindow, &oNtSetActiveWindow);
   Hook(L"user32", "GetWindowRect", (void*)HkGetWindowRect, &oGetWindowRect);
