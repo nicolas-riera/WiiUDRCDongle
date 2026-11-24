@@ -37,6 +37,13 @@ void Shell::DrawSpaceGrid(Canvas& c, int page, float dx, bool interactive) {
   if (dx != 0) rt_->SetTransform(D2D1::IdentityMatrix());
 }
 
+// Past the first / last page the grid follows the finger a third as far
+// (nothing there: it resists).
+float Shell::SpaceDragShown() const {
+  const bool edge = (spaceDragDx_ > 0 && spacePage_ == 0) || (spaceDragDx_ < 0 && spacePage_ >= SpacePages() - 1);
+  return edge ? spaceDragDx_ / 3 : spaceDragDx_;
+}
+
 void Shell::DrawSpace(Canvas& c) {
   const int64_t now = NowMs();
   // Title (the folder open, if any), Big Picture in the corner.
@@ -76,7 +83,12 @@ void Shell::DrawSpace(Canvas& c) {
     for (; spacePageTicks_ < due; ++spacePageTicks_) host_.sound(Sfx::PageScroll);
   }
   if (k >= 1) spacePageAt_ = 0;
-  float drag = spaceDragging_ ? spaceDragDx_ : 0.f;
+  float drag = spaceDragging_ ? SpaceDragShown() : 0.f;
+  if (spaceSnapAt_ && !spaceDragging_) {  // springing back
+    const float t = (now - spaceSnapAt_) / 240.f;
+    if (t >= 1) spaceSnapAt_ = 0;
+    else drag = spaceSnapFrom_ * (1 - EaseOut(t));
+  }
   if (spacePageAt_) {
     float dir = spacePage_ > spacePageFrom_ ? 1.f : -1.f;
     DrawSpaceGrid(c, spacePageFrom_, -dir * kW * k, false);
@@ -107,29 +119,100 @@ void Shell::DrawSpace(Canvas& c) {
       c.Circle({x0 + p * 14, 389}, p == spacePage_ ? 4.f : 3.f, p == spacePage_ ? pal::kAccent : pal::Rgb(0x9aa3ab, 0.8f));
   }
   // Bottom row: Back, the apps on the pad.
-  for (auto& it : SpaceItems()) {
+  for (auto& it : SpaceItems())
     if (it.id == kBack) {
-      DrawFocus(c, it, 32);
+      if (!spaceWaiting_) DrawFocus(c, it, 32);  // (under the launch screen: B cancels, nothing to point at)
       GlossButton(c, it.r, 28, it.id == pressed_);
       c.Text(spaceWaiting_ ? L"Ⓑ Annuler" : L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
-    } else if (it.id >= kSpaceRun0 && it.id < kSpaceRun0 + 8) {
-      const SpaceRun& r = spaceRuns_[it.id - kSpaceRun0];
-      DrawFocus(c, it, 18);
-      Glass(c, it.r, 14, it.id == pressed_);
-      if (ID2D1Bitmap* b = SpaceIcon(r.icon)) c.Bitmap(b, {it.r.left + 8, it.r.top + 12, it.r.left + 44, it.r.top + 48});
-      bool current = r.id == spaceApp_;
-      c.Text(TwoLines(c, r.name, it.r.right - it.r.left - 92, 13),
-             {it.r.left + 50, it.r.top + 4, it.r.right - 40, it.r.bottom - 4}, 13, r.window ? kInk : pal::kTextDim,
-             Align::Left, current);
-    } else if (it.id >= kSpaceRunX0 && it.id < kSpaceRunX0 + 8) {
-      DrawFocus(c, it, 15);
-      float cx = (it.r.left + it.r.right) / 2, cy = (it.r.top + it.r.bottom) / 2;
-      c.Circle({cx, cy}, 12, it.id == pressed_ ? pal::Rgb(0xc03030) : pal::Rgb(0xe04848, 0.9f));
-      c.Line({cx - 5, cy - 5}, {cx + 5, cy + 5}, pal::kWhite, 2.2f);
-      c.Line({cx + 5, cy - 5}, {cx - 5, cy + 5}, pal::kWhite, 2.2f);
     }
-  }
+  if (!spaceWaiting_) DrawSpaceChips(c);
   if (spaceWaiting_) DrawSpaceLaunch(c);
+}
+
+// The running apps' chips: gliding to their places, the closed ones
+// shrinking away, the strip scrolled to keep the focus in view.
+D2D1_RECT_F Shell::ChipNow(int id, D2D1_RECT_F target) {
+  const int64_t now = NowMs();
+  auto lerp = [](D2D1_RECT_F a, D2D1_RECT_F b, float k) {
+    return D2D1_RECT_F{a.left + (b.left - a.left) * k, a.top + (b.top - a.top) * k, a.right + (b.right - a.right) * k,
+                       a.bottom + (b.bottom - a.bottom) * k};
+  };
+  auto it = chipAnim_.find(id);
+  if (it == chipAnim_.end()) {  // a new one: grows out of its middle
+    const float cx = (target.left + target.right) / 2, hw = (target.right - target.left) * 0.3f;
+    it = chipAnim_.emplace(id, ChipAnim{{cx - hw, target.top + 12, cx + hw, target.bottom - 12}, target, now}).first;
+  } else if (it->second.to.left != target.left || it->second.to.right != target.right) {
+    it->second.from = lerp(it->second.from, it->second.to, EaseOut((now - it->second.at) / 300.f));
+    it->second.to = target;
+    it->second.at = now;
+  }
+  const float k = EaseOut((now - it->second.at) / 300.f);
+  if (k < 1) chipsMoving_ = true;
+  return lerp(it->second.from, it->second.to, k);
+}
+
+void Shell::DrawChip(Canvas& c, const SpaceRun& r, D2D1_RECT_F rect, bool pressed, bool close) {
+  Glass(c, rect, 14, pressed);
+  const float w = rect.right - rect.left, cy = (rect.top + rect.bottom) / 2;
+  if (ID2D1Bitmap* b = SpaceIcon(r.icon)) c.Bitmap(b, {rect.left + 8, cy - 18, rect.left + 44, cy + 18});
+  if (w >= kChipNamed - 10)  // (many apps: their icons only)
+    c.Text(TwoLines(c, r.name, w - 92, 13), {rect.left + 50, rect.top + 4, rect.right - 40, rect.bottom - 4}, 13,
+           r.window ? kInk : pal::kTextDim, Align::Left, r.id == spaceApp_);
+  if (close) {
+    const D2D1_RECT_F x = SpaceChipClose(rect);
+    const float cx = (x.left + x.right) / 2, xy = (x.top + x.bottom) / 2;
+    c.Circle({cx, xy}, 12, pal::Rgb(0xe04848, 0.9f));
+    c.Line({cx - 5, xy - 5}, {cx + 5, xy + 5}, pal::kWhite, 2.2f);
+    c.Line({cx + 5, xy - 5}, {cx - 5, xy + 5}, pal::kWhite, 2.2f);
+  }
+}
+
+void Shell::DrawSpaceChips(Canvas& c) {
+  const int64_t now = NowMs();
+  const int n = std::min<int>((int)spaceRuns_.size(), kSpaceMaxRuns);
+  chipsMoving_ = false;
+  // The focus kept in view; the scroll eases there (a swipe moves it directly).
+  const float maxScroll = SpaceChipsMaxScroll(n);
+  if (!touchMode_ && focus_ >= kSpaceRun0 && focus_ < kSpaceRunX0 + kSpaceMaxRuns) {
+    const D2D1_RECT_F f = SpaceChip((focus_ - kSpaceRun0) % 10, n);
+    if (f.left - chipScrollTo_ < kChipX0) chipScrollTo_ = f.left - kChipX0;
+    if (f.right - chipScrollTo_ > kChipX1) chipScrollTo_ = f.right - kChipX1;
+  }
+  chipScrollTo_ = std::clamp(chipScrollTo_, 0.f, maxScroll);
+  if (!chipDragging_) {
+    const float dt = chipScrollT_ ? std::clamp((now - chipScrollT_) / 1000.f, 0.f, 0.1f) : 1.f;
+    chipScroll_ += (chipScrollTo_ - chipScroll_) * (1 - std::exp(-dt * 14));
+    if (std::abs(chipScrollTo_ - chipScroll_) < 0.5f) chipScroll_ = chipScrollTo_;
+  }
+  chipScrollT_ = now;
+  if (chipScroll_ != chipScrollTo_) chipsMoving_ = true;
+  rt_->PushAxisAlignedClip({kChipX0 - 6, kChipStrip.top - 8, kChipX1 + 6, kChipStrip.bottom + 8},
+                           D2D1_ANTIALIAS_MODE_ALIASED);
+  // Closed: shrinking and fading where they were.
+  std::erase_if(chipsGone_, [&](const ChipGone& g) { return now - g.at >= 260; });
+  for (auto& g : chipsGone_) {
+    const float t = (now - g.at) / 260.f, s = 1 - 0.35f * EaseOut(t);
+    const float cx = (g.r.left + g.r.right) / 2 - chipScroll_, cy = (g.r.top + g.r.bottom) / 2;
+    const float hw = (g.r.right - g.r.left) / 2 * s, hh = (g.r.bottom - g.r.top) / 2 * s;
+    rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), 1 - t),
+                   nullptr);
+    DrawChip(c, g.run, {cx - hw, cy - hh, cx + hw, cy + hh}, false, false);
+    rt_->PopLayer();
+    chipsMoving_ = true;
+  }
+  for (int i = 0; i < n; ++i) {
+    const SpaceRun& r = spaceRuns_[i];
+    D2D1_RECT_F rect = ChipNow(r.id, SpaceChip(i, n));
+    rect.left -= chipScroll_, rect.right -= chipScroll_;
+    DrawFocus(c, Item{rect, kSpaceRun0 + i}, 18);
+    DrawFocus(c, Item{SpaceChipClose(rect), kSpaceRunX0 + i}, 15);
+    DrawChip(c, r, rect, pressed_ == kSpaceRun0 + i, true);
+    if (pressed_ == kSpaceRunX0 + i) c.Circle({(SpaceChipClose(rect).left + SpaceChipClose(rect).right) / 2,
+                                                (SpaceChipClose(rect).top + SpaceChipClose(rect).bottom) / 2},
+                                               12, pal::Rgb(0x000000, 0.2f));
+  }
+  rt_->PopAxisAlignedClip();
 }
 
 }  // namespace pad

@@ -125,7 +125,16 @@ void Shell::SpaceAsk(int id) {
 }
 
 void Shell::SpaceChanged() {
+  std::vector<SpaceRun> before = std::move(spaceRuns_);
   spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
+  // The chips of the apps gone shrink away from where they were.
+  for (auto& b : before) {
+    if (std::any_of(spaceRuns_.begin(), spaceRuns_.end(), [&](const SpaceRun& r) { return r.id == b.id; })) continue;
+    auto it = chipAnim_.find(b.id);
+    if (it == chipAnim_.end()) continue;
+    chipsGone_.push_back({b, ChipNow(b.id, it->second.to), NowMs()});
+    chipAnim_.erase(b.id);
+  }
   auto find = [&](int id) -> SpaceRun* {
     for (auto& r : spaceRuns_)
       if (r.id == id) return &r;
@@ -245,7 +254,7 @@ void Shell::SpaceChanged() {
     SetRunning(Mode::Space);
   }
   // A chip focused that went away.
-  if (focus_ >= kSpaceRun0 && focus_ < kSpaceRunX0 + 8 && (focus_ - kSpaceRun0) % 10 >= (int)spaceRuns_.size())
+  if (focus_ >= kSpaceRun0 && focus_ < kSpaceRunX0 + kSpaceMaxRuns && (focus_ - kSpaceRun0) % 10 >= (int)spaceRuns_.size())
     focus_ = kBack;
   Render();
 }
@@ -262,11 +271,17 @@ std::vector<Shell::Item> Shell::SpaceItems() const {
   if (spacePage_ < SpacePages() - 1) v.push_back({kSpNext, kSpaceNext});
   if (spaceFolder_.empty()) v.push_back({kSpBP, kSpaceBP});
   v.push_back({{20, 400, 230, 460}, kBack});
-  int k = std::min<int>((int)spaceRuns_.size(), 8);
+  int k = std::min<int>((int)spaceRuns_.size(), kSpaceMaxRuns);
   for (int i = 0; i < k; ++i) {
     D2D1_RECT_F chip = SpaceChip(i, k);
-    v.push_back({chip, kSpaceRun0 + i});
-    v.push_back({SpaceChipClose(chip), kSpaceRunX0 + i});  // (after the chip: wins the touch)
+    chip.left -= chipScroll_, chip.right -= chipScroll_;
+    // Scrolled out of the strip: not there for a touch (the focus scrolls it in).
+    const bool in = chip.right > kChipX0 + 20 && chip.left < kChipX1 - 20;
+    const D2D1_RECT_F x = SpaceChipClose(chip);
+    if (in || focus_ == kSpaceRun0 + i)  // (its touch area: what shows of it)
+      v.push_back({{std::max(chip.left, kChipX0), chip.top, std::min(chip.right, kChipX1), chip.bottom}, kSpaceRun0 + i});
+    if ((x.left >= kChipX0 && x.right <= kChipX1) || focus_ == kSpaceRunX0 + i)
+      v.push_back({x, kSpaceRunX0 + i});  // (after the chip: wins the touch)
   }
   return v;
 }
@@ -274,7 +289,7 @@ std::vector<Shell::Item> Shell::SpaceItems() const {
 void Shell::SpaceMove(int dx, int dy) {
   int f = focus_;
   const int n = std::min(kSpacePer, (int)spaceItems_.size() - spacePage_ * kSpacePer);
-  const int runs = std::min<int>((int)spaceRuns_.size(), 8);
+  const int runs = std::min<int>((int)spaceRuns_.size(), kSpaceMaxRuns);
   std::vector<int> bottom{kBack};
   for (int i = 0; i < runs; ++i) bottom.push_back(kSpaceRun0 + i), bottom.push_back(kSpaceRunX0 + i);
   auto lastRowTile = [&](int col) {
@@ -379,7 +394,7 @@ void Shell::SpaceActivate(int id) {
     Render();
   } else if (id == kSpacePrev || id == kSpaceNext) {
     SpaceSetPage(spacePage_ + (id == kSpaceNext ? 1 : -1));
-  } else if (id >= kSpaceRun0 && id < kSpaceRun0 + 8) {
+  } else if (id >= kSpaceRun0 && id < kSpaceRun0 + kSpaceMaxRuns) {
     int i = id - kSpaceRun0;
     if (i >= (int)spaceRuns_.size()) return;
     const SpaceRun r = spaceRuns_[i];
@@ -389,7 +404,7 @@ void Shell::SpaceActivate(int id) {
       return;
     }
     SpaceSwitchTo(r.id);
-  } else if (id >= kSpaceRunX0 && id < kSpaceRunX0 + 8) {
+  } else if (id >= kSpaceRunX0 && id < kSpaceRunX0 + kSpaceMaxRuns) {
     int i = id - kSpaceRunX0;
     if (i >= (int)spaceRuns_.size()) return;
     host_.sound(Sfx::Quit);

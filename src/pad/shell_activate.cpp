@@ -4,7 +4,7 @@
 namespace pad {
 
 void Shell::Activate(int id) {
-  if (id >= kSpaceTile0 && id < kSpaceRunX0 + 8) {
+  if (id >= kSpaceTile0 && id < kSpaceRunX0 + kSpaceMaxRuns) {
     SpaceActivate(id);
     return;
   }

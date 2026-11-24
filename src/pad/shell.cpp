@@ -248,7 +248,7 @@ bool Shell::OverlayAnimating() const {
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
                         (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || (dotOnAt_ && now - dotOnAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
                         (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60) || switchAt_ ||
-                        titleFading_);
+                        titleFading_ || spaceSnapAt_ || chipsMoving_);
 }
 
 void Shell::UserActivity() {

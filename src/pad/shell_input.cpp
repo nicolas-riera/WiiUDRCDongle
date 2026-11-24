@@ -31,9 +31,14 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   if (pressed & drc::BTN_UP) MoveFocus(0, -1);
   if (pressed & drc::BTN_DOWN) MoveFocus(0, 1);
   if (pressed & drc::BTN_A) {
-    auto items = Items();
-    for (auto& it : items)
-      if (it.id == focus_) Activate(focus_);
+    // Once: what it starts may move the focus onto another item of the list
+    // (a launch puts it on Cancel), which must not go off with the same press.
+    const int f = focus_;
+    for (auto& it : Items())
+      if (it.id == f) {
+        Activate(f);
+        break;
+      }
   }
   if (pressed & drc::BTN_B) Back();
 }
@@ -119,6 +124,30 @@ void Shell::OnTouch(bool down, float x, float y) {
       return;
     }
   }
+  // Second espace: the running apps' strip, wider than the pad, follows a swipe.
+  if (mode_ == Mode::Space && !SpaceShowing() && !Popup() && !spaceWaiting_) {
+    const float maxScroll = SpaceChipsMaxScroll(std::min<int>((int)spaceRuns_.size(), kSpaceMaxRuns));
+    if (down && !touchDown_) {
+      chipDragX_ = px;
+      chipDragScroll0_ = chipScroll_;
+      chipDragging_ = false;
+    } else if (down && touchDown_ && maxScroll > 0 && In(kChipStrip, chipDragX_, py)) {
+      if (!chipDragging_ && std::abs(px - chipDragX_) > 16) {
+        chipDragging_ = true;
+        pressed_ = -1;
+      }
+      if (chipDragging_) {
+        chipScroll_ = chipScrollTo_ = std::clamp(chipDragScroll0_ - (px - chipDragX_), 0.f, maxScroll);
+        Render();
+        return;
+      }
+    } else if (!down && chipDragging_) {
+      chipDragging_ = false;
+      touchDown_ = false;
+      Render();
+      return;
+    }
+  }
   // Second espace: a horizontal swipe over the tiles turns the page.
   if (mode_ == Mode::Space && !SpaceShowing() && !Popup() && !spaceWaiting_) {
     if (down && !touchDown_) {
@@ -129,6 +158,7 @@ void Shell::OnTouch(bool down, float x, float y) {
       spaceDragDx_ = px - spaceDragX_;
       if (!spaceDragging_ && std::abs(spaceDragDx_) > 24 && In(kSpGrid, spaceDragX_, py) && SpacePages() > 1) {
         spaceDragging_ = true;
+        spaceSnapAt_ = 0;  // (caught while springing back)
         pressed_ = -1;
       }
       if (spaceDragging_) {
@@ -140,10 +170,18 @@ void Shell::OnTouch(bool down, float x, float y) {
       touchDown_ = false;
       int dir = spaceDragDx_ < -60 ? 1 : spaceDragDx_ > 60 ? -1 : 0;
       int before = spacePage_;
+      const float shown = SpaceDragShown();
       if (dir) SpaceSetPage(spacePage_ + dir);
-      if (spacePage_ != before)  // (the slide goes on from where the finger left it)
-        spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * std::min(0.9f, std::abs(spaceDragDx_) / kW)),
-        spacePageTicks_ = (int)((NowMs() - spacePageAt_) / (float)kSpPageMs * (kSpaceCols - 1));
+      if (spacePage_ != before) {
+        // The slide goes on from where the finger left it: the point of its
+        // (eased) course that is that far along.
+        const float f = std::min(0.9f, std::abs(shown) / kW), t = 1 - std::cbrt(1 - f);
+        spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * t);
+        spacePageTicks_ = (int)(t * (kSpaceCols - 1));
+      } else if (std::abs(shown) > 0.5f) {  // (no page that way, or not far enough: back)
+        spaceSnapFrom_ = shown;
+        spaceSnapAt_ = NowMs();
+      }
       spaceDragDx_ = 0;
       Render();
       return;

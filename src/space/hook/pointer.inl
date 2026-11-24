@@ -73,6 +73,7 @@ struct QueuedPointer {
 std::map<LPARAM, QueuedPointer> g_ptrQueue;  // (under g_mu) by sequence number
 LPARAM g_ptrSeq = 0;
 HANDLE g_ptrMarked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+std::atomic<LPARAM> g_ptrMarkedSeq{0};  // the last marker the window handled
 thread_local POINTER_TOUCH_INFO t_ptr{};
 thread_local bool t_ptrSet = false;
 const POINTER_TOUCH_INFO& CurPtr() { return t_ptrSet ? t_ptr : g_ptr; }
@@ -91,6 +92,7 @@ void TakePadPointer(MSG* m) {
     g_ptrQueue.erase(it);
   }
   if (!q.msg) {
+    g_ptrMarkedSeq = m->lParam;
     SetEvent(g_ptrMarked);
     m->message = WM_NULL;
     return;
@@ -102,7 +104,7 @@ void TakePadPointer(MSG* m) {
   m->lParam = q.l;
 }
 
-void QueuePadPointer(HWND target, UINT msg, LPARAM l) {
+LPARAM QueuePadPointer(HWND target, UINT msg, LPARAM l) {
   const POINTER_FLAGS f = g_ptr.pointerInfo.pointerFlags;
   WORD mf = 0;
   if (f & POINTER_FLAG_NEW) mf |= POINTER_MESSAGE_FLAG_NEW;
@@ -120,14 +122,22 @@ void QueuePadPointer(HWND target, UINT msg, LPARAM l) {
     g_ptrQueue[seq] = {msg, MAKEWPARAM(kPadPointerId, mf), l, g_ptr};
   }
   PostMessageW(target, g_pointerMsg, 0x5350, seq);
+  return seq;
 }
 void SendPadPointer(HWND target, UINT msg, POINT s) { QueuePadPointer(target, msg, MAKELPARAM(s.x, s.y)); }
 
-// Waits until the window has handled what was queued for it (1.5 s at most).
+// Waits until the window has handled what was queued for it (300 ms at
+// most: the pad's input thread waits meanwhile). A late marker of an earlier
+// wait does not count for this one.
 bool PadPointerHandled(HWND target) {
-  ResetEvent(g_ptrMarked);
-  QueuePadPointer(target, 0, 0);
-  return WaitForSingleObject(g_ptrMarked, 1500) == WAIT_OBJECT_0;
+  const LPARAM mine = QueuePadPointer(target, 0, 0);
+  const ULONGLONG until = GetTickCount64() + 300;
+  for (;;) {
+    if (g_ptrMarkedSeq >= mine) return true;
+    const ULONGLONG now = GetTickCount64();
+    if (now >= until) return false;
+    WaitForSingleObject(g_ptrMarked, (DWORD)(until - now));
+  }
 }
 
 constexpr POINTER_FLAGS kInContact = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
@@ -146,7 +156,14 @@ bool PadPointerDown(HWND hit, POINT s) {
   SetPadPointer(target, s, POINTER_FLAG_DOWN | kInContact, POINTER_CHANGE_FIRSTBUTTON_DOWN);
   SendPadPointer(target, WM_POINTERDOWN, s);
   if (it == g_ptrWindows.end() && !PadPointerHandled(target)) {  // (busy: found out next time)
+    // The contact is closed at once (it comes after the down, whenever the
+    // window gets to it): never a finger left on the window, touching later
+    // on its own. This touch goes as the mouse.
     if (Tracing()) HookLog("trace: window %p busy: pointers not found out", (void*)target);
+    SetPadPointer(target, s, POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP);
+    SendPadPointer(target, WM_POINTERUP, s);
+    SetPadPointer(target, s, POINTER_FLAG_NONE, POINTER_CHANGE_NONE);
+    SendPadPointer(target, WM_POINTERLEAVE, s);
     g_ptrTarget = nullptr;
     return false;
   }
@@ -328,6 +345,41 @@ BOOL WINAPI HkGetPointerDeviceProperties(HANDLE dev, UINT32* n, POINTER_DEVICE_P
   return TRUE;
 }
 
+// A touch screen, to the program: Chromium (Chrome, Steam's Big Picture,
+// Electron) and others only take touch input for real when Windows says
+// there is one (an integrated, multi-touch digitizer, ready), and list its
+// device.
+using GetSystemMetricsFn = int(WINAPI*)(int);
+GetSystemMetricsFn oGetSystemMetrics;
+int WINAPI HkGetSystemMetrics(int i) {
+  const int v = oGetSystemMetrics(i);
+  if (i == SM_DIGITIZER) return v | NID_INTEGRATED_TOUCH | NID_MULTI_INPUT | NID_READY;
+  if (i == SM_MAXIMUMTOUCHES) return std::max(v, 10);
+  return v;
+}
+using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+GetSystemMetricsForDpiFn oGetSystemMetricsForDpi;
+int WINAPI HkGetSystemMetricsForDpi(int i, UINT dpi) {
+  const int v = oGetSystemMetricsForDpi(i, dpi);
+  if (i == SM_DIGITIZER) return v | NID_INTEGRATED_TOUCH | NID_MULTI_INPUT | NID_READY;
+  if (i == SM_MAXIMUMTOUCHES) return std::max(v, 10);
+  return v;
+}
+using GetPointerDevicesFn = BOOL(WINAPI*)(UINT32*, POINTER_DEVICE_INFO*);
+GetPointerDevicesFn oGetPointerDevices;
+BOOL WINAPI HkGetPointerDevices(UINT32* count, POINTER_DEVICE_INFO* devs) {
+  if (!count) return oGetPointerDevices(count, devs);
+  UINT32 n = 0;
+  if (!oGetPointerDevices(&n, nullptr)) n = 0;
+  if (!devs) return *count = n + 1, TRUE;
+  if (*count < n + 1) return *count = n + 1, SetLastError(ERROR_INSUFFICIENT_BUFFER), FALSE;
+  UINT32 got = n;
+  if (n && !oGetPointerDevices(&got, devs)) got = 0;
+  HkGetPointerDevice(kPadPointerDevice, &devs[got]);
+  *count = got + 1;
+  return TRUE;
+}
+
 // A pointer message of the pad's that reached DefWindowProc: the window
 // does not read pointers (it gets the mouse messages instead).
 bool PadPointerMessage(UINT m, WPARAM w) {
@@ -362,6 +414,9 @@ void HookPointerFunctions() {
   Hook(L"user32", "GetPointerDevice", (void*)HkGetPointerDevice, &oGetPointerDevice);
   Hook(L"user32", "GetPointerDeviceRects", (void*)HkGetPointerDeviceRects, &oGetPointerDeviceRects);
   Hook(L"user32", "GetPointerDeviceProperties", (void*)HkGetPointerDeviceProperties, &oGetPointerDeviceProperties);
+  Hook(L"user32", "GetSystemMetrics", (void*)HkGetSystemMetrics, &oGetSystemMetrics);
+  Hook(L"user32", "GetSystemMetricsForDpi", (void*)HkGetSystemMetricsForDpi, &oGetSystemMetricsForDpi);
+  Hook(L"user32", "GetPointerDevices", (void*)HkGetPointerDevices, &oGetPointerDevices);
   Hook(L"user32", "DefWindowProcW", (void*)HkDefWindowProcW, &oDefWindowProcW);
   Hook(L"user32", "DefWindowProcA", (void*)HkDefWindowProcA, &oDefWindowProcA);
 }

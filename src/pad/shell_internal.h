@@ -214,6 +214,7 @@ inline std::wstring LongDate() {
 
 // Second espace layout (see the section at the end).
 constexpr int kSpaceCols = 5, kSpacePer = 15;
+constexpr int kSpaceMaxRuns = kSpaceRunX0 - kSpaceRun0;  // chips in the bottom row
 constexpr float kSpTileW = 132, kSpTileH = 90, kSpGapX = 12, kSpGapY = 8;
 constexpr float kSpGridX = (kW - kSpaceCols * kSpTileW - (kSpaceCols - 1) * kSpGapX) / 2, kSpGridY = 94;
 constexpr D2D1_RECT_F kSpGrid{0, kSpGridY - 6, kW, kSpGridY + 3 * kSpTileH + 2 * kSpGapY + 6};
@@ -227,10 +228,20 @@ inline D2D1_RECT_F SpaceTileRect(int i) {
   return {x, y, x + kSpTileW, y + kSpTileH};
 }
 
+// The running apps' chips, right of Back: up to 200 wide with their names;
+// many, only their icons (86 wide); more still, the strip scrolls.
+constexpr float kChipX0 = 244, kChipX1 = kW - 20, kChipGap = 10, kChipFull = 200, kChipNamed = 150, kChipIcon = 86;
+constexpr D2D1_RECT_F kChipStrip{kChipX0, 400, kChipX1, 460};
+inline float SpaceChipW(int n) {
+  const float w = std::min(kChipFull, (kChipX1 - kChipX0 - (n - 1) * kChipGap) / std::max(n, 1));
+  return w >= kChipNamed ? w : std::max(kChipIcon, w);
+}
+inline float SpaceChipsWidth(int n) { return n * SpaceChipW(n) + std::max(0, n - 1) * kChipGap; }
+inline float SpaceChipsMaxScroll(int n) { return std::max(0.f, SpaceChipsWidth(n) - (kChipX1 - kChipX0)); }
+// (unscrolled: the strip's scroll is taken off where it is drawn)
 inline D2D1_RECT_F SpaceChip(int i, int n) {
-  const float x0 = 244, x1 = kW - 20, gap = 10;
-  float w = std::min(200.f, (x1 - x0 - (n - 1) * gap) / std::max(n, 1));
-  return {x0 + i * (w + gap), 400, x0 + i * (w + gap) + w, 460};
+  const float w = SpaceChipW(n);
+  return {kChipX0 + i * (w + kChipGap), 400, kChipX0 + i * (w + kChipGap) + w, 460};
 }
 inline D2D1_RECT_F SpaceChipClose(D2D1_RECT_F chip) { return {chip.right - 36, chip.top + 14, chip.right - 6, chip.top + 44}; }
 

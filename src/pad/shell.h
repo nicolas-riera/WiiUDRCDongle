@@ -330,6 +330,32 @@ class Shell {
   bool SpaceRevealing() const;
   float spaceDragX_ = 0, spaceDragDx_ = 0;
   bool spaceDragging_ = false;
+  // Let go without turning the page: the grid springs back from there.
+  float spaceSnapFrom_ = 0;
+  int64_t spaceSnapAt_ = 0;
+  float SpaceDragShown() const;  // the finger's drag as drawn (it resists past the first / last page)
+  // The running apps' chips (bottom row): each glides to its place (another
+  // closed, one more came), a closed one shrinks away; many, the strip
+  // scrolls (a swipe, the focus kept in view).
+  struct ChipAnim {
+    D2D1_RECT_F from{}, to{};
+    int64_t at = 0;
+  };
+  struct ChipGone {
+    SpaceRun run;
+    D2D1_RECT_F r{};
+    int64_t at = 0;
+  };
+  std::map<int, ChipAnim> chipAnim_;  // by app id
+  std::vector<ChipGone> chipsGone_;
+  float chipScroll_ = 0, chipScrollTo_ = 0;
+  int64_t chipScrollT_ = 0;
+  bool chipDragging_ = false;
+  float chipDragX_ = 0, chipDragScroll0_ = 0;
+  bool chipsMoving_ = false;  // (keeps the frames coming)
+  D2D1_RECT_F ChipNow(int id, D2D1_RECT_F target);  // unscrolled
+  void DrawChip(ui::Canvas& c, const SpaceRun& r, D2D1_RECT_F rect, bool pressed, bool close);
+  void DrawSpaceChips(ui::Canvas& c);
   bool spaceQuitOk_ = false;       // leaving confirmed (closing its apps)
   std::map<std::wstring, ui::ComPtr<ID2D1Bitmap>> spaceIcons_;
   ID2D1Bitmap* SpaceIcon(const std::wstring& file);
