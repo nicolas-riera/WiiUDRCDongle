@@ -63,7 +63,11 @@ BatteryStats BatteryTracker::Stats() const {
   s.learnedHours = model_.learnedMinutes() / 60;
   const double usual = std::max(0.02, model_.Rate(usual_));
   if (model_.learnedMinutes() >= 30) s.fullMinutes = (int)std::lround(100 / usual);
-  if (learned_.chargePctPerH > 0) s.chargeMinutes = (int)std::lround(100 * 60 / learned_.chargePctPerH);
+  // A full charge in use (the usual load drawn meanwhile).
+  if (learned_.chargePctPerH > 0) {
+    const double fast = ChargeNetPerH(0, model_.Rate(usual_));
+    s.chargeMinutes = (int)std::lround((kTaperPct / fast + (100 - kTaperPct) / (fast * kTaperFactor)) * 60);
+  }
   s.healthPct = HealthPct();
   for (int f = 0; f < kFeatures; ++f) s.share[f] = model_.weight(f) * usual_[f] / usual;
   s.fastSessions = sessions_.FlaggedSince(Now() - 7 * 24 * 3600, 'H');
@@ -74,7 +78,7 @@ void BatteryTracker::Load() {
   std::ifstream in(ini_);
   std::string line;
   bool haveModel = false, haveCurve = false;
-  double oldMin = 0, oldPct = 0, oldEmpty = 0;
+  double oldMin = 0, oldPct = 0, oldEmpty = 0, oldCharge = 0;
   while (std::getline(in, line)) {
     auto eq = line.find('=');
     if (eq == std::string::npos) continue;
@@ -82,7 +86,8 @@ void BatteryTracker::Load() {
     double d = atof(line.c_str() + eq + 1);
     if (model_.Parse(k, d)) haveModel = true;
     else if (curve_.Parse(k, d)) haveCurve = true;
-    else if (k == "chargePctPerH") learned_.chargePctPerH = d;
+    else if (k == "chargerPctPerH") learned_.chargePctPerH = d;
+    else if (k == "chargePctPerH") oldCharge = d;  // (older file: in use, the drain taken off)
     else if (k == "chargeSessions") learned_.chargeSessions = (int)d;
     else if (k == "rawEmpty") oldEmpty = d;  // (older file: the reading at shutdown)
     else if (k == "drainMin") oldMin = d;
@@ -93,6 +98,7 @@ void BatteryTracker::Load() {
     else if (k == "lastPct") lastPct_ = (int)d;
     else if (k == "chargeT") chargeT_ = (int64_t)d;
     else if (k == "chargePct") chargePct_ = (int)d;
+    else if (k == "chargeEst") chargeEst_ = d;
     else if (k == "lastSoc") lastSoc_ = d;
     else if (k == "lastVar") lastVar_ = d;
     else if (k == "unplugT") unplugT_ = (int64_t)d;
@@ -101,6 +107,7 @@ void BatteryTracker::Load() {
   // shut-down reading the bottom of the curve.
   if (!haveModel && oldMin >= 30 && oldPct > 0) model_.SeedBase(oldPct / oldMin, usual_);
   if (!haveCurve && oldEmpty) curve_.LearnEmpty(oldEmpty);
+  if (!learned_.chargePctPerH && oldCharge > 0) learned_.chargePctPerH = oldCharge + model_.Rate(usual_) * 60 / kFullRateFactor;
 
   int64_t since = Now() - kKeepHistoryS;
   size_t total = 0;
@@ -129,10 +136,11 @@ void BatteryTracker::Load() {
 void BatteryTracker::Save() const {
   std::string o = model_.Serialize();
   o += curve_.Serialize();
-  o += std::format("chargePctPerH={}\nchargeSessions={}\n", learned_.chargePctPerH, learned_.chargeSessions);
+  o += std::format("chargerPctPerH={}\nchargeSessions={}\n", learned_.chargePctPerH, learned_.chargeSessions);
   for (int f = 0; f < kFeatures; ++f) o += std::format("usual{}={}\n", f, usual_[f]);
-  o += std::format("lastT={}\nlastState={}\nlastPct={}\nchargeT={}\nchargePct={}\nlastSoc={}\nlastVar={}\nunplugT={}\n",
-                   lastT_, StateChar(lastState_), lastPct_, chargeT_, chargePct_, lastSoc_, lastVar_, unplugT_);
+  o += std::format(
+      "lastT={}\nlastState={}\nlastPct={}\nchargeT={}\nchargePct={}\nchargeEst={}\nlastSoc={}\nlastVar={}\nunplugT={}\n",
+      lastT_, StateChar(lastState_), lastPct_, chargeT_, chargePct_, chargeEst_, lastSoc_, lastVar_, unplugT_);
   std::ofstream(ini_, std::ios::binary | std::ios::trunc) << o;
 }
 

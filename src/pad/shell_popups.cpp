@@ -68,15 +68,22 @@ bool Shell::WakeScreen() {
   transPending_ = false;
   lastActivity_ = NowMs();
   // The status bar is there at once; in a mode without it (controller,
-  // duplicated screen) it stays a moment, then slides away.
+  // duplicated screen, a Second espace app) it stays 3 s, then slides away.
   barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;
-  bool barless = mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_);
-  wakeBarUntil_ = barless ? NowMs() + 2500 : 0;
+  wakeBarUntil_ = Barless() ? NowMs() + kWakeBarMs : 0;
   EndSleep();
   ApplyBacklight();
   coveredScreen_ = coveredScreen_ || (mode_ == Mode::Duplicate && dupStreaming_);
   Render();
   return true;
+}
+
+void Shell::VideoShowing() {
+  if (!connected_ || asleep_ || !Barless()) return;
+  barShown_ = true, barFrom_ = 0, barChangeAt_ = 0;  // (in the first picture shown)
+  wakeBarUntil_ = NowMs() + kWakeBarMs;
+  ApplyBacklight();  // (the controller mode's dimmed backlight comes up meanwhile)
+  Render();
 }
 
 void Shell::PopupOpened() { popupAt_ = NowMs(); }

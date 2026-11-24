@@ -258,6 +258,10 @@ class Controller {
   int touchOff_ = 0, touchOn_ = 0;
   ULONGLONG powerSince_ = 0;  // POWER held since (RX thread)
   ULONGLONG wakeAskedAt_ = 0, padConnectedAt_ = 0;  // turn-on retry when it leaves at once
+  // After connecting: the pad shows the stream a few seconds later, once its
+  // decoder asked for a key frame (then the status bar comes for a moment).
+  uint64_t videoBarIdrs_ = 0;
+  ULONGLONG videoBarIdrAt_ = 0;
   bool wakeRetried_ = false;
   bool freshInput_ = false;
   float padGain_ = 1.f;  // pad sound fade (audio thread): out into sleep, in on waking    // next input report is the connection's first (inMutex_)

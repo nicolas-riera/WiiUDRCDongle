@@ -83,20 +83,24 @@ class BatteryTracker {
 
  private:
   struct Learned {
-    double chargePctPerH = 0;  // 0 = unknown
+    double chargePctPerH = 0;  // the charger's own rate, whole-charge average (nothing drawn meanwhile), 0 = unknown
     int chargeSessions = 0;
   };
 
   // tracker.cpp
   void StartBattery(int64_t now, PowerState prev);
   void OnBattery(int64_t now, uint8_t raw, BatteryView& v);
+  double Observe(int64_t now, const PadLoad& load);
   void Sample(int64_t now, uint8_t raw, const PadLoad& load);
   void Step(int64_t now);  // one filter step over the samples gathered
   void CloseSession(int64_t endT, char reason);
   double CutSoc(double rate) const;  // charge left when the pad cuts off at that drain
   int HealthPct() const;
   // charge.cpp
-  double ChargePctAt(int64_t now) const;  // charge-start % plus modelled charge, -1 unknown
+  double ChargePctAt(int64_t now) const;  // the charge so far, -1 unknown
+  double ChargerPerH() const;
+  double ChargeNetPerH(double pct, double drainPerMin) const;
+  void ChargeStep(double dtS);
   void LearnCharge(int64_t now);
   int MinutesToFull(int64_t now) const;
   // store.cpp
@@ -124,6 +128,8 @@ class BatteryTracker {
   bool modelOn_ = false;      // the filter has this session's start
   int64_t chargeT_ = 0;       // charge session start
   int chargePct_ = -1;        // percentage when the charge started (-1 unknown)
+  double chargeEst_ = -1;     // the charge now, integrated with the pad's drain meanwhile
+  double chargeDrain_ = 0, chargeMin_ = 0;  // the pad's drain over this charge (%), its length
   int plugPct_ = -1;          // percentage when it left the battery (plug-in)
   int64_t plugT_ = 0;
   int64_t lastRecord_ = 0;

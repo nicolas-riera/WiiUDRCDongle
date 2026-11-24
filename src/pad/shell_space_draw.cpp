@@ -46,7 +46,7 @@ void Shell::DrawSpace(Canvas& c) {
     c.Fill({30, 52, 42, 58}, pal::Rgb(0x5bb8e8), 2);
   }
   float tx = spaceFolder_.empty() ? 30.f : 62.f;
-  c.Text(Ellipsize(c, title, kSpBP.left - tx - 20, 24, true), {tx, 46, kSpBP.left - 10, 86}, 24, kInk, Align::Left, true);
+  DrawTitle(c, Ellipsize(c, title, kSpBP.left - tx - 20, 24, true), {tx, 46, kSpBP.left - 10, 86}, 24, kInk);
   if (spaceFolder_.empty()) {
     Item bp{kSpBP, kSpaceBP};
     if (!spaceWaiting_) DrawFocus(c, bp, 21);

@@ -1,5 +1,7 @@
-// Charging: the charge curve (fast to 80 %, then tapering), and its rate
-// learned from charges followed to the end.
+// Charging: the charger's own rate (fast to 80 %, tapering above) less what
+// the pad drains meanwhile (asleep or screen off it charges faster than in a
+// game that vibrates), the charger's rate learned from charges followed to
+// the end.
 #include "battery/tracker_internal.h"
 
 #include <cmath>
@@ -8,42 +10,63 @@ namespace app {
 
 using namespace battery::detail;
 
-// The learned figure is the whole-charge average (% per hour, 0 -> 100).
-double BatteryTracker::ChargePctAt(int64_t now) const {
-  if (chargePct_ < 0 || !chargeT_) return -1;
-  double avg = learned_.chargePctPerH > 0 ? learned_.chargePctPerH : kDefaultChargePctPerH;
-  double r1 = avg * kFullRateFactor, r2 = r1 * kTaperFactor;
-  double h = std::max<int64_t>(0, now - chargeT_) / 3600.0, c = chargePct_;
-  if (c < kTaperPct) {
-    double t1 = (kTaperPct - c) / r1;
-    if (h <= t1) return c + r1 * h;
-    return std::min(100.0, kTaperPct + r2 * (h - t1));
-  }
-  return std::min(100.0, c + r2 * h);
+// % per hour at this charge with the pad drawing drainPerMin. Up to 80 % the
+// charger's current less the pad's; above, the cell's voltage is held and
+// that current tapers (to 40 %). The learned figure is the charger's
+// whole-charge average (0 -> 100, nothing drawn).
+// Until a charge is followed to the end, the default figure is what a charge
+// takes in use (the pad drawing its usual load meanwhile).
+double BatteryTracker::ChargerPerH() const {
+  if (learned_.chargePctPerH > 0) return learned_.chargePctPerH;
+  return kDefaultChargePctPerH + model_.Rate(usual_) * 60 / kFullRateFactor;
 }
 
-int BatteryTracker::MinutesToFull(int64_t now) const {
-  const double est = ChargePctAt(now);
-  if (est < 0) return -1;
-  double avg = learned_.chargePctPerH > 0 ? learned_.chargePctPerH : kDefaultChargePctPerH;
-  double r1 = avg * kFullRateFactor, r2 = r1 * kTaperFactor;
-  double h = est < kTaperPct ? (kTaperPct - est) / r1 + (100 - kTaperPct) / r2 : (100 - est) / r2;
+double BatteryTracker::ChargeNetPerH(double pct, double drainPerMin) const {
+  const double avg = ChargerPerH();
+  const double fast = std::max(4.0, avg * kFullRateFactor - drainPerMin * 60);
+  return pct < kTaperPct ? fast : fast * kTaperFactor;
+}
+
+// dtS seconds of charging at the load just observed.
+void BatteryTracker::ChargeStep(double dtS) {
+  if (dtS <= 0) return;
+  const double d = model_.Rate(lastX_);
+  chargeDrain_ += d * dtS / 60;
+  chargeMin_ += dtS / 60;
+  if (chargeEst_ >= 0) chargeEst_ = std::min(100.0, chargeEst_ + ChargeNetPerH(chargeEst_, d) * dtS / 3600);
+}
+
+double BatteryTracker::ChargePctAt(int64_t) const { return chargeEst_; }
+
+// At the load now (it changes: the estimate follows).
+int BatteryTracker::MinutesToFull(int64_t) const {
+  if (chargeEst_ < 0) return -1;
+  const double d = model_.Rate(lastX_);
+  double h = 0, p = chargeEst_;
+  if (p < kTaperPct) {
+    h += (kTaperPct - p) / ChargeNetPerH(p, d);
+    p = kTaperPct;
+  }
+  h += (100 - p) / ChargeNetPerH(p, d);
   return std::max(1, (int)std::lround(h * 60));
 }
 
-// A real end of charge (full for a minute): learn its rate from a known
-// starting point.
+// A real end of charge (full for a minute): the charger's rate, from a known
+// starting point and the drain the pad had meanwhile.
 void BatteryTracker::LearnCharge(int64_t now) {
   if (!fullSinceT_ || now - fullSinceT_ < kFullConfirmS || !chargeT_) return;
-  double h = (fullSinceT_ - chargeT_) / 3600.0;
+  const double h = (fullSinceT_ - chargeT_) / 3600.0;
   if (chargePct_ >= 0 && chargePct_ < kTaperPct && h > 10 / 60.0 && h < 12) {
-    // Whole-charge average from the modelled shape (130 / r1 hours for 0 -> 100).
-    double rate = (kTaperPct - chargePct_ + (100 - kTaperPct) / kTaperFactor) / h / kFullRateFactor;
+    const double d = chargeMin_ > 0 ? chargeDrain_ / chargeMin_ * 60 : 0;  // % per hour drawn
+    // (80 - c) / f + 20 / (0.4 f) = h, f = 1.3 g - d: the charger's g.
+    const double fast = (kTaperPct - chargePct_ + (100 - kTaperPct) / kTaperFactor) / h;
+    const double rate = (fast + d) / kFullRateFactor;
     learned_.chargePctPerH = learned_.chargePctPerH ? (learned_.chargePctPerH + rate) / 2 : rate;
     ++learned_.chargeSessions;
   }
   chargeT_ = 0;
   chargePct_ = -1;
+  chargeEst_ = -1;
   Save();
 }
 

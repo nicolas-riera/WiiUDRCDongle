@@ -166,6 +166,9 @@ class Shell {
   // GamePad (re)connected. `fresh`: show the home menu, else resume `resume`.
   // `sleep`: go to sleep right away (the pad was turned on with the PC).
   void Start(bool fresh, Mode resume, bool sleep = false);
+  // The pad shows the stream again after (re)connecting: in a mode without
+  // the status bar, it comes for a moment (the battery, the time).
+  void VideoShowing();
   void Disconnected();  // releases what only a connected pad needs (background)
   void SetBackgroundPack(const std::filesystem::path& men2Pack) { bgPack_ = men2Pack; }
   // The HOME Menu's LoadingIcon layout (the Wii U waiting ring's textures).
@@ -332,6 +335,11 @@ class Shell {
   void SpaceSetPage(int page);
   int SpacePages() const;
   bool SpaceShowing() const { return mode_ == Mode::Space && spaceApp_ && !spacePicking_; }
+  // A screen without the status bar: the controller mode, the duplicated
+  // screen, a Second espace app.
+  bool Barless() const {
+    return mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing();
+  }
   void SpaceShowApp(int id, D2D1_RECT_F from, bool reveal = false);
   void SpaceConfirmQuit(std::function<void()> then);
   std::wstring SpaceNames() const;
@@ -358,6 +366,10 @@ class Shell {
   void DrawLiveScreen(ui::Canvas& c, bool clear = true, float blur = 0);
   ui::ComPtr<ID2D1Effect> liveBlurFx_;
   bool FetchLiveScreen();
+  // A screen's title on the bare background: dark over the menu's light
+  // background, light over a dark live screen (a mode running behind),
+  // cross-fading when that changes.
+  void DrawTitle(ui::Canvas& c, const std::wstring& text, D2D1_RECT_F r, float size, D2D1_COLOR_F dark);
   // Changing the duplicated screen (picker closing, fade through black).
   int dupIndex_ = -1;
   std::wstring dupNameRaw_;
@@ -389,6 +401,11 @@ class Shell {
   bool coveredScreen_ = false;  // a popup was drawn over the duplicated screen
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
   uint64_t screenUnderSeq_ = 0;
+  float liveTitleLum_ = 1;     // mean luminance (0..1) of the live screen where titles go
+  bool liveBehind_ = false;    // this frame: the live screen is behind the menus
+  float titleLight_ = 0;       // 0 dark titles .. 1 light ones (fading)
+  int64_t titleT_ = 0;
+  bool titleFading_ = false;
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || KbVisible(); }
   // On-screen keyboard (shell_keyboard.cpp, shell_keyboard_draw.cpp): over
@@ -494,6 +511,7 @@ class Shell {
   float barFrom_ = -41;     // offset when the slide started
   int64_t barChangeAt_ = 0;
   static constexpr int kBarSlideMs = 280;
+  static constexpr int kWakeBarMs = 3000;  // the status bar after waking or reconnecting, in a mode without it
   void DrawStatusBarAt(ui::Canvas& c);
   void DrawStatusBarContent(ui::Canvas& c);
   int battAlert_ = 0;  // shown alert level (1 low, 2 critical)

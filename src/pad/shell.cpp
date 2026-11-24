@@ -247,7 +247,8 @@ bool Shell::OverlayAnimating() const {
   bool barMoving = (barOffset_ > -kBarH - 1 && barOffset_ < 0) || (barChangeAt_ && now - barChangeAt_ < kBarSlideMs + 50);
   return connected_ && (busy(cam_) || busy(mic_) || (battAlertAt_ && now - battAlertAt_ < kAlertMs) || barMoving ||
                         (dotOffAt_ && now - dotOffAt_ < kIndFadeMs) || (dotOnAt_ && now - dotOnAt_ < kIndFadeMs) || wakeBarUntil_ || popOutAt_ || zoomAt_ ||
-                        (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60) || switchAt_);
+                        (menuInAt_ && now - menuInAt_ < 400) || (menuOutAt_ && now - menuOutAt_ < kMenuOutMs + 60) || switchAt_ ||
+                        titleFading_);
 }
 
 void Shell::UserActivity() {
@@ -268,7 +269,7 @@ void Shell::SetStatus(const Status& s) {
     host_.sound(s.batteryAlert >= 2 ? Sfx::BatteryCritical : Sfx::BatteryLow);
     // In the controller mode / on the duplicated screen the status bar comes
     // with it (the battery is there), backlight up meanwhile.
-    if (mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_)) {
+    if (Barless()) {
       wakeBarUntil_ = std::max(wakeBarUntil_, battAlertAt_ + kAlertMs - 300);
       ApplyBacklight();
     }
@@ -708,7 +709,8 @@ void Shell::DrawScene(Canvas& c) {
     // Wii U Menu's floating icons.
     float in = menuInAt_ ? EaseOut((NowMs() - menuInAt_) / 300.f) : 1.f;
     if (in >= 1) menuInAt_ = 0;
-    if ((dupStreaming_ && running_ == Mode::Duplicate) || (running_ == Mode::Space && spaceApp_)) {
+    liveBehind_ = (dupStreaming_ && running_ == Mode::Duplicate) || (running_ == Mode::Space && spaceApp_);
+    if (liveBehind_) {
       DrawLiveScreen(c, true, in);  // lightly blurred: the menu's text stays readable
       c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * in));
     } else {

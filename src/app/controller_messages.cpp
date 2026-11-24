@@ -366,6 +366,22 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             Log(std::format("diagnostic : étape {} vidéo {} audio +{} µs", stepIdx, st.vid, st.lead));
           }
         }
+      } else if (w == kTimerVideoBar) {
+        // The pad shows the stream: its decoder asked for a key frame (then
+        // a moment for it to come and be shown), or 6 s at most. The
+        // emulator shows it at once.
+        const ULONGLONG now = GetTickCount64();
+        const bool real = !emuPad_ && dongle_;
+        if (real && !videoBarIdrAt_ && dongle_->session().idrRequests != videoBarIdrs_) videoBarIdrAt_ = now;
+        const bool shown = real ? (videoBarIdrAt_ && now - videoBarIdrAt_ >= 400) || now - padConnectedAt_ >= 6000
+                                : now - padConnectedAt_ >= 300;
+        if (status_.pad != PadState::Connected) {
+          KillTimer(hwnd_, kTimerVideoBar);
+        } else if (shown) {
+          KillTimer(hwnd_, kTimerVideoBar);
+          Log(std::format("GamePad: stream shown {} ms after connecting", now - padConnectedAt_));
+          shell_->VideoShowing();
+        }
       } else if (w == kTimerWake) {
         // The pad may only listen now and then while off (and not at all for
         // a while after turning off): a burst every 500 ms for 60 s, until it

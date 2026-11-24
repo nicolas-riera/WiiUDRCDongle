@@ -44,7 +44,7 @@ constexpr UINT kMsgSpaceIcons = WM_APP + 17;  // Second espace: icons loaded
 constexpr UINT kMsgSpaceCatalog = WM_APP + 18;  // Second espace: the Start menu's programs listed
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
-                   kTimerDiagShell = 7, kTimerPrivacy = 8;
+                   kTimerDiagShell = 7, kTimerPrivacy = 8, kTimerVideoBar = 9;
 constexpr ULONGLONG kFreshAfterMs = 5 * 60 * 1000;
 constexpr uint32_t kHomeRequest = 0x80000000u;
 constexpr uint32_t kPowerMenuRequest = 0x40000000u;  // POWER held 1 s

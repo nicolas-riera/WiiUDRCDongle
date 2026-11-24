@@ -31,6 +31,8 @@ void Controller::OnPadConnected() {
     shell_->Start(fresh, lastMode_, sleepOnConnect_);
     sleepOnConnect_ = false;
     SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
+    videoBarIdrAt_ = 0;
+    SetTimer(hwnd_, kTimerVideoBar, 100, nullptr);
     Log("emulator: fake GamePad connected");
     Changed();
     return;
@@ -77,6 +79,9 @@ void Controller::OnPadConnected() {
   wakeTries_ = 0;
   KillTimer(hwnd_, kTimerWake);
   SetTimer(hwnd_, kTimerStatus, 5000, nullptr);
+  videoBarIdrs_ = dongle_->session().idrRequests;
+  videoBarIdrAt_ = 0;
+  SetTimer(hwnd_, kTimerVideoBar, 100, nullptr);
   dongle_->wifi().statusSampleEvery = 16;  // diagnostics: TX latency in the log
   // Diagnostics: the status of every data frame, so a frame lost on air (never
   // acked by the pad) is logged; stalls also start during still pictures.

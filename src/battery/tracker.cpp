@@ -69,6 +69,12 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
       if (!resumed && !(lastState_ == PowerState::Charging && chargeT_ && now - lastT_ < 12 * 3600)) {
         chargeT_ = now;
         chargePct_ = prev == PowerState::Battery ? lastPct_ : plugPct_ >= 0 && now - plugT_ < 120 ? plugPct_ : -1;
+        // Plugged in while off (shut down empty, turned off): where it was
+        // left on battery (off, it hardly drains).
+        if (chargePct_ < 0 && lastState_ == PowerState::Battery && lastPct_ >= 0 && now - lastT_ < 12 * 3600)
+          chargePct_ = lastPct_;
+        chargeEst_ = chargePct_;
+        chargeDrain_ = chargeMin_ = 0;
       }
     } else if (st == PowerState::Full) {
       fullSinceT_ = now;  // (a charge ending, or plugged in already full)
@@ -97,6 +103,7 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
       LearnCharge(now);
       break;
     case PowerState::Charging:
+      ChargeStep(Observe(now, load));
       v.minutesToFull = MinutesToFull(now);
       break;
     default:
@@ -165,7 +172,8 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev) {
 }
 
 // One reading on battery: the load since the last one, gathered for the step.
-void BatteryTracker::Sample(int64_t now, uint8_t raw, const PadLoad& load) {
+// What the pad does now (whatever the power state); seconds since the last.
+double BatteryTracker::Observe(int64_t now, const PadLoad& load) {
   const double dt = sampleT_ ? (double)std::clamp<int64_t>(now - sampleT_, 0, kGapS) : 0;
   sampleT_ = now;
   Features x{1, std::clamp(load.backlight / 5.0, 0.0, 1.0), lastX_[kVibration], load.camera ? 1.0 : 0.0,
@@ -183,6 +191,12 @@ void BatteryTracker::Sample(int64_t now, uint8_t raw, const PadLoad& load) {
   vibS_ = load.vibrationS;
   spkS_ = load.speakerS;
   lastX_ = x;
+  return dt;
+}
+
+void BatteryTracker::Sample(int64_t now, uint8_t raw, const PadLoad& load) {
+  const double dt = Observe(now, load);
+  const Features& x = lastX_;
   if (dt > 0) {
     for (int f = 0; f < kFeatures; ++f) stepX_[f] += x[f] * dt;
     stepS_ += dt;

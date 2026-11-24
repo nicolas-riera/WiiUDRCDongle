@@ -4,7 +4,7 @@
 namespace pad {
 
 void Shell::DrawSettings(Canvas& c) {
-  c.Text(L"Paramètres", {30, 46, kW - 30, 90}, 26, pal::kText, Align::Left, true);
+  DrawTitle(c, L"Paramètres", {30, 46, kW - 30, 90}, 26, pal::kText);
   rt_->PushAxisAlignedClip({0, kListTop - 6, kW, kListBottom + 4}, D2D1_ANTIALIAS_MODE_ALIASED);
   auto row = [&](int i) {
     float y = kListTop + i * kRowPitch - scroll_;

@@ -39,6 +39,18 @@ bool Shell::FetchLiveScreen() {
   std::vector<uint8_t> i420, bgra;
   if (!host_.lastScreen || !host_.lastScreen(i420, screenUnderSeq_) || i420.size() != video::kI420Size) return false;
   video::I420ToBgra(i420.data(), bgra);
+  // How bright it is where the titles go (top left, under the status bar).
+  {
+    double sum = 0;
+    int n = 0;
+    for (int y = 44; y < 90; y += 3)
+      for (int x = 20; x < 560; x += 6) {
+        const uint8_t* p = &bgra[((size_t)y * video::kWidth + x) * 4];
+        sum += 0.0722 * p[0] + 0.7152 * p[1] + 0.2126 * p[2];
+        ++n;
+      }
+    liveTitleLum_ = (float)(sum / n / 255);
+  }
   if (screenUnder_)
     screenUnder_->CopyFromMemory(nullptr, bgra.data(), video::kWidth * 4);
   else
@@ -81,6 +93,24 @@ void Shell::DrawScreenSwitch(Canvas& c) {
 }
 
 // The duplicated screen, from its latest captured frame.
+void Shell::DrawTitle(Canvas& c, const std::wstring& text, D2D1_RECT_F r, float size, D2D1_COLOR_F dark) {
+  // Behind: the live screen dimmed by 35 %. Light text below a mid-grey.
+  const float target = liveBehind_ && liveTitleLum_ * 0.65f < 0.40f ? 1.f : 0.f;
+  const int64_t now = NowMs();
+  const float dt = titleT_ ? std::clamp((now - titleT_) / 1000.f, 0.f, 0.1f) : 1.f;
+  titleT_ = now;
+  const float step = dt / 0.35f;  // (a 350 ms fade)
+  titleLight_ = titleLight_ < target ? std::min(target, titleLight_ + step) : std::max(target, titleLight_ - step);
+  titleFading_ = titleLight_ != target;
+  const float k = titleLight_ * titleLight_ * (3 - 2 * titleLight_);
+  const D2D1_COLOR_F light = pal::Rgb(0xf6f7f8);
+  if (k > 0) c.Text(text, {r.left + 1, r.top + 1.5f, r.right + 1, r.bottom + 1.5f}, size, pal::Rgb(0x000000, 0.45f * k),
+                    Align::Left, true);  // (a soft shadow under the light text)
+  c.Text(text, r, size,
+         {dark.r + (light.r - dark.r) * k, dark.g + (light.g - dark.g) * k, dark.b + (light.b - dark.b) * k, 1},
+         Align::Left, true);
+}
+
 void Shell::DrawLiveScreen(Canvas& c, bool clear, float blur) {
   FetchLiveScreen();
   if (clear) c.Clear(pal::kBlack);

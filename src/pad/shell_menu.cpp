@@ -145,7 +145,7 @@ void Shell::DrawController(Canvas& c) {
 }
 
 void Shell::DrawScreenPicker(Canvas& c) {
-  c.Text(L"Duplication", {30, 46, kW - 30, 82}, 26, pal::kText, Align::Left, true);
+  DrawTitle(c, L"Duplication", {30, 46, kW - 30, 82}, 26, pal::kText);
   c.Text(screens_.empty() ? L"Aucun écran trouvé." : L"Choisis l'écran à afficher sur le GamePad.", {30, 80, kW - 30, 104},
          15, pal::kTextDim);
   // Live thumbnails (the picker is redrawn every animation step).
