@@ -319,7 +319,14 @@ class Controller {
   std::atomic<bool> iconPosted_{false};
   std::atomic<bool> spaceActive_{false};  // RX thread: the pad's controls go to the shown app
   void IconLoop();
-  void SpaceFrame(std::vector<uint8_t>&& f);
+  void SpaceFrame(int id, std::vector<uint8_t>&& f);
+  // Second espace: each app's last picture (shown at once when it comes back,
+  // before its capture's first frame), and the capture's first frames, black
+  // until the window has drawn, left out.
+  std::map<int, std::vector<uint8_t>> spaceLastFrame_;
+  int spaceFrameFor_ = 0;
+  bool spaceSawPicture_ = false;
+  uint64_t spaceShowAt_ = 0;
   std::vector<pad::SpaceItem> SpaceList(const std::wstring& folder) const;
 
   FILE* log_ = nullptr;

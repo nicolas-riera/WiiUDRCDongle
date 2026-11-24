@@ -279,6 +279,7 @@ class Shell {
   std::vector<SpaceItem> spaceItems_;
   std::wstring spaceFolder_;       // open folder ("" = top level)
   int spacePage_ = 0, spacePageFrom_ = 0;
+  int spacePageTicks_ = 0;  // scroll ticks played for the page sliding
   int64_t spacePageAt_ = 0;        // page slide
   int spaceFolderFocus_ = 0;       // (focus to come back to when the folder closes)
   int spaceFolderPage_ = 0;
@@ -295,6 +296,10 @@ class Shell {
   D2D1_RECT_F spaceWaitIconFrom_{};  // its icon on the tile (the launch screen grows it from there)
   bool spaceWaitSound_ = false;    // the waiting tick playing
   int64_t spaceRevealAt_ = 0;      // the launch screen / a closed app's picture fading into an app
+  int64_t spaceReadyAt_ = 0;       // the app being started has a window: its capture runs, the launch
+                                   // screen stays until its first picture (SpaceRevealIfReady)
+  void SpaceRevealIfReady();
+  bool SpaceOverApp() const;       // the list drawn over an open app (live, blurred)
   void DrawSpaceLaunch(ui::Canvas& c);
   bool SpaceRevealing() const;
   float spaceDragX_ = 0, spaceDragDx_ = 0;

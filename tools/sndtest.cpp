@@ -1,5 +1,6 @@
 // sndtest DIR NAME[,NAME...] : renders Wii U menu sounds offline to DIR/NAME.wav (nothing is played).
 // "~NAME": looped as the app loops it, stopped after 1.5 s (the peak after the stop must be 0).
+// "?TEXT": lists the sound names containing TEXT.
 // DRC_SEQ_TRACE=file: the sequencer's trace (bytecode, notes, regions).
 #include <windows.h>
 
@@ -27,6 +28,11 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   for (const auto& f : assets.homeSounds) a.AddDsp(f.stem().string(), f);
+  if (list.size() > 1 && list[0] == '?') {  // "?TEXT": the sound names containing TEXT
+    for (const auto& n : a.Names())
+      if (n.find(list.substr(1)) != std::string::npos) puts(n.c_str());
+    return 0;
+  }
   size_t start = 0;
   while (start <= list.size()) {
     size_t end = list.find(',', start);

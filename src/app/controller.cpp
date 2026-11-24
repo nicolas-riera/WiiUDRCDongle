@@ -416,11 +416,27 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (!space_) return;
     if (id && space_->shown() != id) {
       std::lock_guard l(frameMutex_);
-      lastScreen_.clear();  // (the previous app's picture never shows for this one)
+      if (spaceFrameFor_ && !lastScreen_.empty()) spaceLastFrame_[spaceFrameFor_] = lastScreen_;
+      // The previous app's picture never shows for this one: its own last
+      // picture if it had one, else nothing until its first frame.
+      auto it = spaceLastFrame_.find(id);
+      if (it != spaceLastFrame_.end()) {
+        lastScreen_ = it->second;
+        ++screenSeq_;
+      } else {
+        lastScreen_.clear();
+      }
+      spaceFrameFor_ = id;
+      spaceSawPicture_ = false;
+      spaceShowAt_ = GetTickCount64();
     }
-    space_->Show(id, id ? [this](std::vector<uint8_t>&& f) { SpaceFrame(std::move(f)); } : space::Host::OnFrame{});
+    space_->Show(id, id ? [this, id](std::vector<uint8_t>&& f) { SpaceFrame(id, std::move(f)); } : space::Host::OnFrame{});
   };
   h.spaceClose = [this](int id) {
+    {
+      std::lock_guard l(frameMutex_);
+      spaceLastFrame_.erase(id);
+    }
     if (space_) space_->Close(id);
   };
   h.spaceCloseAll = [this] {
@@ -2128,12 +2144,22 @@ void Controller::Changed() {
 
 // ------------------------------------------------------------------ Second espace
 
-void Controller::SpaceFrame(std::vector<uint8_t>&& f) {
+void Controller::SpaceFrame(int id, std::vector<uint8_t>&& f) {
   // As the duplicated screen's: to the pad only while it is what the pad
   // shows; kept for the shell to draw under its popups.
   const bool shown = shell_ && shell_->screenShown;
   {
     std::lock_guard l(frameMutex_);
+    if (id != spaceFrameFor_) return;  // (a frame of the app shown before)
+    if (!spaceSawPicture_) {
+      // A window that has not drawn yet (cloaked, just started, Big
+      // Picture's first frames) is captured black: its last picture, the
+      // launch screen, stay until it has drawn (2 s at most).
+      bool black = f.size() >= (size_t)video::kWidth * video::kHeight;
+      for (size_t i = 0; black && i < (size_t)video::kWidth * video::kHeight; i += 97) black = f[i] <= 20;
+      if (black && GetTickCount64() - spaceShowAt_ < 2000) return;
+      spaceSawPicture_ = true;
+    }
     lastScreen_ = f;
     ++screenSeq_;
     if (shown) {

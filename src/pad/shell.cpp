@@ -1184,7 +1184,8 @@ void Shell::OnTouch(bool down, float x, float y) {
       int before = spacePage_;
       if (dir) SpaceSetPage(spacePage_ + dir);
       if (spacePage_ != before)  // (the slide goes on from where the finger left it)
-        spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * std::min(0.9f, std::abs(spaceDragDx_) / kW));
+        spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * std::min(0.9f, std::abs(spaceDragDx_) / kW)),
+        spacePageTicks_ = (int)(EaseOut((NowMs() - spacePageAt_) / (float)kSpPageMs) * kSpaceCols);
       spaceDragDx_ = 0;
       Render();
       return;
@@ -1573,6 +1574,8 @@ void Shell::Back() {
   if (mode_ == Mode::Menu || mode_ == Mode::Controller) return;
   if (mode_ == Mode::Space && spaceWaiting_) {  // starting: cancelled
     if (host_.spaceClose) host_.spaceClose(spaceWaiting_);
+    // (its capture had started: the app behind the list is captured again)
+    if (spaceReadyAt_ && host_.spaceShow) host_.spaceShow(spaceApp_);
     SetSpaceWaiting(0);
     BeginTransition();  // (the launch screen fades away)
     focus_ = kSpaceTile0;
@@ -1916,6 +1919,7 @@ void Shell::Render() {
     UpdateAnimating();
     return;
   }
+  SpaceRevealIfReady();
   if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) coveredScreen_ = true;
   if (transPending_) {
     transPending_ = false;
@@ -2127,8 +2131,9 @@ void Shell::DrawScene(Canvas& c) {
       rt_->SetTransform(D2D1::IdentityMatrix());
       curSeen_ = false;
     } else if (SpaceRevealing() && zoomBg_) {  // the launch screen (or a closed app) fading into the app
+      // (the app comes in from blurred to sharp)
       float e = EaseOut((NowMs() - spaceRevealAt_) / (float)kRevealMs);
-      DrawLiveScreen(c, false);
+      DrawLiveScreen(c, false, 1 - e);
       c.Bitmap(zoomBg_.Get(), {0, 0, kW, kH}, 1 - e);
     } else if (PushZoom()) {
       DrawLiveScreen(c, false);
@@ -3181,7 +3186,7 @@ void Shell::SpaceSetPage(int page) {
   spacePageFrom_ = spacePage_;
   spacePageAt_ = NowMs();
   spacePage_ = page;
-  host_.sound(Sfx::PageScroll);
+  spacePageTicks_ = 0;  // (the scroll ticks play with the slide: DrawSpace)
   int n = std::min(kSpacePer, (int)spaceItems_.size() - page * kSpacePer);
   if (focus_ >= kSpaceTile0 && focus_ < kSpaceTile0 + kSpacePer && focus_ - kSpaceTile0 >= n)
     focus_ = kSpaceTile0 + std::max(0, n - 1);
@@ -3266,11 +3271,15 @@ void Shell::SpaceChanged() {
       SetSpaceWaiting(0);
     } else if (r->window) {
       int id = spaceWaiting_;
-      SetSpaceWaiting(0);
       if (mode_ == Mode::Space && spacePicking_ && !Popup()) {
-        Snapshot(zoomBg_);  // (the launch screen as last drawn)
-        SpaceShowApp(id, spaceWaitFrom_, true);
+        // Its capture starts; the launch screen fades into it with its first
+        // picture (SpaceRevealIfReady), never into black.
+        if (!spaceReadyAt_) {
+          spaceReadyAt_ = NowMs();
+          if (host_.spaceShow) host_.spaceShow(id);
+        }
       } else {
+        SetSpaceWaiting(0);
         spaceApp_ = id;  // (shown when the mode is resumed)
         if (host_.spaceShow) host_.spaceShow(id);
       }
@@ -3562,6 +3571,12 @@ void Shell::DrawSpace(Canvas& c) {
   // The page (sliding in from the side it came from; following the finger).
   rt_->PushAxisAlignedClip(kSpGrid, D2D1_ANTIALIAS_MODE_ALIASED);
   float k = spacePageAt_ ? EaseOut((now - spacePageAt_) / (float)kSpPageMs) : 1.f;
+  if (spacePageAt_) {
+    // As the Wii U Menu: a scroll tick for each column of icons going by
+    // (the first at once, the last as the page settles).
+    const int due = k >= 1 ? kSpaceCols : std::min(kSpaceCols, 1 + (int)(k * kSpaceCols));
+    for (; spacePageTicks_ < due; ++spacePageTicks_) host_.sound(Sfx::PageScroll);
+  }
   if (k >= 1) spacePageAt_ = 0;
   float drag = spaceDragging_ ? spaceDragDx_ : 0.f;
   if (spacePageAt_) {
@@ -3626,6 +3641,14 @@ bool Shell::DebugLaunch(const std::wstring& name) {
     return s;
   };
   const std::wstring want = lower(name);
+  if (want == L"big picture") {  // (its button)
+    UserActivity();
+    if (mode_ != Mode::Space) SetMode(Mode::Space);
+    spacePicking_ = true;
+    if (!spaceFolder_.empty()) SpaceCloseFolder();
+    SpaceActivate(kSpaceBP);
+    return true;
+  }
   auto find = [&](const std::wstring& folder) {
     auto items = host_.spaceItems(folder);
     for (size_t i = 0; i < items.size(); ++i)
@@ -3653,8 +3676,26 @@ bool Shell::DebugLaunch(const std::wstring& name) {
   return true;
 }
 
+// The app started has drawn its first picture (or 2.5 s went by): the launch
+// screen, as last drawn, fades into it. (Before anything is drawn: the new
+// picture must not show in the launch screen's background first.)
+void Shell::SpaceRevealIfReady() {
+  if (!spaceReadyAt_) return;
+  if (!spaceWaiting_ || mode_ != Mode::Space || !spacePicking_ || Popup()) {
+    spaceReadyAt_ = 0;
+    return;
+  }
+  if (!FetchLiveScreen() && NowMs() - spaceReadyAt_ < 2500) return;
+  const int id = spaceWaiting_;
+  Snapshot(zoomBg_);
+  SpaceShowApp(id, spaceWaitFrom_, true);
+}
+
+bool Shell::SpaceOverApp() const { return running_ == Mode::Space && spaceApp_ != 0; }
+
 void Shell::SetSpaceWaiting(int run) {
   if (run == spaceWaiting_) return;
+  spaceReadyAt_ = 0;
   const bool was = spaceWaiting_ != 0;
   spaceWaiting_ = run;
   if (run) {
@@ -3673,7 +3714,19 @@ void Shell::SetSpaceWaiting(int run) {
 void Shell::DrawSpaceLaunch(Canvas& c) {
   const int64_t now = NowMs();
   const float k = std::clamp((now - spaceWaitAt_) / (float)kLaunchMs, 0.f, 1.f), e = EaseOut(k);
-  c.Fill({0, 0, kW, kH}, pal::Rgb(0xffffff, e));
+  const bool overApp = SpaceOverApp();
+  if (overApp) {
+    // Over an open app the list goes away into the app behind it (blurred,
+    // dimmed as under the list): no white.
+    rt_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), e),
+                   nullptr);
+    DrawLiveScreen(c, false, 1);
+    c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f));
+    rt_->PopLayer();
+  } else {
+    c.Fill({0, 0, kW, kH}, pal::Rgb(0xffffff, e));
+  }
   constexpr float kSize = 112;
   const D2D1_RECT_F to{kW / 2 - kSize / 2, kH / 2 - kSize / 2 - 30, kW / 2 + kSize / 2, kH / 2 + kSize / 2 - 30};
   const D2D1_RECT_F& f = spaceWaitIconFrom_;
@@ -3692,7 +3745,8 @@ void Shell::DrawSpaceLaunch(Canvas& c) {
     spaceWaitSound_ = true;
     host_.sound(Sfx::Waiting);
   }
-  c.Text(L"Ⓑ Annuler", {0, kH - 44, kW, kH - 14}, 16, pal::Rgb(0x5a6470, e), Align::Center);
+  c.Text(L"Ⓑ Annuler", {0, kH - 44, kW, kH - 14}, 16, overApp ? pal::Rgb(0xffffff, 0.85f * e) : pal::Rgb(0x5a6470, e),
+         Align::Center);
 }
 
 bool Shell::SnapshotLive(ComPtr<ID2D1Bitmap>& into) {
