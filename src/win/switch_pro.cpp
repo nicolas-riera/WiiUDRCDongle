@@ -159,14 +159,16 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     memcpy(turn, gyroTurn_, sizeof turn);
   }
   // Gyroscope, in the Pro's units (factory sensitivity 0x343B: 0.07 deg/s a
-  // unit), from the pad's calibrated turns a second. The pad gives roll,
-  // yaw, pitch; its axes map to the Pro's as the accelerometer's below.
+  // unit), from the pad's calibrated turns a second. Its axes map to the
+  // Pro's as the accelerometer's below: the pad's axis 0 is its pitch and 2
+  // its roll, not the reverse (tilting and leaning were swapped in Steam's
+  // gyro test, 2026-11-24).
   auto rate = [&](int i) {
     if (!turn[i]) return 0;
     const double dps = (double)(s.gyro[i] - zero[i]) / turn[i] * 360.0;
     return (int)std::clamp(dps / 0.07, -32767.0, 32767.0);
   };
-  const int roll = rate(0), yaw = rate(1), pitch = rate(2);
+  const int g0 = rate(0), g1 = rate(1), g2 = rate(2);
   r[0] = id;
   r[1] = timer_++;
   r[2] = 0x91;  // battery full + charging, Pro Controller powered over USB
@@ -183,15 +185,14 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
   r[12] = 0x0c;  // vibrator input report
   if (id == 0x30) {
     // IMU: 3 identical samples. GamePad accel is ~8192/g, the Pro's ~4096/g.
-    // TODO: axis orientation and gyro scale (to calibrate with a real game).
     for (int k = 0; k < 3; ++k) {
       uint8_t* p = &r[13 + 12 * k];
       Put16(p + 0, -s.accel[2] / 2);
       Put16(p + 2, -s.accel[0] / 2);
       Put16(p + 4, s.accel[1] / 2);
-      Put16(p + 6, -roll);
-      Put16(p + 8, -pitch);
-      Put16(p + 10, yaw);
+      Put16(p + 6, -g2);
+      Put16(p + 8, -g0);
+      Put16(p + 10, g1);
     }
   }
   return r;
