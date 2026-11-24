@@ -133,6 +133,7 @@ class Host {
     bool starting = false;  // its programs being started / joined (launch thread)
     long minimized = 0;  // times it minimized itself (confirmed)
     bool elevation = false;  // a program of it asked to start as administrator
+    ULONGLONG noWindowSince = 0;  // Big Picture: its window hidden since (quit from its own menu)
   };
   static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)
   Shared Defaults() const;

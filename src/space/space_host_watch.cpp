@@ -130,13 +130,19 @@ void Host::Watch() {
                                 std::all_of(a.procs.begin(), a.procs.end(), [](auto& p) { return p->claim; });
         if (!onlyClaims) a.aloneSince = 0;
         else if (!a.aloneSince) a.aloneSince = now;
+        // Big Picture quit from its own menu: Steam only hides its window
+        // (the pad showed black for long, the app stayed in the list). Its
+        // window hidden 3 s with none of its games running: it has ended.
+        const bool bpQuit = a.bigPicture && a.sawWindow && !a.closing && a.noWindowSince &&
+                            now - a.noWindowSince > 3000 &&
+                            std::none_of(apps_.begin(), apps_.end(), [&](auto& g) { return g->fromBigPicture == a.id; });
         // Programs gone.
         for (auto pi = a.procs.begin(); pi != a.procs.end();) {
           Proc& p = **pi;
           bool dead = !p.h || WaitForSingleObject(p.h, 0) == WAIT_OBJECT_0;
           // A program of the PC's whose pad window closed, or that never got one.
           bool done = p.claim && p.v.sh &&
-                      ((p.v.sh->closed && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.sawWindow) ||
+                      (bpQuit || (p.v.sh->closed && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.sawWindow) ||
                        (!a.bigPicture && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.claimSince &&
                         ((now > p.v.sh->claimUntil && now - a.claimSince > 20000) ||
                          (a.aloneSince && now - a.aloneSince > 4000))));
@@ -182,6 +188,7 @@ void Host::Watch() {
           changed = true;
         }
         if (w) a.sawWindow = true;
+        if (a.bigPicture) a.noWindowSince = w ? 0 : a.noWindowSince ? a.noWindowSince : now;
         if (w != a.window) {
           a.window = w;
           changed = true;
