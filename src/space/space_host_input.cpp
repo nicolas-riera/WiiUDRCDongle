@@ -98,7 +98,9 @@ void Host::PrepareController() {
     steam_->v.sh->muteVirtualPad = 1;
     // (joined for the controller only: the games it starts stay the PC's)
     steam_->v.sh->adoptChildren =
-        std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture || a->steamGame; }) ? 1 : 0;
+        std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return (a->bigPicture || a->steamGame) && !a->closing; })
+            ? 1
+            : 0;
   }
   steamCheckAt_ = GetTickCount64();
 }

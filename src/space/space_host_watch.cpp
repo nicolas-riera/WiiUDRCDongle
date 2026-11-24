@@ -36,12 +36,23 @@ void Host::Watch() {
           DWORD cpid = steam_->v.sh->children[steam_->childrenSeen];
           App* target = nullptr;
           for (auto& a : apps_)
-            if (a->id == steamTarget_) target = a.get();
+            if (a->id == steamTarget_ && !a->closing) target = a.get();
           auto p = std::make_unique<Proc>();
           p->pid = cpid;
           p->h = OpenProcess(kAttachAccess, FALSE, cpid);
           p->started = now;
           if (!target || !p->h || !OpenShared(cpid, &p->v)) {
+            // Started by Steam with no pad app asking any more (Big Picture
+            // closed, closing): the PC's, its module idle for good.
+            if (!target) {
+              SharedView v;
+              if (p->v.sh || OpenShared(cpid, &v)) {
+                (p->v.sh ? p->v : v).Send({InputType::Detach});
+                Log(std::format("space: Steam started pid {} with no pad app asking: left to the PC", cpid));
+              }
+              v.Close();
+            }
+            p->v.Close();
             if (p->h) CloseHandle(p->h);
             continue;
           }
@@ -257,7 +268,9 @@ void Host::Watch() {
       // Steam's games go to the pad only while Big Picture or a game asked
       // for is there.
       if (steam_ && steam_->v.sh) {
-        bool want = std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture || a->steamGame; });
+        // (not while they close: a game started on the PC meanwhile went to the pad)
+        bool want = std::any_of(apps_.begin(), apps_.end(),
+                                [](auto& a) { return (a->bigPicture || a->steamGame) && !a->closing; });
         steam_->v.sh->adoptChildren = want ? 1 : 0;
       }
     }
