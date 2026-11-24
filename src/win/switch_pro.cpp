@@ -160,17 +160,15 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
   }
   // Gyroscope, in the Pro's units (factory sensitivity 0x343B: 0.07 deg/s a
   // unit), from the pad's calibrated turns a second. The Pro (X toward its
-  // shoulder buttons, Y left, Z out of its face) is held as the pad is:
-  // upright, face to the player. The pad's accelerometer reads +1 g along
-  // the axis pointing up: axis 0 runs from the top edge down, 2 into the
-  // screen, 1 sideways. Its gyroscope and gravity must agree, or a game
-  // fusing both (Eden) drifts on its own after combined movements and sees
-  // steering as tilting too (2026-11-25). Against the accelerometer's change
-  // of gravity over 16 logged movements, the pad's gyroscope reads axes 1
-  // and 2 the other way round from axis 0 (axis 0 flipped relative to the
-  // other two: 6-25 deg off, the same signs 25-150 deg). Pivoting and tilting
-  // keep the directions tested in game; steering and the sideways gravity
-  // follow from them.
+  // shoulder buttons, Y left, Z out of its face) is held as the pad is. The
+  // pad's accelerometer reads +1 g along the axis pointing up: axis 0 runs
+  // from the top edge down, 2 into the screen, 1 to the left. Its gyroscope
+  // must agree with gravity, or a game fusing both (Eden) drifts on its own
+  // after combined movements: against the accelerometer's change of gravity
+  // over 33 logged movements, the pad reads axes 1 and 2 the other way round
+  // from axis 0, and of the two mappings that agree (mirror images), this one
+  // turns, tilts and steers as a DualSense does in Super Mario Odyssey
+  // (Eden, 2026-11-25).
   auto rate = [&](int i) {
     const double dps = GyroDps(s.gyro[i], zero[i], turn[i]);
     return (int)std::clamp(dps / 0.07, -32767.0, 32767.0);
@@ -198,11 +196,11 @@ std::vector<uint8_t> SwitchPro::StateReport(uint8_t id) {
     for (int k = 0; k < 3; ++k) {
       uint8_t* p = &r[13 + 12 * k];
       Put16(p + 0, -s.accel[0] / 2);
-      Put16(p + 2, -s.accel[1] / 2);
+      Put16(p + 2, s.accel[1] / 2);
       Put16(p + 4, -s.accel[2] / 2);
-      Put16(p + 6, g0);
+      Put16(p + 6, -g0);
       Put16(p + 8, -g1);
-      Put16(p + 10, -g2);
+      Put16(p + 10, g2);
     }
   }
   return r;
