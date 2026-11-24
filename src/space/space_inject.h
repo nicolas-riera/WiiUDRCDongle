@@ -93,6 +93,24 @@ inline HMODULE RemoteModule(HANDLE process, const wchar_t* name) {
   return nullptr;
 }
 
+// The module of another build already in `process` (it stays until the
+// program quits): joined again with this build, both would answer the same
+// shared block.
+inline bool OtherBuildLoaded(HANDLE process, const std::wstring& dll) {
+  const size_t slash = dll.find_last_of(L"\\/");
+  const std::wstring base = slash == std::wstring::npos ? dll : dll.substr(slash + 1);
+  HMODULE mods[1024];
+  DWORD need = 0;
+  if (!K32EnumProcessModulesEx(process, mods, sizeof mods, &need, LIST_MODULES_64BIT)) return false;
+  for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 1024; ++i) {
+    wchar_t n[MAX_PATH];
+    if (K32GetModuleBaseNameW(process, mods[i], n, MAX_PATH) && !_wcsnicmp(n, L"space_hook", 10) &&
+        _wcsicmp(n, base.c_str()))
+      return true;
+  }
+  return false;
+}
+
 inline bool RunRemote(HANDLE process, void* fn, void* arg, DWORD timeoutMs, DWORD* exitCode) {
   HANDLE th = CreateRemoteThread(process, nullptr, 0, (LPTHREAD_START_ROUTINE)fn, arg, 0, nullptr);
   if (!th) return false;

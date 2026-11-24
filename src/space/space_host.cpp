@@ -271,6 +271,12 @@ bool Host::AttachProc(App& app, DWORD pid, const Shared& init, std::wstring* err
   p->claim = true;
   p->started = GetTickCount64();
   std::wstring e;
+  if (p->h && OtherBuildLoaded(p->h, dll_)) {
+    Log(std::format("space: pid {} has an earlier build's module", pid));
+    CloseHandle(p->h);
+    if (err) *err = L"Ce programme garde le module d'une version précédente de l'appli : redémarre-le pour l'ouvrir sur le GamePad.";
+    return false;
+  }
   if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll_.c_str(), p->v.sh, 10000, &e)) {
     Log(std::format("space: attaching to pid {} failed: {}", pid, Narrow(e)));
     p->v.Close();
@@ -303,6 +309,12 @@ bool Host::AttachSteam(std::wstring* err) {
   init.mode = Mode::Claim;
   init.adoptChildren = 1;
   std::wstring e;
+  if (p->h && OtherBuildLoaded(p->h, dll_)) {
+    Log("space: Steam has an earlier build's module");
+    CloseHandle(p->h);
+    if (err) *err = L"Steam garde le module d'une version précédente de l'appli : redémarre Steam.";
+    return false;
+  }
   if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll_.c_str(), p->v.sh, 10000, &e)) {
     Log("space: attaching to Steam failed: " + Narrow(e));
     p->v.Close();
@@ -368,15 +380,19 @@ void Host::LaunchNow(int id, CatalogItem item) {
   SetThreadDescription(GetCurrentThread(), L"space-launch");
   App work;
   std::vector<DWORD> running = RunningInstances(item.target);
+  std::wstring err;
+  bool stale = false;  // (a running instance holds an earlier build's module)
   for (DWORD pid : running) {
     Shared init = Defaults();
     init.mode = Mode::Claim;
     init.claimUntil = GetTickCount64() + 20000;
     init.adoptChildren = 0;
-    AttachProc(work, pid, init, nullptr);
+    std::wstring e;
+    if (!AttachProc(work, pid, init, &e) && e.find(L"version précédente") != std::wstring::npos) stale = true, err = e;
   }
-  std::wstring err;
-  const bool started = StartProc(work, item.target, item.args, item.dir, &err);
+  // (started anyway it would only hand its command line to the instance
+  // that cannot be joined)
+  const bool started = !stale && StartProc(work, item.target, item.args, item.dir, &err);
   std::lock_guard l(mu_);
   App* app = nullptr;
   for (auto& a : apps_)
@@ -393,7 +409,8 @@ void Host::LaunchNow(int id, CatalogItem item) {
   app->starting = false;
   app->started = GetTickCount64();
   if (!running.empty()) app->claimSince = GetTickCount64();
-  if (!started && running.empty()) app->error = err.empty() ? L"Le programme n'a pas pu être lancé." : err;
+  if (stale) app->error = item.name + L" : " + err;
+  else if (!started && running.empty()) app->error = err.empty() ? L"Le programme n'a pas pu être lancé." : err;
   for (auto& p : work.procs) {
     if (app->closing) {  // closed while starting
       InputEvent e{p->claim ? InputType::Release : InputType::Close};
