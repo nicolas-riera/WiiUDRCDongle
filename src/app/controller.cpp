@@ -175,11 +175,15 @@ void Controller::Start(const ui::WiiAssets& assets) {
     // controller is plugged once a screen is chosen (startDuplicate).
     Log(std::format("running mode: {}", (int)r));
     if (r != pad::Mode::Duplicate) StopDuplicate();
-    // (Second espace: while Big Picture runs, Steam gets the pad as a real
-    // controller)
-    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_) ||
-                  (r == pad::Mode::Space && space_ && space_->BigPictureOpen()));
+    // (Second espace: plugged from the start, for every app: games outside
+    // Steam, the web; Steam is joined first, see space::Host::PrepareController)
     spaceActive_ = r == pad::Mode::Space;  // (its apps keep running otherwise: closed only when quit)
+    if (space_) {
+      space_->WantController(spaceActive_);
+      steamJoinsSeen_ = space_->SteamJoins();
+    }
+    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_) ||
+                  r == pad::Mode::Space);
   };
   h.listScreens = [this] {
     monitors_ = win::ListMonitors();

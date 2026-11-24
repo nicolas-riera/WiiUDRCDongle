@@ -59,15 +59,48 @@ bool Host::BigPictureOpen() const {
                      [](auto& a) { return (a->bigPicture || a->fromBigPicture) && !a->closing; });
 }
 
-// (and Steam has taken it for the foreground window a moment ago: its
-// controller configuration is Big Picture's by then)
-// (Big Picture or a game it started: Steam gives the game the controller)
-bool Host::BigPictureShown() {
+// Steam's apps (Big Picture, a game it started) once Steam has taken their
+// window for the foreground one a moment ago (its controller configuration is
+// theirs by then); any other once Steam cannot see the controller's input.
+bool Host::ControllerToShown() {
   std::lock_guard l(mu_);
-  bool shown = false;
-  for (auto& a : apps_)
-    if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && a->window && !a->closing) shown = true;
-  return shown && focusSince_ && GetTickCount64() - focusSince_ > 700;
+  for (auto& a : apps_) {
+    if (a->id != shown_ || !a->window || a->closing) continue;
+    if (a->bigPicture || a->fromBigPicture || a->steamGame)
+      return focusSince_ && GetTickCount64() - focusSince_ > 700;
+    return controllerSafe_;
+  }
+  return false;
+}
+
+void Host::WantController(bool on) {
+  controllerWanted_ = on;
+  if (!on) {
+    std::lock_guard l(mu_);
+    if (steam_ && steam_->v.sh) steam_->v.sh->muteVirtualPad = 0;
+  }
+  SetEvent(wake_);
+}
+
+void Host::PrepareController() {
+  controllerWanted_ = true;
+  const DWORD pid = FindProcess(L"steam.exe");
+  std::lock_guard l(mu_);
+  if (pid) {
+    std::wstring err;
+    if (!AttachSteam(&err) && err != steamJoinError_) {
+      steamJoinError_ = err;
+      Log("space: the virtual controller stays Steam's only: " + Narrow(err));
+    }
+  }
+  controllerSafe_ = !pid || (steam_ && steam_->v.sh);
+  if (steam_ && steam_->v.sh) {
+    steam_->v.sh->muteVirtualPad = 1;
+    // (joined for the controller only: the games it starts stay the PC's)
+    steam_->v.sh->adoptChildren =
+        std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture || a->steamGame; }) ? 1 : 0;
+  }
+  steamCheckAt_ = GetTickCount64();
 }
 
 void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {

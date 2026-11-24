@@ -65,7 +65,18 @@ class Host {
   // mode): their sound goes to the pad.
   std::set<DWORD> PadPrograms() const;
   bool BigPictureOpen() const;  // Big Picture (or a Steam game) runs for the pad
-  bool BigPictureShown();       // ... and is what the pad shows (Steam gives it the controller)
+  // The virtual controller, plugged for the whole Second espace: Steam is
+  // joined first (a pad app that is not Steam's: Steam reads it at rest, see
+  // hook/hid_mute.inl), and kept joined while `on`. Blocking (joins Steam).
+  void PrepareController();
+  void WantController(bool on);
+  // The shown app gets the controller's input: Steam's (Big Picture, its
+  // games) once Steam takes it for the foreground window, any other once
+  // Steam cannot see it (not running, or joined).
+  bool ControllerToShown();
+  // Steam joined by the watch (started after the controller was plugged):
+  // the controller is to be plugged again, for Steam to open it anew.
+  int SteamJoins() const { return steamJoins_; }
   void Key(UINT vk, bool down, wchar_t ch = 0);
   void Text(const std::wstring& s);
   void Repeat();  // the last picture again (after a popup of ours covered it)
@@ -132,6 +143,11 @@ class Host {
   std::wstring dll_;
   mutable std::mutex mu_;
   ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
+  std::atomic<bool> controllerWanted_{false};
+  std::atomic<bool> controllerSafe_{false};  // Steam cannot see the controller's input unmuted
+  std::atomic<int> steamJoins_{0};
+  ULONGLONG steamCheckAt_ = 0;
+  std::wstring steamJoinError_;  // (logged once)
   std::vector<std::unique_ptr<App>> apps_;
   std::unique_ptr<Proc> steam_;  // steam.exe, joined while Big Picture / a Steam game is on the pad
   int steamTarget_ = 0;          // the app the games Steam starts belong to

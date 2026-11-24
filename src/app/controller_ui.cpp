@@ -215,8 +215,16 @@ void Controller::SetVirtualPad(bool on) {
       bool want = vpadWanted_;
       std::wstring err;
       if (want) {
-        if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
-        else Log("manette virtuelle branchée");
+        // Second espace: Steam joined before Steam sees the controller.
+        if (spaceActive_ && space_) space_->PrepareController();
+        if (vpadReplug_.exchange(false) && vpad_->plugged()) {
+          vpad_->Unplug();
+          Log("manette virtuelle débranchée (pour Steam)");
+        }
+        if (!vpad_->plugged()) {
+          if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
+          else Log("manette virtuelle branchée");
+        }
       } else {
         vpad_->Unplug();
       }

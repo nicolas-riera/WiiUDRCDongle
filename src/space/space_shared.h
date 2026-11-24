@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 4;
+inline constexpr uint32_t kSharedVersion = 5;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;
@@ -106,6 +106,9 @@ struct Shared {
   // it gives its controllers Big Picture's configuration, not the desktop's
   // (which drives the PC's mouse).
   uint64_t focusHwnd;
+  // Host -> hook (Steam): its reads of the virtual controller see it at rest
+  // (the pad shows an app that is not Steam's: hook/hid_mute.inl).
+  uint32_t muteVirtualPad;
 };
 
 }  // namespace space

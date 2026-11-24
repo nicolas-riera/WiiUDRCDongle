@@ -60,7 +60,15 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       // Closing, an app asks a question first: back on the pad for an answer.
       if (space_ && shell_)
         for (int id : space_->TakeAsks()) shell_->SpaceAsk(id);
-      if (spaceActive_ && space_) SetVirtualPad(space_->BigPictureOpen());
+      // Steam started after the controller was plugged, now joined: plugged
+      // again, for Steam to open it through its hook.
+      if (spaceActive_ && space_ && space_->SteamJoins() != steamJoinsSeen_) {
+        steamJoinsSeen_ = space_->SteamJoins();
+        if (vpadWanted_) {
+          vpadReplug_ = true;
+          SetVirtualPad(true);
+        }
+      }
       if (space_ && spaceAudio_) spaceAudio_->SetPrograms(space_->PadPrograms());
       Changed();
       break;

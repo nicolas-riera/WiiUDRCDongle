@@ -222,7 +222,7 @@ bool SwitchPro::Control(const uint8_t setup[8], const std::vector<uint8_t>& out,
         if (idx == 0) in = {4, 3, 0x09, 0x04};
         else if (idx == 1) in = StringDesc(L"Nintendo Co., Ltd.");
         else if (idx == 2) in = StringDesc(L"Pro Controller");
-        else if (idx == 3) in = StringDesc(L"000000000001");
+        else if (idx == 3) in = StringDesc(L"WIIUDRCPAD01");  // (Steam's hook knows it by it: space/hook/hid_mute.inl)
         else return false;
         return true;
       default: return false;  // device qualifier etc.: full-speed only

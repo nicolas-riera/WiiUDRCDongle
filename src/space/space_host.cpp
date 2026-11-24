@@ -22,7 +22,10 @@ Host::~Host() {
   if (watch_.joinable()) watch_.join();
   cap_.Stop();
   std::lock_guard l(mu_);
-  if (steam_ && steam_->v.sh) steam_->v.sh->focusHwnd = 0;  // (Steam's own foreground again)
+  if (steam_ && steam_->v.sh) {
+    steam_->v.sh->focusHwnd = 0;  // (Steam's own foreground again)
+    steam_->v.sh->muteVirtualPad = 0;
+  }
   for (auto& a : apps_)
     for (auto& p : a->procs) {
       p->v.Close();

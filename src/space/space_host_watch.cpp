@@ -291,17 +291,53 @@ void Host::Watch() {
       });
     }
     if (cap_.running()) cap_.SetPopups(showPopups);
-    // Steam takes Big Picture for the foreground window while the pad shows
-    // it (its controllers get Big Picture's configuration).
+    // The virtual controller plugged: Steam started meanwhile is joined (and
+    // the controller plugged again for it to open it anew, see SteamJoins).
+    if (controllerWanted_ && GetTickCount64() - steamCheckAt_ > 1000) {
+      steamCheckAt_ = GetTickCount64();
+      bool joined;
+      {
+        std::lock_guard l(mu_);
+        joined = steam_ && steam_->v.sh && WaitForSingleObject(steam_->h, 0) == WAIT_TIMEOUT;
+      }
+      if (!joined) {
+        const DWORD pid = FindProcess(L"steam.exe");
+        if (pid) {
+          std::lock_guard l(mu_);
+          std::wstring err;
+          if (AttachSteam(&err)) {
+            steam_->v.sh->adoptChildren = 0;
+            joined = true;
+            ++steamJoins_;
+            changed = true;
+            Log("space: Steam joined for the virtual controller");
+          } else if (err != steamJoinError_) {
+            steamJoinError_ = err;
+            Log("space: the virtual controller stays Steam's only: " + Narrow(err));
+          }
+        }
+        controllerSafe_ = !pid || joined;
+      } else {
+        controllerSafe_ = true;
+      }
+    }
+    // Steam takes Big Picture (or its game) for the foreground window while
+    // the pad shows it (its controllers get that configuration); with any
+    // other app shown, it reads the virtual controller at rest.
     {
       std::lock_guard l(mu_);
       HWND focus = nullptr;
+      bool steamShown = false;
       for (auto& a : apps_)
-        if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && !a->closing) focus = a->window;
+        if (a->id == shown_ && (a->bigPicture || a->fromBigPicture || a->steamGame) && !a->closing) {
+          focus = a->window;
+          steamShown = true;
+        }
       if (steam_ && steam_->v.sh) {
         const uint64_t f = (uint64_t)(uintptr_t)focus;
         if (steam_->v.sh->focusHwnd != f) focusSince_ = f ? GetTickCount64() : 0;
         steam_->v.sh->focusHwnd = f;
+        steam_->v.sh->muteVirtualPad = controllerWanted_ && !steamShown ? 1 : 0;
       }
     }
     if (changed && onChanged) onChanged();

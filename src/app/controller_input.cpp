@@ -207,10 +207,10 @@ void Controller::OnInput(const drc::InputState& s) {
       // Big Picture: the virtual controller once plugged, its keyboard
       // controls until then.
       const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
-      bool bigPicture = false;
+      bool toShown = false;
       if (spaceActive_ && space_) {
         space_->Pad(sIn, padIn && !latchedMask, !vpadOn);
-        bigPicture = space_->BigPictureShown();
+        toShown = space_->ControllerToShown();
       }
       if (vpad_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
         const auto& d = dongle_->session().device();
@@ -220,9 +220,9 @@ void Controller::OnInput(const drc::InputState& s) {
                         d.gyroZero[2], d.gyroRot[0], d.gyroRot[1], d.gyroRot[2]));
       }
       if (vpadWanted_ && vpad_) {
-        // (Second espace: only Big Picture shown on the pad gets it; Steam
-        // drives the PC's mouse with it otherwise)
-        if (!(shell_ && shell_->padInput) || (spaceActive_ && !bigPicture)) {
+        // (Second espace: the shown app's, once Steam cannot drive the PC's
+        // mouse with it: see space::Host::ControllerToShown)
+        if (!(shell_ && shell_->padInput) || (spaceActive_ && !toShown)) {
           // The home menu or a popup has the buttons: the virtual controller
           // sees everything released.
           drc::InputState n = s;

@@ -208,6 +208,8 @@ class Controller {
   void UnloadSounds();
   std::thread vpadThread_;
   std::atomic<bool> vpadWanted_{false}, vpadBusy_{false};
+  std::atomic<bool> vpadReplug_{false};  // plugged again (Steam joined after it was: it opens it anew)
+  int steamJoinsSeen_ = 0;
   void SetVirtualPad(bool on);
   pad::Mode lastMode_ = pad::Mode::Menu;
   bool everConnected_ = false;

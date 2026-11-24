@@ -179,5 +179,6 @@ void InstallHooks() {
   Hook(L"user32", "RegisterRawInputDevices", (void*)HkRegisterRawInputDevices, &oRegisterRawInputDevices);
   HookPointerFunctions();
   Hook(L"user32", "TranslateMessage", (void*)HkTranslateMessage, &oTranslateMessage);
+  HookVirtualPadReads();
   MH_EnableHook(MH_ALL_HOOKS);
 }
