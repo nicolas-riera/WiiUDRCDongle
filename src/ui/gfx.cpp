@@ -283,7 +283,7 @@ void Canvas::IconSignal(D2D1_RECT_F r, int bars, D2D1_COLOR_F on, D2D1_COLOR_F o
   }
 }
 
-void Canvas::IconBattery(D2D1_RECT_F r, int level, bool charging, D2D1_COLOR_F c) {
+void Canvas::IconBattery(D2D1_RECT_F r, int level, bool charging, D2D1_COLOR_F c, int alert) {
   float w = W(r), h = H(r);
   float cap = std::max(2.f, w * 0.08f);
   D2D1_RECT_F body{r.left, r.top, r.right - cap - 1, r.bottom};
@@ -291,7 +291,8 @@ void Canvas::IconBattery(D2D1_RECT_F r, int level, bool charging, D2D1_COLOR_F c
   Fill(body, pal::Rgb(0xffffff, 0.9f), rad);
   Stroke(body, c, 1.5f, rad);
   Fill({body.right + 1, r.top + h * 0.3f, r.right, r.bottom - h * 0.3f}, c, cap * 0.5f);
-  D2D1_COLOR_F fill = charging ? pal::kGreen : level <= 15 ? pal::kRed : level <= 30 ? pal::kOrange : pal::Rgb(0x6c6c6c);
+  const bool red = alert >= 0 ? alert > 0 : level <= 15;
+  D2D1_COLOR_F fill = charging ? pal::kGreen : red ? pal::kRed : level <= 30 ? pal::kOrange : pal::Rgb(0x6c6c6c);
   float pad = 2.5f;
   float inner = (W(body) - 2 * pad) * std::clamp(level, 0, 100) / 100.f;
   if (inner > 0.5f) Fill({body.left + pad, body.top + pad, body.left + pad + inner, body.bottom - pad}, fill, rad * 0.6f);

@@ -186,7 +186,7 @@ void Shell::DrawStatusBarContent(Canvas& c) {
     x -= w + (txt.empty() ? 0 : 6);
     // The bolt stays while plugged in, charge done included.
     c.IconBattery({x - 34, 12, x, 28}, level, status_.charging || status_.batteryFull,
-                  status_.batteryAlert && !status_.charging ? pal::kRed : pal::kText);
+                  status_.batteryAlert && !status_.charging ? pal::kRed : pal::kText, status_.batteryAlert);
     batteryHit_ = {x - 44, 0, std::min(kW, right + 12), kBarH};
     x -= 34 + 18;
   }

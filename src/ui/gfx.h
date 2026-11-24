@@ -81,7 +81,9 @@ class Canvas {
   void IconSpace(D2D1_RECT_F r, D2D1_COLOR_F c);
   void IconGear(D2D1_RECT_F r, D2D1_COLOR_F c);
   void IconSignal(D2D1_RECT_F r, int bars /*0-4*/, D2D1_COLOR_F on, D2D1_COLOR_F off);
-  void IconBattery(D2D1_RECT_F r, int level /*0-100*/, bool charging, D2D1_COLOR_F c);
+  // alert: the pad's own low state (0 none, 1 low, 2 very low: its LED red),
+  // which alone fills it red; -1: from the level.
+  void IconBattery(D2D1_RECT_F r, int level /*0-100*/, bool charging, D2D1_COLOR_F c, int alert = -1);
   void IconUser(D2D1_RECT_F r, D2D1_COLOR_F c);
   void IconLock(D2D1_RECT_F r, D2D1_COLOR_F c);  // padlock (shackle + body with a keyhole)
 
