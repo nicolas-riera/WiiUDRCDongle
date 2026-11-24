@@ -557,7 +557,8 @@ std::wstring Folded(const wchar_t* s) {
 ULONGLONG g_quietUntil = 0;
 bool g_quietArmed = false;  // quiet while the host's claim is pending
 std::set<HWND> g_attachVisible;
-std::set<HWND> g_attachAll;  // the program's top-level windows when the host joined it
+std::set<HWND> g_attachAll;
+std::set<HWND> g_keptHidden;  // windows whose show was left undone (quiet period): the program believes them shown  // the program's top-level windows when the host joined it
 bool Quiet() {
   space::Shared* sh = g_sh;
   if (!sh || sh->mode != space::Mode::Claim) return false;
@@ -643,6 +644,15 @@ void AdoptHere(HWND h) {
   ++t_internal;
   DWORD ex = (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE);
   oNtSetWindowLongPtr(h, GWL_EXSTYLE, (LONG_PTR)RealExStyle(ex), FALSE);
+  bool kept;
+  {
+    std::lock_guard l(g_mu);
+    kept = g_keptHidden.erase(h) != 0;
+  }
+  // Its show was left undone while the claim was pending (shown before it
+  // had the title asked for: Big Picture while Steam starts): shown now,
+  // for the pad.
+  if (kept && !IsWindowVisible(h)) oShowWindow(h, SW_SHOWNOACTIVATE);
   --t_internal;
   Register(h, GetWindow(h, GW_OWNER) != nullptr, ex, true);
   {
@@ -733,9 +743,20 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
     GetClassNameW(h, cls, 64);
     Register(h, GetWindow(h, GW_OWNER) || (ex & WS_EX_TOOLWINDOW) || !wcscmp(cls, L"#32768"), ex, known);
     PublishWindows();
+  } else if (ev == EVENT_OBJECT_NAMECHANGE) {
+    // A window shown (or kept hidden) under another title that now has the
+    // one asked for.
+    if (obj != OBJID_WINDOW || child != CHILDID_SELF || !sh->claimUntil || GetTickCount64() > sh->claimUntil) return;
+    bool candidate;
+    {
+      std::lock_guard l(g_mu);
+      candidate = g_keptHidden.count(h) != 0;
+    }
+    if (candidate || IsWindowVisible(h)) MaybeClaimOnShow(h);
   } else if (ev == EVENT_OBJECT_DESTROY) {
     std::lock_guard l(g_mu);
     g_pcShown.erase(h);
+    g_keptHidden.erase(h);
     auto it = std::find_if(g_wins.begin(), g_wins.end(), [&](auto& w) { return w.h == h; });
     if (it == g_wins.end()) return;
     g_wins.erase(it);
@@ -830,6 +851,10 @@ Managed* MainManaged(HWND h) {  // the program's own calls about a non-popup pad
 // again (SDL marks a window shown whatever happens: Steam's library could no
 // longer be opened after Big Picture closed).
 void KeptAsWas(HWND h, bool visible) {
+  {
+    std::lock_guard l(g_mu);
+    if (!visible) g_keptHidden.insert(h);
+  }
   PostMessageW(h, WM_SHOWWINDOW, visible ? TRUE : FALSE, 0);
 }
 
@@ -2033,6 +2058,8 @@ DWORD WINAPI Worker(LPVOID) {
                                       GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
   HWINEVENTHOOK hk3 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, g_self, OnWinEvent,
                                       GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
+  SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, g_self, OnWinEvent, GetCurrentProcessId(), 0,
+                  WINEVENT_INCONTEXT);
   if (!hk1 || !hk2 || !hk3) HookLog("hook: SetWinEventHook failed %lu", GetLastError());
   if (g_sh) InterlockedExchange((LONG*)&g_sh->hookReady, 1);
   for (;;) {
