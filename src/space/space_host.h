@@ -29,6 +29,7 @@ struct AppView {
   bool window = false;   // has a window to show
   bool bigPicture = false;
   long minimized = 0;    // times it minimized itself (the pad then shows the app list)
+  std::vector<std::wstring> more;  // programs it started that have a window (a game from Big Picture): their files
 };
 
 class Host {
@@ -70,6 +71,7 @@ class Host {
     bool released = false;
     LONG childrenSeen = 0;
     ULONGLONG started = 0;
+    std::wstring exe;     // started by the app's programs (or Steam for it): its file
   };
   struct App {
     int id = 0;
@@ -82,6 +84,7 @@ class Host {
     HWND window = nullptr;  // shown on the pad
     ULONGLONG started = 0, claimSince = 0, closeAt = 0;
     bool closing = false;
+    bool starting = false;  // its programs being started / joined (launch thread)
     long minimized = 0;  // (sum of its programs' minimizedSeq)
     bool elevation = false;  // a program of it asked to start as administrator
   };
@@ -114,6 +117,10 @@ class Host {
   int capFor_ = 0;  // (watcher) the app the capture runs for
   WindowCapture cap_;
   std::thread watch_;
+  // Launches run here, never on the caller's (UI) thread: joining a program,
+  // injecting the module, waiting for it can take seconds.
+  std::vector<std::thread> launches_;
+  void LaunchNow(int id, CatalogItem item);
   std::atomic<bool> stop_{false};
   HANDLE wake_ = nullptr;
   // Input state.

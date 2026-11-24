@@ -379,6 +379,7 @@ struct Player::Voice {
   enum { kAttack, kHold, kDecay, kSustain, kRelease, kDone } stage = kAttack;
   double env = -90, attackStep = 0, holdLeft = 0, decayRate = 0, sustainDb = 0, releaseRate = 0;
   int64_t noteOffIn = -1;  // samples until note-off, -1 = none
+  std::string tag;         // the sound it belongs to (Stop: faded out)
 };
 
 struct Player::Track {
@@ -400,6 +401,7 @@ struct Player::Track {
   std::string tag;       // the sound it plays (Stop)
   bool endless = false;  // Loop(): its infinite loops are not capped
   float gain = 1.f;      // Loop(): its own level
+  bool squaredSoundVolume = false;  // (our own melodies: their level as first tuned)
   int timebase = 48, tempo = 120;
   int16_t vars[16] = {};
   double samplesPerTick() const { return kRate * 60.0 / ((double)tempo * timebase); }
@@ -451,6 +453,7 @@ bool Player::TakeRequests() {
         t->pc = 0;
         t->bank = s.bank;
         t->soundVolume = s.volume;
+        t->squaredSoundVolume = true;
         std::lock_guard l(mutex_);
         tracks_.push_back(std::move(t));
       }
@@ -471,6 +474,11 @@ bool Player::TakeRequests() {
     const bool endless = !name.empty() && name[0] == '~';
     const std::string sound = endless ? name.substr(1) : name;
     if (!archive_.FindSound(sound, s)) continue;
+    if (FILE* tf = SeqTrace()) {  // (the bytecode, from the sound's start)
+      fprintf(tf, "  seq offset %u size %zu volume %d bank %d:", s.seqOffset, s.seqSize, s.volume, s.bank);
+      for (size_t i = s.seqOffset; i < s.seqSize && i < s.seqOffset + 160; ++i) fprintf(tf, " %02x", s.seq[i]);
+      fputc(10, tf);
+    }
     auto t = std::make_unique<Track>();
     t->tag = sound;
     t->endless = endless;
@@ -512,6 +520,12 @@ void Player::Stop(const std::string& name) {
   std::lock_guard l(mutex_);
   std::erase_if(requests_, [&](const std::string& r) { return r == name || r == "~" + name; });
   std::erase_if(tracks_, [&](const std::unique_ptr<Track>& t) { return t->tag == name; });
+  // What still sounds fades out quickly (120 ms), never cut.
+  for (auto& v : voices_)
+    if (v->tag == name && v->stage < Voice::kRelease) {
+      v->stage = Voice::kRelease;
+      v->releaseRate = std::max(v->releaseRate, 90.0 / (0.12 * kRate));
+    }
 }
 
 void Player::StopAll() {
@@ -570,6 +584,7 @@ bool Player::StepTrack(Track& t) {
       int vel = byte();
       int len = lastArg(2);
       if (!execute) continue;
+      int64_t waveLeft = 0;  // (output samples the note's wave lasts)
       int key = std::clamp(cmd + t.transpose, 0, 127);
       if (FILE* tf = SeqTrace())
         fprintf(tf, "  track %p bank %d prg %d key %d vel %d len %d tempo %d tb %d vol %d/%d pan %d\n", (void*)&t, t.bank,
@@ -581,7 +596,10 @@ bool Player::StepTrack(Track& t) {
           double semis = key - r->originalKey + t.bend / 127.0 * t.bendRange;
           v->step = std::pow(2.0, semis / 12.0) * r->pitch * w->rate / kRate;
           auto sq = [](int x) { return (x / 127.0) * (x / 127.0); };
-          double gain = sq(vel) * sq(t.volume) * sq(t.volume2) * sq(r->volume) * sq(t.soundVolume) * t.gain;
+          // (the sound's own volume is an amplitude ratio, not a MIDI-like
+          // level: squared, the menu's page scroll, volume 12, was silent)
+          const double soundGain = t.squaredSoundVolume ? sq(t.soundVolume) : t.soundVolume / 127.0;
+          double gain = sq(vel) * sq(t.volume) * sq(t.volume2) * sq(r->volume) * soundGain * t.gain;
           double p = std::clamp((r->pan - 64) + (t.pan - 64) + 64, 0, 127) / 127.0;
           v->gl = (float)(gain * std::cos(p * 1.5707963));
           v->gr = (float)(gain * std::sin(p * 1.5707963));
@@ -594,6 +612,12 @@ bool Player::StepTrack(Track& t) {
           v->releaseRate = EnvRate(r->release) * 1000.0 / kRate;
           // Length 0: no note-off, the (non-looping) wave plays to its end.
           if (len > 0 && !r->ignoreNoteOff) v->noteOffIn = (int64_t)(len * t.samplesPerTick());
+          v->tag = t.tag;
+          if (FILE* tf = SeqTrace())
+            fprintf(tf, "    region wave %d (%zu samples at %d Hz) key %d vol %d pitch %.3f adsr %d/%d/%d/%d peak %d\n", r->wave,
+                    w->pcm.size(), w->rate, r->originalKey, r->volume, r->pitch, r->attack, r->decay, r->sustain,
+                    r->release, (int)std::abs(*std::max_element(w->pcm.begin(), w->pcm.end(), [](int16_t x, int16_t y) { return std::abs((int)x) < std::abs((int)y); })));
+          if (v->step > 0) waveLeft = (int64_t)(w->pcm.size() / v->step);
           std::lock_guard l(mutex_);
           voices_.push_back(std::move(v));
         }
@@ -602,6 +626,14 @@ bool Player::StepTrack(Track& t) {
         t.wait = (int64_t)(len * t.samplesPerTick());
         return true;
       }
+      // Length 0 with note-wait: the track goes on once the note's wave has
+      // played (SE_CMN_WAITING ticks so, one after the other, in an endless
+      // loop; read as "no wait", its notes all started at once).
+      if (t.noteWait && len == 0 && waveLeft > 0) {
+        t.wait = waveLeft;
+        return true;
+      }
+      if (t.endless && len == 0 && waveLeft == 0) return false;  // (never a loop without time)
       continue;
     }
     switch (cmd) {

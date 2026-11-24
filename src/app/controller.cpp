@@ -388,7 +388,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   h.spaceRunning = [this] {
     std::vector<pad::SpaceRun> v;
     if (!space_) return v;
-    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized});
+    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more});
     return v;
   };
   h.spaceLaunch = [this](int index) {
@@ -2069,10 +2069,11 @@ void Controller::PlaySfx(pad::Sfx s) {
   if (!emuPad_ && (!dongle_ || !dongle_->session().active())) return;
   if (padAsleep_) return;
   if (s == pad::Sfx::Waiting) {
-    // Disabled: the looped sequence leaves its notes ringing (notes without
-    // note-off on a looping wave are not stopped by Stop): they piled up into
-    // a loud drone on the pad until the app quit (2026-11-24). Back only once
-    // checked offline to fall silent when stopped.
+    // (its notes are spaced by their wave now: rendered offline, peak 1407,
+    // a ninth of a click's, settling lower after four ticks; silent 120 ms
+    // after the stop; tools/sndtest "~SE_CMN_WAITING")
+    player_->Loop("SE_CMN_WAITING");
+    Log("sfx: SE_CMN_WAITING (loop)");
     return;
   }
   if (s == pad::Sfx::BatteryLow || s == pad::Sfx::BatteryCritical) {

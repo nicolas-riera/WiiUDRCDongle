@@ -147,6 +147,19 @@ int wmain(int argc, wchar_t** argv) {
     printf("  log: %s\n", v.sh->log);
     return 0;
   }
+  if (argc == 5 && !wcscmp(argv[1], L"--tap")) {  // --tap PID X Y: a click in a hooked program's main window
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    space::InputEvent e{space::InputType::MouseMove, _wtoi(argv[3]), _wtoi(argv[4])};
+    v.Send(e);
+    Sleep(50);
+    e.type = space::InputType::MouseDown;
+    v.Send(e);
+    Sleep(80);
+    e.type = space::InputType::MouseUp;
+    v.Send(e);
+    return 0;
+  }
   if (argc == 3 && !wcscmp(argv[1], L"--peek")) {  // the shared state of a hooked process
     space::SharedView v;
     if (!space::OpenShared(_wtoi(argv[2]), &v)) {

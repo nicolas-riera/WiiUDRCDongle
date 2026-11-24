@@ -496,8 +496,13 @@ namespace {
 constexpr int kIndGrowMs = 260, kIndHoldMs = 2000, kIndShrinkMs = 420, kIndFadeMs = 300, kAlertMs = 4500;
 }
 
+constexpr int kRevealMs = 380, kLaunchMs = 420;
+
+bool Shell::SpaceRevealing() const { return spaceRevealAt_ && NowMs() - spaceRevealAt_ < kRevealMs; }
+
 bool Shell::OverlayAnimating() const {
   int64_t now = NowMs();
+  if (SpaceRevealing()) return true;
   auto busy = [&](const Indicator& i) {
     return i.at && (i.on ? now - i.at < kIndGrowMs + kIndHoldMs + kIndShrinkMs : now - i.at < kIndFadeMs);
   };
@@ -1537,7 +1542,7 @@ void Shell::Activate(int id) {
     BeginPopupClose();
     auto c = std::move(confirm_);
     focus_ = overlayFocus_;
-    host_.sound(Sfx::Decide);
+    if (!c || !c->actionSounds) host_.sound(Sfx::Decide);
     if (c && c->action) c->action();
   } else if (id == kBack) {
     Back();
@@ -1569,6 +1574,7 @@ void Shell::Back() {
   if (mode_ == Mode::Space && spaceWaiting_) {  // starting: cancelled
     if (host_.spaceClose) host_.spaceClose(spaceWaiting_);
     SetSpaceWaiting(0);
+    BeginTransition();  // (the launch screen fades away)
     focus_ = kSpaceTile0;
     host_.sound(Sfx::Cancel);
     Render();
@@ -2120,10 +2126,15 @@ void Shell::DrawScene(Canvas& c) {
       rt_->PopLayer();
       rt_->SetTransform(D2D1::IdentityMatrix());
       curSeen_ = false;
+    } else if (SpaceRevealing() && zoomBg_) {  // the launch screen (or a closed app) fading into the app
+      float e = EaseOut((NowMs() - spaceRevealAt_) / (float)kRevealMs);
+      DrawLiveScreen(c, false);
+      c.Bitmap(zoomBg_.Get(), {0, 0, kW, kH}, 1 - e);
     } else if (PushZoom()) {
       DrawLiveScreen(c, false);
       PopZoom();
     } else {
+      if (spaceRevealAt_) spaceRevealAt_ = 0, zoomBg_.Reset();
       DrawLiveScreen(c);
     }
     if (Popup() || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
@@ -2589,11 +2600,31 @@ void Shell::DrawMenu(Canvas& c) {
     float right = r.right - 20;
     for (auto& [id, b] : buttons)
       if (b.top < r.top + 70 && b.bottom > r.top + 48) right = std::min(right, b.left - 12);
-    std::wstring detail = running_ == Mode::Duplicate ? (dupName_.empty() ? L"Écran du PC" : dupName_)
-                          : running_ == Mode::Space ? SpaceNames()
-                          : vpad_                   ? L"Manette Switch Pro branchée sur le PC"
-                                                    : L"Manette virtuelle indisponible";
-    c.Text(Ellipsize(c, detail, right - tx, 14), {tx, r.top + 48, right, r.top + 70}, 14, pal::kTextDim);
+    if (running_ == Mode::Space) {
+      // The apps open, side by side (and what they started: a game from Big Picture).
+      std::vector<std::wstring> icons;
+      for (auto& run : spaceRuns_) {
+        icons.push_back(run.icon);
+        for (auto& m : run.more)
+          if (std::find(icons.begin(), icons.end(), m) == icons.end()) icons.push_back(m);
+      }
+      constexpr float kIcon = 22, kGap = 6;
+      float x = tx;
+      for (size_t i = 0; i < icons.size(); ++i) {
+        if (x + kIcon > right) {  // (no room left: how many more)
+          c.Text(std::format(L"+{}", icons.size() - i), {x, r.top + 48, right + 30, r.top + 72}, 14, pal::kTextDim);
+          break;
+        }
+        if (ID2D1Bitmap* b = SpaceIcon(icons[i])) c.Bitmap(b, {x, r.top + 49, x + kIcon, r.top + 49 + kIcon});
+        else c.Fill({x, r.top + 49, x + kIcon, r.top + 49 + kIcon}, pal::Rgb(0xd8dde2), 5);
+        x += kIcon + kGap;
+      }
+    } else {
+      std::wstring detail = running_ == Mode::Duplicate ? (dupName_.empty() ? L"Écran du PC" : dupName_)
+                            : vpad_                   ? L"Manette Switch Pro branchée sur le PC"
+                                                      : L"Manette virtuelle indisponible";
+      c.Text(Ellipsize(c, detail, right - tx, 14), {tx, r.top + 48, right, r.top + 70}, 14, pal::kTextDim);
+    }
     for (auto& [id, b] : buttons) {
       Item it{b, id};
       DrawFocus(c, it, 26);
@@ -3193,13 +3224,17 @@ void Shell::SpaceConfirmQuit(std::function<void()> then) {
   confirm_ = std::make_unique<Confirm>(Confirm{L"Quitter le Second espace ?",
                                                L"Ces applis seront fermées : " + SpaceNames() + L".", L"Quitter",
                                                std::move(then)});
+  confirm_->actionSounds = true;  // (quitting plays its own sound: once)
   PopupOpened();
   focus_ = kConfirmNo;
   Render();
 }
 
 // The app fills the pad, growing out of what was touched.
-void Shell::SpaceShowApp(int id, D2D1_RECT_F from) {
+// The app fills the pad: growing out of what was touched, or (reveal) with
+// what was on screen (zoomBg_: the launch screen, a closed app's last
+// picture) fading into it.
+void Shell::SpaceShowApp(int id, D2D1_RECT_F from, bool reveal) {
   spaceApp_ = id;
   spacePicking_ = false;
   SetSpaceWaiting(0);
@@ -3207,7 +3242,14 @@ void Shell::SpaceShowApp(int id, D2D1_RECT_F from) {
   SetRunning(Mode::Space);
   if (mode_ != Mode::Space) SetMode(Mode::Space);
   coveredScreen_ = true;
-  StartZoom(from);
+  transPending_ = false;
+  transAt_ = 0;
+  if (reveal && zoomBg_) {
+    zoomAt_ = 0;
+    spaceRevealAt_ = NowMs();
+  } else {
+    StartZoom(from);
+  }
   Render();
 }
 
@@ -3226,8 +3268,8 @@ void Shell::SpaceChanged() {
       int id = spaceWaiting_;
       SetSpaceWaiting(0);
       if (mode_ == Mode::Space && spacePicking_ && !Popup()) {
-        host_.sound(Sfx::DecideApp);
-        SpaceShowApp(id, spaceWaitFrom_);
+        Snapshot(zoomBg_);  // (the launch screen as last drawn)
+        SpaceShowApp(id, spaceWaitFrom_, true);
       } else {
         spaceApp_ = id;  // (shown when the mode is resumed)
         if (host_.spaceShow) host_.spaceShow(id);
@@ -3274,7 +3316,14 @@ void Shell::SpaceChanged() {
         if (v.first == spaceApp_) name = v.second;
       spaceApp_ = 0;
       if (host_.spaceShow) host_.spaceShow(0);
-      if (mode_ == Mode::Space && !spacePicking_) {
+      const SpaceRun* other = nullptr;
+      for (auto& o : spaceRuns_)
+        if (o.window) other = &o;
+      if (mode_ == Mode::Space && !spacePicking_ && other) {  // another app open: it comes in
+        SnapshotLive(zoomBg_);
+        SpaceShowApp(other->id, {}, true);
+        if (!name.empty()) Toast(name + L" s'est fermée");
+      } else if (mode_ == Mode::Space && !spacePicking_) {
         spacePicking_ = true;
         SpaceLoad();
         focus_ = kSpaceTile0;
@@ -3399,11 +3448,13 @@ void Shell::SpaceActivate(int id) {
     host_.sound(Sfx::DecideApp);
     int run = host_.spaceLaunch ? host_.spaceLaunch(it.index) : 0;
     if (run) {
-      SetSpaceWaiting(run);
       spaceWaitFrom_ = SpaceTileRect(id - kSpaceTile0);
+      const float cx = (spaceWaitFrom_.left + spaceWaitFrom_.right) / 2;
+      spaceWaitIconFrom_ = {cx - 24, spaceWaitFrom_.top + 9, cx + 24, spaceWaitFrom_.top + 57};
       spaceWaitName_ = it.name;
       spaceWaitIcon_ = it.icon;
       spaceWaitBP_ = false;
+      SetSpaceWaiting(run);
     }
     Render();
   } else if (id == kSpaceBP) {
@@ -3416,11 +3467,12 @@ void Shell::SpaceActivate(int id) {
     host_.sound(Sfx::DecideApp);
     int run = host_.spaceBigPicture ? host_.spaceBigPicture() : 0;
     if (run) {
-      SetSpaceWaiting(run);
       spaceWaitFrom_ = kSpBP;
+      spaceWaitIconFrom_ = {kSpBP.left + 10, kSpBP.top + 5, kSpBP.left + 38, kSpBP.top + 33};
       spaceWaitName_ = L"Steam Big Picture";
       spaceWaitIcon_.clear();
       spaceWaitBP_ = true;
+      SetSpaceWaiting(run);
     }
     Render();
   } else if (id == kSpacePrev || id == kSpaceNext) {
@@ -3467,10 +3519,9 @@ void Shell::DrawSpaceGrid(Canvas& c, int page, float dx, bool interactive) {
       }
     } else {
       ID2D1Bitmap* b = SpaceIcon(it.icon);
-      const bool starting = spaceWaiting_ && !spaceWaitBP_ && it.icon == spaceWaitIcon_;
-      if (b) c.Bitmap(b, {cx - 24, r.top + 9, cx + 24, r.top + 57}, starting ? 0.45f : 1.f);
-      // Its icon still loading, or the app starting: the Wii U waiting ring.
-      if (starting || (!b && !it.icon.empty() && !spaceIcons_.count(it.icon))) DrawWaitRing(c, {cx, r.top + 33}, 40);
+      if (b) c.Bitmap(b, {cx - 24, r.top + 9, cx + 24, r.top + 57});
+      // Its icon still loading: the Wii U waiting ring.
+      if (!b && !it.icon.empty() && !spaceIcons_.count(it.icon)) DrawWaitRing(c, {cx, r.top + 33}, 40);
     }
     for (auto& run : spaceRuns_)  // on the pad: a green dot
       if (it.index >= 0 && run.icon == it.icon) c.Circle({r.right - 11, r.top + 11}, 5, pal::kGreen);
@@ -3499,10 +3550,8 @@ void Shell::DrawSpace(Canvas& c) {
     std::wstring steam;
     for (auto& r : spaceRuns_)
       if (r.bigPicture) steam = r.icon;
-    const bool starting = spaceWaiting_ && spaceWaitBP_;
     if (ID2D1Bitmap* b = SpaceIcon(steam.empty() ? spaceSteamIcon_ : steam))
-      c.Bitmap(b, {kSpBP.left + 10, kSpBP.top + 5, kSpBP.left + 38, kSpBP.top + 33}, starting ? 0.45f : 1.f);
-    if (starting) DrawWaitRing(c, {kSpBP.left + 24, kSpBP.top + 19}, 30);
+      c.Bitmap(b, {kSpBP.left + 10, kSpBP.top + 5, kSpBP.left + 38, kSpBP.top + 33});
     c.Text(L"Big Picture", {kSpBP.left + 44, kSpBP.top, kSpBP.right - 10, kSpBP.bottom}, 17, kInk, Align::Left, true);
     if (running) c.Circle({kSpBP.right - 14, kSpBP.top + 10}, 5, pal::kGreen);
   }
@@ -3567,6 +3616,7 @@ void Shell::DrawSpace(Canvas& c) {
       c.Line({cx + 5, cy - 5}, {cx - 5, cy + 5}, pal::kWhite, 2.2f);
     }
   }
+  if (spaceWaiting_) DrawSpaceLaunch(c);
 }
 
 bool Shell::DebugLaunch(const std::wstring& name) {
@@ -3608,12 +3658,41 @@ void Shell::SetSpaceWaiting(int run) {
   const bool was = spaceWaiting_ != 0;
   spaceWaiting_ = run;
   if (run) {
-    spaceWaitAt_ = NowMs();
+    if (!was) spaceWaitAt_ = NowMs();
     focus_ = kBack;  // (the only thing left: cancel)
-    if (!was) host_.sound(Sfx::Waiting);
-  } else if (was) {
-    host_.sound(Sfx::WaitingEnd);
+  } else if (spaceWaitSound_) {
+    spaceWaitSound_ = false;
+    host_.sound(Sfx::WaitingEnd);  // (faded out)
   }
+}
+
+// Starting an app, as the Wii U Menu: its icon goes from the tile to the
+// middle while the list fades to white, the waiting ring turns under it with
+// the waiting tick (which settles to a lower level by itself); once the app
+// shows, all this fades into it.
+void Shell::DrawSpaceLaunch(Canvas& c) {
+  const int64_t now = NowMs();
+  const float k = std::clamp((now - spaceWaitAt_) / (float)kLaunchMs, 0.f, 1.f), e = EaseOut(k);
+  c.Fill({0, 0, kW, kH}, pal::Rgb(0xffffff, e));
+  constexpr float kSize = 112;
+  const D2D1_RECT_F to{kW / 2 - kSize / 2, kH / 2 - kSize / 2 - 30, kW / 2 + kSize / 2, kH / 2 + kSize / 2 - 30};
+  const D2D1_RECT_F& f = spaceWaitIconFrom_;
+  const D2D1_RECT_F r{f.left + (to.left - f.left) * e, f.top + (to.top - f.top) * e, f.right + (to.right - f.right) * e,
+                      f.bottom + (to.bottom - f.bottom) * e};
+  std::wstring steam;
+  for (auto& run : spaceRuns_)
+    if (run.bigPicture) steam = run.icon;
+  ID2D1Bitmap* b = SpaceIcon(spaceWaitBP_ ? (steam.empty() ? spaceSteamIcon_ : steam) : spaceWaitIcon_);
+  if (b) c.Bitmap(b, r);
+  else c.Fill(r, pal::Rgb(0xd8dde2), 16 * (r.right - r.left) / kSize);
+  // The ring, once the icon is there.
+  const float ringK = std::clamp((now - spaceWaitAt_ - kLaunchMs * 0.6f) / 250.f, 0.f, 1.f);
+  if (ringK > 0) DrawWaitRing(c, {kW / 2, to.bottom + 44}, 46, ringK);
+  if (ringK > 0 && !spaceWaitSound_) {
+    spaceWaitSound_ = true;
+    host_.sound(Sfx::Waiting);
+  }
+  c.Text(L"Ⓑ Annuler", {0, kH - 44, kW, kH - 14}, 16, pal::Rgb(0x5a6470, e), Align::Center);
 }
 
 bool Shell::SnapshotLive(ComPtr<ID2D1Bitmap>& into) {
@@ -3633,7 +3712,7 @@ bool Shell::SnapshotLive(ComPtr<ID2D1Bitmap>& into) {
 // texture rotation: -360 degrees in 60 frames). The arc's colour is its
 // material's (black #00d8fa to white #67eaf9 by the texture) times the
 // pane's vertex colours (#cdfffb at the top, #00c4de at the bottom).
-void Shell::DrawWaitRing(Canvas& c, D2D1_POINT_2F center, float diameter) {
+void Shell::DrawWaitRing(Canvas& c, D2D1_POINT_2F center, float diameter, float opacity) {
   constexpr int kFrames = 60, kSize = 96;
   if (!waitRingTried_) {
     waitRingTried_ = true;
@@ -3645,7 +3724,7 @@ void Shell::DrawWaitRing(Canvas& c, D2D1_POINT_2F center, float diameter) {
     }
   }
   if (waitTrack_.empty()) {  // (no system files: a plain ring)
-    c.Ring(center, diameter / 2 - diameter * 0.1f, pal::Rgb(0x000000, 0.25f), diameter * 0.2f);
+    c.Ring(center, diameter / 2 - diameter * 0.1f, pal::Rgb(0x000000, 0.25f * opacity), diameter * 0.2f);
     return;
   }
   if (waitFrames_.empty()) waitFrames_.resize(kFrames);
@@ -3694,7 +3773,7 @@ void Shell::DrawWaitRing(Canvas& c, D2D1_POINT_2F center, float diameter) {
   }
   if (bmp)
     c.Bitmap(bmp.Get(), {center.x - diameter / 2, center.y - diameter / 2, center.x + diameter / 2,
-                         center.y + diameter / 2});
+                         center.y + diameter / 2}, opacity);
 }
 
 }  // namespace pad

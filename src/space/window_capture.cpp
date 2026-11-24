@@ -25,6 +25,75 @@ namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wd3d = winrt::Windows::Graphics::DirectX::Direct3D11;
 using Microsoft::WRL::ComPtr;
 constexpr auto kFormat = winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+// Popups (menus, tooltips, Chrome's bookmark folders) drawn over the window
+// with their transparency: their shadow and rounded corners are transparent
+// (premultiplied alpha from the capture); copied as they were, they showed a
+// black frame.
+const char kBlendHlsl[] = R"(
+Texture2D src : register(t0);
+cbuffer C : register(b0) { float4 off; };  // xy: viewport origin, zw: source origin
+float4 vs(uint id : SV_VertexID) : SV_Position {
+  float2 uv = float2((id << 1) & 2, id & 2);
+  return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 ps(float4 pos : SV_Position) : SV_Target {
+  return src.Load(int3(int2(pos.xy - off.xy + off.zw), 0));
+}
+)";
+
+struct PopupBlender {
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11BlendState> blend;
+  ComPtr<ID3D11Buffer> cb;
+  bool Init(ID3D11Device* dev) {
+    ComPtr<ID3DBlob> vsb, psb;
+    if (FAILED(D3DCompile(kBlendHlsl, sizeof(kBlendHlsl) - 1, "blend", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vsb,
+                          nullptr)) ||
+        FAILED(D3DCompile(kBlendHlsl, sizeof(kBlendHlsl) - 1, "blend", nullptr, nullptr, "ps", "ps_4_0", 0, 0, &psb,
+                          nullptr)))
+      return false;
+    D3D11_BLEND_DESC bd{};
+    auto& rt = bd.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D11_BLEND_ONE;  // (premultiplied)
+    rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+    rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    D3D11_BUFFER_DESC cd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    return SUCCEEDED(dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs)) &&
+           SUCCEEDED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps)) &&
+           SUCCEEDED(dev->CreateBlendState(&bd, &blend)) && SUCCEEDED(dev->CreateBuffer(&cd, nullptr, &cb));
+  }
+  // `srcTex` at (sx, sy), pw x ph of it, over `rtv` at (dx, dy).
+  void Draw(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11Texture2D* srcTex, int sx,
+            int sy, int dx, int dy, int pw, int ph) {
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(dev->CreateShaderResourceView(srcTex, nullptr, &view))) return;
+    const float off[4] = {(float)dx, (float)dy, (float)sx, (float)sy};
+    ctx->UpdateSubresource(cb.Get(), 0, nullptr, off, 0, 0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, cb.GetAddressOf());
+    ctx->PSSetShaderResources(0, 1, view.GetAddressOf());
+    ctx->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp{(float)dx, (float)dy, (float)pw, (float)ph, 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* none = nullptr;
+    ctx->PSSetShaderResources(0, 1, &none);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  }
+};
 constexpr int kW = 854, kH = 480;
 
 // One captured window: its latest frame, copied out of the frame pool.
@@ -87,7 +156,8 @@ struct Source {
           t->GetDesc(&d);
           int fw = std::min<int>(cs.Width, d.Width), fh = std::min<int>(cs.Height, d.Height);
           if (!tex || w != fw || h != fh) {
-            D3D11_TEXTURE2D_DESC td{(UINT)fw, (UINT)fh, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
+            D3D11_TEXTURE2D_DESC td{(UINT)fw, (UINT)fh, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+                                    D3D11_BIND_SHADER_RESOURCE, 0, 0};
             tex.Reset();
             dev->CreateTexture2D(&td, nullptr, &tex);
             w = fw, h = fh;
@@ -197,6 +267,9 @@ void WindowCapture::Run() {
   }
   std::map<HWND, Source> pops;
   ComPtr<ID3D11Texture2D> canvas;
+  ComPtr<ID3D11RenderTargetView> canvasRtv;
+  PopupBlender blender;
+  const bool haveBlender = blender.Init(dev.Get());
   win::GpuScaler scaler;
   int cw = 0, ch = 0;
   bool haveScaler = false;
@@ -270,9 +343,11 @@ void WindowCapture::Run() {
     if (!canvas || w != cw || h != ch) {
       cw = w, ch = h;
       D3D11_TEXTURE2D_DESC td{(UINT)cw, (UINT)ch, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
-                              D3D11_BIND_SHADER_RESOURCE, 0, 0};
+                              D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
       canvas.Reset();
+      canvasRtv.Reset();
       dev->CreateTexture2D(&td, nullptr, &canvas);
+      if (canvas) dev->CreateRenderTargetView(canvas.Get(), nullptr, &canvasRtv);
       float s = std::min((float)kW / cw, (float)kH / ch);
       int dw = std::min(kW, (int)(cw * s + 0.5f)) & ~1, dh = std::min(kH, (int)(ch * s + 0.5f)) & ~1;
       if (kW - dw <= 4) dw = kW;
@@ -302,8 +377,12 @@ void WindowCapture::Run() {
       pw = std::min(pw, cw - dx);
       ph = std::min(ph, ch - dy);
       if (pw <= 0 || ph <= 0) continue;
-      D3D11_BOX pbx{(UINT)sx, (UINT)sy, 0, (UINT)(sx + pw), (UINT)(sy + ph), 1};
-      ctx->CopySubresourceRegion(canvas.Get(), 0, dx, dy, 0, it->second.tex.Get(), 0, &pbx);
+      if (haveBlender && canvasRtv) {
+        blender.Draw(dev.Get(), ctx.Get(), canvasRtv.Get(), it->second.tex.Get(), sx, sy, dx, dy, pw, ph);
+      } else {
+        D3D11_BOX pbx{(UINT)sx, (UINT)sy, 0, (UINT)(sx + pw), (UINT)(sy + ph), 1};
+        ctx->CopySubresourceRegion(canvas.Get(), 0, dx, dy, 0, it->second.tex.Get(), 0, &pbx);
+      }
     }
     scaler.Run(ctx.Get(), ch);
     D3D11_MAPPED_SUBRESOURCE sm;

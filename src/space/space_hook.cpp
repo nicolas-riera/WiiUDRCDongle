@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <mutex>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -305,11 +306,14 @@ void ApplyPadGeometry(HWND h) {
 }
 
 void PutBackForReal(HWND h) {  // before a close: what the program believes, still cloaked
-  std::lock_guard l(g_mu);
-  Managed* m = Find(h);
-  if (!m || !m->virtValid) return;
-  ++t_internal;
-  WINDOWPLACEMENT wp = m->virt;
+  WINDOWPLACEMENT wp;
+  {
+    std::lock_guard l(g_mu);
+    Managed* m = Find(h);
+    if (!m || !m->virtValid) return;
+    wp = m->virt;
+  }
+  ++t_internal;  // (not under g_mu: it sends the window messages)
   // Normal position for real; "maximized" stays virtual (IsZoomed and
   // GetWindowPlacement report it): showing it maximized would activate it.
   wp.showCmd = SW_SHOWNOACTIVATE;
@@ -374,10 +378,14 @@ LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWOR
     RemoveWindowSubclass(h, MainSubclass, 1);
     return DefSubclassProc(h, m, w, l);
   }
+  bool ours;
   {
     std::lock_guard lk(g_mu);
-    if (!Find(h)) return DefSubclassProc(h, m, w, l);  // (given back to the PC)
+    ours = Find(h) != nullptr;
   }
+  // (never the program's window procedure under g_mu: its other threads may
+  // wait for it while it waits for them — Access hung on exit)
+  if (!ours) return DefSubclassProc(h, m, w, l);  // (given back to the PC)
   if (m == g_shownMsg && g_shownMsg && w == 0x5350) {  // (if the thread's message hook missed it)
     PadShownNow(h);
     return 0;
@@ -1447,6 +1455,42 @@ decltype(&ChangeDisplaySettingsA) oCdsA;
 LONG WINAPI HkCdsW(DEVMODEW* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SUCCESSFUL : oCdsW(dm, f); }
 LONG WINAPI HkCdsA(DEVMODEA* dm, DWORD f) { return PadProgram() ? DISP_CHANGE_SUCCESSFUL : oCdsA(dm, f); }
 
+// Leaving / hovering a pad window, as the program asks to be told
+// (TrackMouseEvent): Windows would answer at once from the real cursor, which
+// is not over it (winit, egui: the pointer "left" right away, every click
+// ignored: ArtCraft Launcher). Played by the pad's pointer instead: the
+// finger lifted, it has left.
+decltype(&TrackMouseEvent) oTrackMouseEvent;
+std::map<HWND, DWORD> g_mouseTrack;  // window -> TME_LEAVE / TME_HOVER asked (g_mu)
+BOOL WINAPI HkTrackMouseEvent(LPTRACKMOUSEEVENT t) {
+  if (!t || t->cbSize < sizeof(TRACKMOUSEEVENT) || !g_sh || !IsPad(t->hwndTrack)) return oTrackMouseEvent(t);
+  std::lock_guard l(g_mu);
+  if (t->dwFlags & TME_QUERY) {
+    auto it = g_mouseTrack.find(t->hwndTrack);
+    t->dwFlags = it == g_mouseTrack.end() ? 0 : it->second;
+    return TRUE;
+  }
+  const DWORD f = t->dwFlags & (TME_LEAVE | TME_HOVER | TME_NONCLIENT);
+  if (t->dwFlags & TME_CANCEL) {
+    auto it = g_mouseTrack.find(t->hwndTrack);
+    if (it != g_mouseTrack.end() && !(it->second &= ~f)) g_mouseTrack.erase(it);
+  } else if (f) {
+    g_mouseTrack[t->hwndTrack] |= f;
+  }
+  return TRUE;
+}
+// (the pad's pointer went away: the leave asked for, once)
+void PadPointerLeft() {
+  std::vector<std::pair<HWND, DWORD>> left;
+  {
+    std::lock_guard l(g_mu);
+    for (auto& [h, f] : g_mouseTrack)
+      if (f & TME_LEAVE) left.push_back({h, f});
+    g_mouseTrack.clear();
+  }
+  for (auto& [h, f] : left) PostMessageW(h, (f & TME_NONCLIENT) ? WM_NCMOUSELEAVE : WM_MOUSELEAVE, 0, 0);
+}
+
 // Low-level keyboard / mouse hooks see (and may swallow) all the PC's input:
 // a program started for the pad gets the pad's input only. Windows Sandbox's
 // client, believing it had the focus, kept every key the PC typed. Reported
@@ -1744,6 +1788,7 @@ void Dispatch(const space::InputEvent& e) {
         }
         if (nc) PostMessageW(target, upMsg[b] - WM_LBUTTONUP + WM_NCLBUTTONUP, hit, slp);
         else PostMessageW(target, upMsg[b], g_buttons, lp);
+        if (!g_buttons) PadPointerLeft();  // (a finger: no hover once lifted)
       } else {
         PostMessageW(target, e.button ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL, MAKEWPARAM(g_buttons, (short)e.delta), slp);
       }
@@ -1983,6 +2028,7 @@ void InstallHooks() {
   Hook(L"user32", "SetWindowsHookExW", (void*)HkSetWindowsHookExW, &oSetWindowsHookExW);
   Hook(L"user32", "SetWindowsHookExA", (void*)HkSetWindowsHookExA, &oSetWindowsHookExA);
   Hook(L"user32", "UnhookWindowsHookEx", (void*)HkUnhookWindowsHookEx, &oUnhookWindowsHookEx);
+  Hook(L"user32", "TrackMouseEvent", (void*)HkTrackMouseEvent, &oTrackMouseEvent);
   Hook(L"user32", "ChangeDisplaySettingsExW", (void*)HkCdsExW, &oCdsExW);
   Hook(L"user32", "ChangeDisplaySettingsExA", (void*)HkCdsExA, &oCdsExA);
   Hook(L"user32", "ChangeDisplaySettingsW", (void*)HkCdsW, &oCdsW);

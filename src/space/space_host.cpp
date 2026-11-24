@@ -147,6 +147,8 @@ Host::Host(Logger log) : log_(std::move(log)), cap_(log_) {
 
 Host::~Host() {
   CloseAll(true);
+  for (auto& t : launches_)
+    if (t.joinable()) t.join();
   stop_ = true;
   SetEvent(wake_);
   if (watch_.joinable()) watch_.join();
@@ -328,10 +330,6 @@ int Host::Launch(const CatalogItem& item, std::wstring* err) {
     SetEvent(wake_);
     return id;
   }
-  // Already running on the PC: a new window of it, never its PC window. Its
-  // running instances are joined, ready to claim the window the new start asks
-  // them for (browsers, Explorer, single-instance programs forward their
-  // command line to the running one).
   std::vector<DWORD> running = RunningInstances(item.target);
   std::lock_guard l(mu_);
   for (auto& a : apps_)
@@ -340,23 +338,65 @@ int Host::Launch(const CatalogItem& item, std::wstring* err) {
         if (err) *err = L"Cette appli a déjà une fenêtre sur le GamePad.";
         return 0;
       }
+  app->id = nextId_++;
+  app->starting = true;
+  const int id = app->id;
+  apps_.push_back(std::move(app));
+  // (finished launch threads are joined as new ones start)
+  for (auto it = launches_.begin(); it != launches_.end();) {
+    if (it->joinable() && WaitForSingleObject(it->native_handle(), 0) == WAIT_OBJECT_0) {
+      it->join();
+      it = launches_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  launches_.emplace_back(&Host::LaunchNow, this, id, item);
+  return id;
+}
+
+// (launch thread) Already running on the PC: a new window of it, never its PC
+// window. Its running instances are joined, ready to claim the window the new
+// start asks them for (browsers, Explorer, single-instance programs forward
+// their command line to the running one). Then the program started for the pad.
+void Host::LaunchNow(int id, CatalogItem item) {
+  SetThreadDescription(GetCurrentThread(), L"space-launch");
+  App work;
+  std::vector<DWORD> running = RunningInstances(item.target);
   for (DWORD pid : running) {
     Shared init = Defaults();
     init.mode = Mode::Claim;
     init.claimUntil = GetTickCount64() + 20000;
     init.adoptChildren = 0;
-    AttachProc(*app, pid, init, nullptr);
+    AttachProc(work, pid, init, nullptr);
   }
+  std::wstring err;
+  const bool started = StartProc(work, item.target, item.args, item.dir, &err);
+  std::lock_guard l(mu_);
+  App* app = nullptr;
+  for (auto& a : apps_)
+    if (a->id == id) app = a.get();
+  if (!app) {  // (gone meanwhile: everything quit)
+    for (auto& p : work.procs) {
+      InputEvent e{p->claim ? InputType::Release : InputType::Close};
+      p->v.Send(e);
+      p->v.Close();
+      if (p->h) CloseHandle(p->h);
+    }
+    return;
+  }
+  app->starting = false;
+  app->started = GetTickCount64();
   if (!running.empty()) app->claimSince = GetTickCount64();
-  if (!StartProc(*app, item.target, item.args, item.dir, err)) {
-    if (running.empty()) return 0;
-    if (err) err->clear();
+  if (!started && running.empty()) app->error = err.empty() ? L"Le programme n'a pas pu être lancé." : err;
+  for (auto& p : work.procs) {
+    if (app->closing) {  // closed while starting
+      InputEvent e{p->claim ? InputType::Release : InputType::Close};
+      p->v.Send(e);
+    }
+    app->procs.push_back(std::move(p));
   }
-  app->id = nextId_++;
-  int id = app->id;
-  apps_.push_back(std::move(app));
   SetEvent(wake_);
-  return id;
 }
 
 int Host::LaunchBigPicture(std::wstring* err) {
@@ -435,7 +475,12 @@ std::vector<AppView> Host::Apps() const {
   std::vector<AppView> v;
   for (auto& a : apps_) {
     if (!a->error.empty() || a->closing) continue;  // (closing: gone for the user already)
-    v.push_back({a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized});
+    AppView view{a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized};
+    for (auto& p : a->procs)
+      if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
+          std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())
+        view.more.push_back(p->exe);
+    v.push_back(std::move(view));
   }
   return v;
 }
@@ -506,6 +551,7 @@ void Host::Watch() {
             if (p->h) CloseHandle(p->h);
             continue;
           }
+          p->exe = ImagePath(p->h);
           Log(std::format("space: Steam started pid {} for {}", cpid, Narrow(target->name)));
           target->procs.push_back(std::move(p));
           changed = true;
@@ -528,6 +574,7 @@ void Host::Watch() {
             c->h = OpenProcess(kAttachAccess, FALSE, cpid);
             c->started = now;
             if (c->h && OpenShared(cpid, &c->v)) {
+              c->exe = ImagePath(c->h);
               Log(std::format("space: {} started pid {}", Narrow(a.name), cpid));
               a.procs.push_back(std::move(c));
               changed = true;
@@ -603,7 +650,7 @@ void Host::Watch() {
           }
         // Big Picture / a Steam game: waiting for Steam meanwhile.
         bool waiting = (a.bigPicture || a.steamGame) && !a.sawWindow && !a.closing && now - a.started < 90000;
-        bool ended = !a.error.empty() || (a.procs.empty() && !waiting);
+        bool ended = !a.error.empty() || (a.procs.empty() && !waiting && !a.starting);
         if (ended && a.error.empty() && !a.sawWindow && !a.closing)
           a.error = a.elevation    ? L"Cette appli demande les droits administrateur : elle ne peut pas encore "
                                      L"s'ouvrir sur le GamePad."

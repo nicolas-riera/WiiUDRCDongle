@@ -147,6 +147,11 @@ target_include_directories(minhook PUBLIC third_party/minhook/include)
 add_library(space_hook SHARED src/space/space_hook.cpp)
 target_include_directories(space_hook PRIVATE src)
 target_link_libraries(space_hook PRIVATE minhook dwmapi comctl32 user32)
+# Offline renders of the Wii U menu sounds (nothing played), next to the app.
+add_executable(sndtest tools/sndtest.cpp)
+target_include_directories(sndtest PRIVATE src)
+target_link_libraries(sndtest PRIVATE ui)
+
 add_executable(space_proto tools/space_proto.cpp)
 target_include_directories(space_proto PRIVATE src)
 target_link_libraries(space_proto PRIVATE d3d11 dxgi dwmapi windowsapp shell32)

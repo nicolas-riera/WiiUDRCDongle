@@ -65,6 +65,7 @@ struct SpaceRun {
   bool window = false;   // has a window to show
   bool bigPicture = false;
   long minimized = 0;    // times it minimized itself
+  std::vector<std::wstring> more;  // programs it started with a window (their files: icons)
 };
 
 struct BatteryPoint {
@@ -289,8 +290,13 @@ class Shell {
   int64_t spaceWaitAt_ = 0;
   int64_t spaceLostAt_ = 0;        // the shown app without a window since (between two of its windows)
   D2D1_RECT_F spaceWaitFrom_{};
-  std::wstring spaceWaitIcon_;     // (the tile showing the ring: its icon file; Big Picture: empty)
+  std::wstring spaceWaitIcon_;     // (the app starting: its icon file; Big Picture: empty)
   bool spaceWaitBP_ = false;
+  D2D1_RECT_F spaceWaitIconFrom_{};  // its icon on the tile (the launch screen grows it from there)
+  bool spaceWaitSound_ = false;    // the waiting tick playing
+  int64_t spaceRevealAt_ = 0;      // the launch screen / a closed app's picture fading into an app
+  void DrawSpaceLaunch(ui::Canvas& c);
+  bool SpaceRevealing() const;
   float spaceDragX_ = 0, spaceDragDx_ = 0;
   bool spaceDragging_ = false;
   bool spaceQuitOk_ = false;       // leaving confirmed (closing its apps)
@@ -301,7 +307,7 @@ class Shell {
   void SpaceSetPage(int page);
   int SpacePages() const;
   bool SpaceShowing() const { return mode_ == Mode::Space && spaceApp_ && !spacePicking_; }
-  void SpaceShowApp(int id, D2D1_RECT_F from);
+  void SpaceShowApp(int id, D2D1_RECT_F from, bool reveal = false);
   void SpaceConfirmQuit(std::function<void()> then);
   std::wstring SpaceNames() const;
   std::vector<Item> SpaceItems() const;
@@ -408,6 +414,7 @@ class Shell {
     std::function<void()> action;
     std::wstring alt;  // optional middle choice
     std::function<void()> altAction;
+    bool actionSounds = false;  // "yes" plays its own sound (no click before it)
   };
   std::unique_ptr<Confirm> confirm_;
   int overlayFocus_ = 0;  // focus to restore when an overlay closes
@@ -468,7 +475,7 @@ class Shell {
   bool waitRingTried_ = false;
   std::vector<uint8_t> waitTrack_, waitArc_;  // (decoded textures: 100 x 100 quarter, 200 x 200)
   std::vector<ui::ComPtr<ID2D1Bitmap>> waitFrames_;
-  void DrawWaitRing(ui::Canvas& c, D2D1_POINT_2F center, float diameter);
+  void DrawWaitRing(ui::Canvas& c, D2D1_POINT_2F center, float diameter, float opacity = 1.f);
   void SetSpaceWaiting(int run);  // (0: none) with the ticking sound
   bool SnapshotLive(ui::ComPtr<ID2D1Bitmap>& into);  // the picture last sent to the pad
   std::unique_ptr<ui::FloatBackground> bg_;
