@@ -12,15 +12,23 @@
 
 #include "space/app_audio.h"
 
-int wmain() {
+// --tree: the pad program given is a silent process, the tone's player its
+// child (a program whose sound comes from a process it started: Steam's UI).
+int wmain(int argc, wchar_t** argv) {
+  const bool tree = argc > 1 && !wcscmp(argv[1], L"--tree"), parent = argc > 1 && !wcscmp(argv[1], L"--parent");
   wchar_t self[MAX_PATH];
   GetModuleFileNameW(nullptr, self, MAX_PATH);
   std::wstring dir = self;
   dir = dir.substr(0, dir.find_last_of(L'\\'));
-  std::wstring exe = dir + L"\\apltest.exe";
-  std::wstring cmd = L"\"" + exe + L"\" --tone control";
+  std::wstring exe = tree ? std::wstring(self) : dir + L"\\apltest.exe";
+  std::wstring cmd = L"\"" + exe + (tree ? L"\" --parent" : L"\" --tone control");
   STARTUPINFOW si{sizeof si};
   PROCESS_INFORMATION pi{};
+  if (parent) {  // (the silent parent: starts the player, waits for it)
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    return 0;
+  }
   {
     space::AppAudio audio([](const std::string& s) { printf("  log: %s\n", s.c_str()); });
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 1;

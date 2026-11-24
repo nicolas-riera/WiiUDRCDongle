@@ -26,7 +26,9 @@ class AppVolume {
   ~AppVolume() { Stop(); }
   void Stop();  // every session put back (once)
 
-  // The programs playing for the pad (their sessions turned down).
+  // The programs playing for the pad: their sessions turned down, and those of
+  // every process they started (the capture takes their process tree: a
+  // browser's audio process, started when it first plays).
   void SetPrograms(const std::set<DWORD>& pids);
   // Every session of theirs is down (their capture can be brought back up):
   // false from the moment a program opens a new session until it is.

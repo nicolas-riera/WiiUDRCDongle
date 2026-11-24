@@ -2,6 +2,7 @@
 
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
+#include <tlhelp32.h>
 #include <wrl/client.h>
 
 #include <cmath>
@@ -66,6 +67,45 @@ struct Notifier : IAudioSessionNotification {
     return S_OK;
   }
 };
+
+ULONGLONG CreatedAt(DWORD pid) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return 0;
+  FILETIME c{}, e{}, k{}, u{};
+  ULONGLONG t = GetProcessTimes(h, &c, &e, &k, &u) ? ((ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime) : 0;
+  CloseHandle(h);
+  return t;
+}
+
+// `roots` and every process below them (a child started after its parent: a
+// parent id taken again by a later process is not its parent).
+std::set<DWORD> WithDescendants(const std::set<DWORD>& roots) {
+  std::set<DWORD> all = roots;
+  if (roots.empty()) return all;
+  std::vector<std::pair<DWORD, DWORD>> procs;  // (pid, parent)
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return all;
+  PROCESSENTRY32W pe{sizeof pe};
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+    procs.push_back({pe.th32ProcessID, pe.th32ParentProcessID});
+  CloseHandle(snap);
+  std::map<DWORD, ULONGLONG> created;
+  auto createdAt = [&](DWORD pid) {
+    auto it = created.find(pid);
+    return it != created.end() ? it->second : created[pid] = CreatedAt(pid);
+  };
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (auto [pid, parent] : procs) {
+      if (all.count(pid) || !all.count(parent)) continue;
+      const ULONGLONG c = createdAt(pid), p = createdAt(parent);
+      if (!c || !p || c < p) continue;
+      all.insert(pid);
+      grew = true;
+    }
+  }
+  return all;
+}
 
 std::string Narrow(const std::wstring& w) {
   std::string s;
@@ -153,6 +193,7 @@ void AppVolume::Pass(bool finalPass) {
     std::lock_guard l(mutex_);
     if (!finalPass) pids = pids_;
   }
+  pids = WithDescendants(pids);  // (each pass: a child that just opened a session)
   const bool wasDirty = dirty_.exchange(false);
   if (pids.empty() && lowered_.empty()) {
     confirmed_ = !dirty_;

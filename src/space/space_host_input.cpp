@@ -43,9 +43,13 @@ bool Host::ShownIsBigPicture() {
 std::set<DWORD> Host::PadPrograms() const {
   std::lock_guard l(mu_);
   std::set<DWORD> v;
+  // Joined programs keep playing on the PC, except Steam's UI while Big
+  // Picture is on the pad: its sound (and its audio process's) goes there
+  // until Big Picture leaves it.
   for (auto& a : apps_)
     for (auto& p : a->procs)
-      if (!p->claim && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) v.insert(p->pid);
+      if ((!p->claim || (a->bigPicture && !a->closing)) && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT)
+        v.insert(p->pid);
   return v;
 }
 
