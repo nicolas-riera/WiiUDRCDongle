@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 5;
+inline constexpr uint32_t kSharedVersion = 6;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;

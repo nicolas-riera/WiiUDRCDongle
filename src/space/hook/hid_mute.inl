@@ -153,6 +153,54 @@ BOOL WINAPI HkCloseHandle(HANDLE h) {
   return oCloseHandle(h);
 }
 
+// Keys Steam types while the pad has Big Picture / its game (the overlay's
+// controller navigation, a configuration's key bindings): for the pad's
+// window, never the PC's foreground one.
+using SendInputFn = UINT(WINAPI*)(UINT, LPINPUT, int);
+SendInputFn oNtUserSendInput;
+UINT WINAPI HkNtUserSendInput(UINT n, LPINPUT in, int cb) {
+  space::Shared* sh = g_sh;
+  HWND focus = sh && sh->focusHwnd ? (HWND)(uintptr_t)sh->focusHwnd : nullptr;
+  if (!focus || !IsWindow(focus) || !in || cb != (int)sizeof(INPUT)) return oNtUserSendInput(n, in, cb);
+  DWORD pid = 0;
+  GetWindowThreadProcessId(focus, &pid);
+  static std::mutex mu;
+  static DWORD viewPid = 0;
+  static space::SharedView view;
+  static ULONGLONG loggedAt = 0;
+  static UINT keys = 0, others = 0;
+  std::lock_guard l(mu);
+  if (pid != viewPid) {
+    view.Close();
+    viewPid = space::OpenShared(pid, &view) ? pid : 0;
+  }
+  for (UINT i = 0; i < n; ++i) {
+    if (in[i].type != INPUT_KEYBOARD) {
+      ++others;  // (mouse: Steam's desktop configuration, the pad's apps get the touch screen)
+      continue;
+    }
+    const KEYBDINPUT& k = in[i].ki;
+    UINT vk = k.wVk;
+    if (!vk && (k.dwFlags & KEYEVENTF_SCANCODE)) vk = MapVirtualKeyW(k.wScan, MAPVK_VSC_TO_VK_EX);
+    if (!vk || (k.dwFlags & KEYEVENTF_UNICODE)) {
+      ++others;
+      continue;
+    }
+    space::InputEvent e{(k.dwFlags & KEYEVENTF_KEYUP) ? space::InputType::KeyUp : space::InputType::KeyDown};
+    e.vk = vk;
+    if (viewPid) view.Send(e);
+    ++keys;
+  }
+  const ULONGLONG now = GetTickCount64();
+  if (now - loggedAt > 3000) {
+    loggedAt = now;
+    HookLog("hook: Steam typed %u key events, %u other inputs, for the pad's window %p (pid %lu%s)", keys, others,
+            (void*)focus, pid, viewPid ? "" : ", not joined: dropped");
+    keys = others = 0;
+  }
+  return n;  // (none for the PC)
+}
+
 bool IsSteamClient() {
   wchar_t exe[MAX_PATH];
   if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
@@ -167,4 +215,5 @@ void HookVirtualPadReads() {
   Hook(L"kernelbase", "GetOverlappedResult", (void*)HkGetOverlappedResult, &oGetOverlappedResult);
   Hook(L"kernelbase", "GetOverlappedResultEx", (void*)HkGetOverlappedResultEx, &oGetOverlappedResultEx);
   Hook(L"kernelbase", "CloseHandle", (void*)HkCloseHandle, &oCloseHandle);
+  Hook(L"win32u", "NtUserSendInput", (void*)HkNtUserSendInput, &oNtUserSendInput);
 }
