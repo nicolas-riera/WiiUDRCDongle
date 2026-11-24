@@ -155,6 +155,8 @@ class Host {
   ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
   std::atomic<bool> controllerWanted_{false};
   std::atomic<bool> padFocus_{false};
+  int toShownLogged_ = -1;          // (diagnostics: last ControllerToShown / XInput mode logged)
+  uint32_t connectedLogged_ = 0;
   std::atomic<bool> controllerSafe_{false};  // Steam cannot see the controller's input unmuted
   std::atomic<int> steamJoins_{0};
   ULONGLONG steamCheckAt_ = 0;

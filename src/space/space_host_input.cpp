@@ -64,13 +64,20 @@ bool Host::BigPictureOpen() const {
 // theirs by then); any other once Steam cannot see the controller's input.
 bool Host::ControllerToShown() {
   std::lock_guard l(mu_);
+  bool r = false;
   for (auto& a : apps_) {
     if (a->id != shown_ || !a->window || a->closing) continue;
-    if (a->bigPicture || a->fromBigPicture || a->steamGame)
-      return focusSince_ && GetTickCount64() - focusSince_ > 700;
-    return controllerSafe_;
+    r = a->bigPicture || a->fromBigPicture || a->steamGame ? focusSince_ && GetTickCount64() - focusSince_ > 700
+                                                           : (bool)controllerSafe_;
+    break;
   }
-  return false;
+  if ((int)r != toShownLogged_) {
+    toShownLogged_ = r;
+    Log(std::format("space: the virtual controller {} the shown app (app {}, Steam told foreground for {} ms)",
+                    r ? "reaches" : "no longer reaches", (int)shown_,
+                    focusSince_ ? (long long)(GetTickCount64() - focusSince_) : -1LL));
+  }
+  return r;
 }
 
 void Host::WantController(bool on) {
@@ -144,6 +151,11 @@ void Host::Pad(const drc::InputState& s, bool forApp, bool keys, bool steamContr
         cur = ps;
       }
       p->v.sh->padConnected = connected;
+      if (connected != connectedLogged_) {
+        connectedLogged_ = connected;
+        Log(std::format("space: app {} reads {}", a->id,
+                        connected == 2 ? "the real XInput (the virtual controller through Steam)" : "the pad's emulated XInput"));
+      }
     }
   }
   // Big Picture itself (not a game): its keyboard controls (arrows, Enter,

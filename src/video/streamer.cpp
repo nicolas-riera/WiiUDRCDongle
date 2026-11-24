@@ -1,6 +1,7 @@
 #include "video/streamer.h"
 
 #include <algorithm>
+#include <deque>
 #include <cstdlib>
 #include <cstring>
 
@@ -225,6 +226,13 @@ void Streamer::Run() {
   bool sweeping = false;  // the send phase moves (stall)
   int linkReadyFrame = 0;  // the radio aggregates (picture shown from then)
   int64_t reqPhaseUs = 0;  // the pad's vsync in our period (from its IDR requests)
+  // Its requests of the last 1.5 s (tick, phase): they go out at its vsyncs
+  // but reach us late, more or less, when the 5 GHz band is busy (a phone
+  // downloading: +2..+14 ms, 2026-11-24 22:53). The vsync is the earliest of
+  // the densest cluster, not the last one heard: aiming at each late request
+  // moved the send phase every 100 ms (the picture jumped up and down) while
+  // the pad's own clock drifts by less than a microsecond a frame.
+  std::deque<std::pair<int64_t, int64_t>> reqPhases;
   // Diagnostics: the pad's camera frames in our period (capture stamp and
   // receive time), to see whether its display follows its camera's clock
   // rather than our frames while the camera runs (its vsync drifted ~33 ppm
@@ -328,8 +336,26 @@ void Streamer::Run() {
       // Where the pad's vsync falls in our period (its requests go out at
       // its vsyncs): receive TSF vs this tick's grid TSF, modulo a period.
       if (uint64_t rt = session_.lastIdrReqTsf; rt) {
-        const int64_t d = (int64_t)(rt - session_.TsfAtQpc(grid)) % 16683;
-        reqPhaseUs = d < 0 ? d + 16683 : d;
+        int64_t d = (int64_t)(rt - session_.TsfAtQpc(grid)) % 16683;
+        if (d < 0) d += 16683;
+        reqPhases.emplace_back(tick, d);
+        while (!reqPhases.empty() && tick - reqPhases.front().first > freq * 3 / 2) reqPhases.pop_front();
+        reqPhaseUs = d;
+        if (reqPhases.size() >= 3) {
+          // Each sample as a cluster's start: the one followed by the most
+          // others within 2 ms (later copies of the same vsync).
+          size_t best = 0;
+          int bestN = -1;
+          for (size_t i = 0; i < reqPhases.size(); ++i) {
+            int n = 0;
+            for (auto& [t, ph] : reqPhases) {
+              const int64_t late = ((ph - reqPhases[i].second) % 16683 + 16683) % 16683;
+              n += late <= 2000;
+            }
+            if (n > bestN) bestN = n, best = i;
+          }
+          reqPhaseUs = reqPhases[best].second;
+        }
       }
       if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
       lastReq = tick;

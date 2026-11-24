@@ -362,7 +362,10 @@ void Host::Watch() {
         }
       if (steam_ && steam_->v.sh) {
         const uint64_t f = (uint64_t)(uintptr_t)focus;
-        if (steam_->v.sh->focusHwnd != f) focusSince_ = f ? GetTickCount64() : 0;
+        if (steam_->v.sh->focusHwnd != f) {
+          focusSince_ = f ? GetTickCount64() : 0;
+          Log(std::format("space: Steam told the foreground window is {} (pad focus {})", (void*)focus, (bool)padFocus_));
+        }
         steam_->v.sh->focusHwnd = f;
         steam_->v.sh->muteVirtualPad = controllerWanted_ && !steamShown ? 1 : 0;
       }
