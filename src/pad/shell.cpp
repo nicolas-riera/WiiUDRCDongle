@@ -1054,7 +1054,7 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   if (WakeScreen()) return;
   bool overlay = powerMenu_ || confirm_;
   if (mode_ == Mode::Controller && !overlay) return;  // everything goes to the virtual controller
-  if (ShowingScreen()) return;  // duplication: the buttons go to the virtual controller
+  if (ScreenHasInput()) return;  // duplication / an app: the buttons are theirs
   if (touchMode_) {
     // First button press after touching: just bring the cursor back.
     touchMode_ = false;
@@ -1090,7 +1090,7 @@ void Shell::OnTouch(bool down, float x, float y) {
     return;
   }
   if (mode_ == Mode::Controller && !powerMenu_ && !confirm_) return;
-  if (ShowingScreen()) {  // duplication: the finger drives the PC screen
+  if (ScreenHasInput()) {  // duplication: the finger drives the PC screen
     touchDown_ = down;
     if (host_.touchScreen) host_.touchScreen(down, x, y);
     return;
@@ -3286,6 +3286,18 @@ void Shell::SpaceChanged() {
         spaceApp_ = id;  // (shown when the mode is resumed)
         if (host_.spaceShow) host_.spaceShow(id);
       }
+    }
+  }
+  // A game started from Big Picture, now with its window: it comes in over
+  // Big Picture (once).
+  for (auto& r : spaceRuns_) {
+    if (!r.fromBigPicture || !r.window ||
+        std::find(spaceGamesSeen_.begin(), spaceGamesSeen_.end(), r.id) != spaceGamesSeen_.end())
+      continue;
+    spaceGamesSeen_.push_back(r.id);
+    if (SpaceShowing() && spaceApp_ == r.fromBigPicture && SnapshotLive(zoomBg_)) {
+      SpaceShowApp(r.id, {}, true);
+      break;
     }
   }
   if (spaceApp_ && SpaceShowing()) {  // minimized by itself: the list (it keeps running)

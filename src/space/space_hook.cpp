@@ -711,7 +711,9 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
       std::lock_guard l(g_mu);
       ours = Find(h) != nullptr;
     }
-    if (ours && pc && IsWindow(pc)) {
+    // (only while it is still ours: the user may have clicked a PC window
+    // since)
+    if (ours && pc && IsWindow(pc) && pc != h && oGetForegroundWindow() == h) {
       oSetForegroundWindow(pc);
       HookLog("hook: foreground taken by %p, given back to %p", (void*)h, (void*)pc);
     }

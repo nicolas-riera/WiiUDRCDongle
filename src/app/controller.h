@@ -320,6 +320,9 @@ class Controller {
   std::atomic<bool> spaceActive_{false};  // RX thread: the pad's controls go to the shown app
   void IconLoop();
   void SpaceFrame(int id, std::vector<uint8_t>&& f);
+  bool gyroCalSet_ = false;  // the virtual controller has the pad's gyroscope calibration
+  bool padInPrev_ = false;   // the pad's input went to what runs at the last packet
+  uint32_t heldMask_ = 0;    // buttons held since it went back there (not passed on until released)
   // Second espace: each app's last picture (shown at once when it comes back,
   // before its capture's first frame), and the capture's first frames, black
   // until the window has drawn, left out.

@@ -498,6 +498,7 @@ std::vector<AppView> Host::Apps() const {
   for (auto& a : apps_) {
     if (!a->error.empty() || a->closing) continue;  // (closing: gone for the user already)
     AppView view{a->id, a->name, a->icon, a->window != nullptr, a->bigPicture, a->minimized};
+    view.fromBigPicture = a->fromBigPicture;
     for (auto& p : a->procs)
       if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
           std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())
@@ -568,9 +569,23 @@ void Host::Watch() {
     HWND showWindow = nullptr;
     std::vector<HWND> showPopups;
     bool showGone = false;
+    // The PC's foreground window as it is now (not a pad window, cloaked):
+    // what a hooked program gives back if Windows hands it the foreground.
+    // (Taken once when joined, it was minutes old: a window the user had
+    // left took the focus back from the one just clicked.)
+    HWND pcFg = GetForegroundWindow();
+    DWORD cloaked = 0;
+    if (pcFg) DwmGetWindowAttribute(pcFg, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked) pcFg = nullptr;
     {
       std::lock_guard l(mu_);
       ULONGLONG now = GetTickCount64();
+      if (pcFg) {
+        for (auto& a : apps_)
+          for (auto& p : a->procs)
+            if (p->v.sh) p->v.sh->pcForeground = (uint64_t)(uintptr_t)pcFg;
+        if (steam_ && steam_->v.sh) steam_->v.sh->pcForeground = (uint64_t)(uintptr_t)pcFg;
+      }
       // Programs Steam started: to the app that asked (Big Picture, a game).
       if (steam_ && steam_->v.sh) {
         LONG n = steam_->v.sh->childCount;
@@ -588,8 +603,43 @@ void Host::Watch() {
             continue;
           }
           p->exe = ImagePath(p->h);
-          Log(std::format("space: Steam started pid {} for {}", cpid, Narrow(target->name)));
-          target->procs.push_back(std::move(p));
+          if (target->bigPicture) {
+            // A game started from Big Picture: an app of its own (its chip,
+            // its icon; Big Picture stays reachable), named after its folder
+            // in the Steam library. (What Steam starts for the same game
+            // right after joins it.)
+            App* game = nullptr;
+            for (auto& a : apps_)
+              if (a->fromBigPicture == target->id && !a->closing && now - a->started < 15000) game = a.get();
+            if (!game) {
+              auto g = std::make_unique<App>();
+              g->id = nextId_++;
+              g->steamGame = true;
+              g->fromBigPicture = target->id;
+              g->started = now;
+              g->icon = p->exe;
+              std::wstring name = std::filesystem::path(p->exe).stem().wstring();
+              const std::wstring lower = [&] {
+                std::wstring l = p->exe;
+                for (auto& ch : l) ch = (wchar_t)towlower(ch);
+                return l;
+              }();
+              const std::wstring kCommon = L"\\steamapps\\common\\";
+              const size_t at = lower.find(kCommon);
+              if (at != std::wstring::npos) {
+                const size_t from = at + kCommon.size(), to = p->exe.find(L'\\', from);
+                if (to != std::wstring::npos && to > from) name = p->exe.substr(from, to - from);
+              }
+              g->name = name;
+              game = g.get();
+              apps_.push_back(std::move(g));
+            }
+            Log(std::format("space: Steam started pid {} for {} (from Big Picture)", cpid, Narrow(game->name)));
+            game->procs.push_back(std::move(p));
+          } else {
+            Log(std::format("space: Steam started pid {} for {}", cpid, Narrow(target->name)));
+            target->procs.push_back(std::move(p));
+          }
           changed = true;
         }
       }
@@ -779,7 +829,7 @@ void Host::Watch() {
       std::lock_guard l(mu_);
       HWND focus = nullptr;
       for (auto& a : apps_)
-        if (a->id == shown_ && a->bigPicture && !a->closing) focus = a->window;
+        if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && !a->closing) focus = a->window;
       if (steam_ && steam_->v.sh) {
         const uint64_t f = (uint64_t)(uintptr_t)focus;
         if (steam_->v.sh->focusHwnd != f) focusSince_ = f ? GetTickCount64() : 0;
@@ -895,14 +945,19 @@ bool Host::ShownIsBigPicture() {
 
 bool Host::BigPictureOpen() const {
   std::lock_guard l(mu_);
-  return std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture && !a->closing; });
+  return std::any_of(apps_.begin(), apps_.end(),
+                     [](auto& a) { return (a->bigPicture || a->fromBigPicture) && !a->closing; });
 }
 
 // (and Steam has taken it for the foreground window a moment ago: its
 // controller configuration is Big Picture's by then)
+// (Big Picture or a game it started: Steam gives the game the controller)
 bool Host::BigPictureShown() {
   std::lock_guard l(mu_);
-  return ShownIsBigPicture() && focusSince_ && GetTickCount64() - focusSince_ > 700;
+  bool shown = false;
+  for (auto& a : apps_)
+    if (a->id == shown_ && (a->bigPicture || a->fromBigPicture) && a->window && !a->closing) shown = true;
+  return shown && focusSince_ && GetTickCount64() - focusSince_ > 700;
 }
 
 void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {

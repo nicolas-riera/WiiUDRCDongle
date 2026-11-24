@@ -391,7 +391,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   h.spaceRunning = [this] {
     std::vector<pad::SpaceRun> v;
     if (!space_) return v;
-    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more, a.splash});
+    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more, a.splash, a.fromBigPicture});
     return v;
   };
   h.spaceLaunch = [this](int index) {
@@ -826,6 +826,12 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             diagShell_.pop_front();
             std::replace(n.begin(), n.end(), '_', ' ');
             if (!shell_->DebugLaunch(Widen(n))) Log("diagnostics: no app named " + n);
+          } else if (c == "close" && !diagShell_.empty() && space_) {  // close NAME (an open app of the Second espace)
+            std::string n = diagShell_.front();
+            diagShell_.pop_front();
+            std::replace(n.begin(), n.end(), '_', ' ');
+            for (auto& a : space_->Apps())
+              if (_wcsicmp(a.name.c_str(), Widen(n).c_str()) == 0) space_->Close(a.id);
           } else if (c == "frame" && !diagShell_.empty()) {  // what the pad shows (an app's picture too)
             std::string n = diagShell_.front();
             diagShell_.pop_front();
@@ -1762,13 +1768,32 @@ void Controller::OnInput(const drc::InputState& s) {
       } else {
         prevTouch_ = s.touched;
       }
+      // Buttons held when the pad's input goes back to what runs (A on
+      // "Resume" in the home menu) stay the menu's until released: the game
+      // never sees that press.
+      const bool padIn = shell_ && shell_->padInput;
+      if (padIn && !padInPrev_) heldMask_ = s.buttons;
+      padInPrev_ = padIn;
+      heldMask_ &= s.buttons;
+      const drc::InputState sIn = [&] {
+        drc::InputState m = s;
+        m.buttons &= ~heldMask_;
+        return m;
+      }();
       // Big Picture: the virtual controller once plugged, its keyboard
       // controls until then.
       const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
       bool bigPicture = false;
       if (spaceActive_ && space_) {
-        space_->Pad(s, shell_ && shell_->padInput && !comboLatched_, !vpadOn);
+        space_->Pad(sIn, padIn && !comboLatched_, !vpadOn);
         bigPicture = space_->BigPictureShown();
+      }
+      if (vpad_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
+        const auto& d = dongle_->session().device();
+        vpad_->SetGyroCalibration(d.gyroZero, d.gyroRot);
+        gyroCalSet_ = true;
+        Log(std::format("gyroscope calibration: zero {} {} {}, one turn a second {} {} {}", d.gyroZero[0], d.gyroZero[1],
+                        d.gyroZero[2], d.gyroRot[0], d.gyroRot[1], d.gyroRot[2]));
       }
       if (vpadWanted_ && vpad_) {
         // (Second espace: only Big Picture shown on the pad gets it; Steam
@@ -1781,7 +1806,7 @@ void Controller::OnInput(const drc::InputState& s) {
           n.lx = n.ly = n.rx = n.ry = 0;
           vpad_->Update(n, 0);
         } else {
-          vpad_->Update(s, comboLatched_ ? combo : 0);
+          vpad_->Update(sIn, comboLatched_ ? combo : 0);
         }
       }
       prevHeld_ = held;

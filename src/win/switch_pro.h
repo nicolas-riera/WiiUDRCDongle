@@ -29,6 +29,9 @@ class SwitchPro : public UsbDevice {
 
   // GamePad state (thread-safe; buttons in drc::Button bits).
   void Update(const drc::InputState& s, uint32_t suppressedButtons);
+  // The pad's gyroscope calibration (its EEPROM): raw value at rest, and the
+  // raw value of one turn a second, per axis (roll, yaw, pitch).
+  void SetGyroCalibration(const int32_t zero[3], const int32_t turn[3]);
   std::function<void(bool on)> onRumble;
 
   // UsbDevice
@@ -51,6 +54,7 @@ class SwitchPro : public UsbDevice {
   std::mutex mutex_;
   drc::InputState state_;
   uint32_t suppressed_ = 0;
+  int32_t gyroZero_[3]{}, gyroTurn_[3]{};  // (turn 0: no calibration, no gyroscope)
   uint8_t timer_ = 0;
   bool rumbleOn_ = false;
   std::array<uint8_t, 0x10000> spi_{};

@@ -67,6 +67,7 @@ struct SpaceRun {
   long minimized = 0;    // times it minimized itself
   std::vector<std::wstring> more;  // programs it started with a window (their files: icons)
   bool splash = false;   // only a start-up splash so far (still loading)
+  int fromBigPicture = 0;  // a game started from Big Picture (that app's id)
 };
 
 struct BatteryPoint {
@@ -302,6 +303,7 @@ class Shell {
   void SpaceRevealIfReady();
   void SpaceSwitchTo(int id);
   std::vector<int> spaceRecent_;   // apps shown, most recent first
+  std::vector<int> spaceGamesSeen_;  // games from Big Picture already brought to the pad
   bool SpaceOverApp() const;       // the list drawn over an open app (live, blurred)
   void DrawSpaceLaunch(ui::Canvas& c);
   bool SpaceRevealing() const;
@@ -374,6 +376,12 @@ class Shell {
   uint64_t screenUnderSeq_ = 0;
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
+  // The duplicated screen / an app has the pad's buttons and touch: whatever
+  // animates over it (a battery alert, the status bar, a toast) never takes
+  // them (A on a low battery alert opened the menu).
+  bool ScreenHasInput() const {
+    return ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) && !Popup() && !asleep_;
+  }
   bool ShowingScreen() const {
     return ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) && !Popup() && !asleep_ &&
            !fadeAt_ && !OverlayAnimating();
