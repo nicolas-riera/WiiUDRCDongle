@@ -542,6 +542,7 @@ std::wstring Folded(const wchar_t* s) {
 ULONGLONG g_quietUntil = 0;
 bool g_quietArmed = false;  // quiet while the host's claim is pending
 std::set<HWND> g_attachVisible;
+std::set<HWND> g_attachAll;  // the program's top-level windows when the host joined it
 bool Quiet() {
   space::Shared* sh = g_sh;
   if (!sh || sh->mode != space::Mode::Claim) return false;
@@ -660,9 +661,15 @@ void MaybeClaimOnShow(HWND h) {
   wchar_t title[128] = {};
   GetWindowTextW(h, title, 128);
   if (!Eligible((DWORD)GetWindowLongW(h, GWL_STYLE), (DWORD)GetWindowLongW(h, GWL_EXSTYLE), r.right - r.left,
-                r.bottom - r.top) ||
-      !ClaimArmed(title, true))
+                r.bottom - r.top))
     return;
+  // A window the user has open on the PC is never taken (a single-instance
+  // program asked again only brings its own window forward: VRCX).
+  {
+    std::lock_guard l(g_mu);
+    if (g_attachVisible.count(h) || g_pcShown.count(h)) return;
+  }
+  if (!ClaimArmed(title, true)) return;
   Adopt(h);
 }
 
@@ -803,6 +810,14 @@ Managed* MainManaged(HWND h) {  // the program's own calls about a non-popup pad
   return m;
 }
 
+// A show / hide of a PC window left undone (quiet period): the program is
+// told the window is as it was. It believed it shown and never showed it
+// again (SDL marks a window shown whatever happens: Steam's library could no
+// longer be opened after Big Picture closed).
+void KeptAsWas(HWND h, bool visible) {
+  PostMessageW(h, WM_SHOWWINDOW, visible ? TRUE : FALSE, 0);
+}
+
 BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UINT f) {
   if (!g_sh || t_internal) return oSetWindowPos(h, after, x, y, cx, cy, f);
   if (f & SWP_SHOWWINDOW) MaybeClaimOnShow(h);
@@ -816,6 +831,8 @@ BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UIN
     if (popup) f |= SWP_NOACTIVATE;
     else if (ForeignPad(h)) f |= SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE;
     else if (Quiet() && (f & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) && IsTopLevel(h)) {
+      const bool visible = IsWindowVisible(h) != FALSE;
+      if ((f & SWP_SHOWWINDOW) ? !visible : visible) KeptAsWas(h, visible);
       f &= ~(SWP_SHOWWINDOW | SWP_HIDEWINDOW);
       f |= SWP_NOACTIVATE | SWP_NOZORDER;
     }
@@ -907,6 +924,7 @@ BOOL WINAPI HkShowWindow(HWND h, int cmd) {
     }
     if (cmd == SW_HIDE ? was : !was) {
       HookLog("hook: PC window %p kept %s", (void*)h, was ? "shown" : "hidden");
+      KeptAsWas(h, was);
       return was ? TRUE : FALSE;
     }
   }
@@ -921,7 +939,11 @@ BOOL WINAPI HkShowWindowAsync(HWND h, int cmd) {
       ours = Find(h) != nullptr;
     }
     if (ours || ForeignPad(h)) return oShowWindowAsync(h, RealShowCmd(cmd));
-    if (Quiet() && IsTopLevel(h)) return TRUE;
+    if (Quiet() && IsTopLevel(h)) {
+      const bool visible = IsWindowVisible(h) != FALSE;
+      if ((cmd == SW_HIDE) == visible) KeptAsWas(h, visible);
+      return TRUE;
+    }
   }
   return oShowWindowAsync(h, cmd);
 }
@@ -1640,6 +1662,28 @@ void SetHideMode(HWND h, uint32_t mode) {
 // Its windows are the PC's again (not cloaked, its own extended style, its
 // placement as it believes it, still hidden), it is no longer managed, and
 // what it does from now on is left alone (claim mode with nothing claimed).
+// One window given back to the PC: not cloaked, its own extended style, its
+// placement as it believes it; `hide`: hidden first (a window the program
+// had in the background, in its tray, before the pad took it).
+void GiveBack(const Managed& w, bool hide) {
+  if (!IsWindow(w.h)) return;
+  ++t_internal;
+  if (hide) oShowWindow(w.h, SW_HIDE);
+  const bool visible = IsWindowVisible(w.h) != FALSE;
+  if (!w.popup && w.virtValid) {
+    WINDOWPLACEMENT wp = w.virt;
+    wp.length = sizeof wp;
+    wp.flags = 0;
+    wp.showCmd = visible ? SW_SHOWNOACTIVATE : SW_HIDE;
+    oSetWindowPlacement(w.h, &wp);
+  }
+  const DWORD ex = w.origKnown ? w.origEx : ((DWORD)GetWindowLongW(w.h, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW);
+  oNtSetWindowLongPtr(w.h, GWL_EXSTYLE, (LONG_PTR)(ex & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT)), FALSE);
+  BOOL off = FALSE;
+  DwmSetWindowAttribute(w.h, DWMWA_CLOAK, &off, sizeof off);
+  --t_internal;
+}
+
 void DetachAll() {
   space::Shared* sh = g_sh;
   if (!sh) return;
@@ -1656,23 +1700,7 @@ void DetachAll() {
     g_quietArmed = false;
     g_quietUntil = 0;
   }
-  ++t_internal;
-  for (auto& w : wins) {
-    if (!IsWindow(w.h)) continue;
-    const bool visible = IsWindowVisible(w.h) != FALSE;
-    if (!w.popup && w.virtValid) {
-      WINDOWPLACEMENT wp = w.virt;
-      wp.length = sizeof wp;
-      wp.flags = 0;
-      wp.showCmd = visible ? SW_SHOWNOACTIVATE : SW_HIDE;
-      oSetWindowPlacement(w.h, &wp);
-    }
-    const DWORD ex = w.origKnown ? w.origEx : ((DWORD)GetWindowLongW(w.h, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW);
-    oNtSetWindowLongPtr(w.h, GWL_EXSTYLE, (LONG_PTR)(ex & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT)), FALSE);
-    BOOL off = FALSE;
-    DwmSetWindowAttribute(w.h, DWMWA_CLOAK, &off, sizeof off);
-  }
-  --t_internal;
+  for (auto& w : wins) GiveBack(w, false);
   HookLog("hook: detached (%zu windows given back to the PC)", wins.size());
   PublishWindows();
 }
@@ -1694,11 +1722,35 @@ void Dispatch(const space::InputEvent& e) {
   if (e.type == space::InputType::Release) {
     g_quietArmed = false;
     g_quietUntil = GetTickCount64() + 8000;
+    // Windows opened for the pad are closed; one the program already had
+    // (hidden in its tray) goes back to the PC as it was, hidden.
     std::vector<HWND> tops;
+    std::vector<Managed> back;
     {
       std::lock_guard l(g_mu);
-      for (auto& w : g_wins)
-        if (!w.popup) tops.push_back(w.h);
+      for (auto it = g_wins.begin(); it != g_wins.end();) {
+        bool had = g_attachAll.count(it->h) != 0;
+        if (had) {
+          back.push_back(*it);
+          if (g_main == it->h) g_main = nullptr;
+          it = g_wins.erase(it);
+          continue;
+        }
+        if (!it->popup) tops.push_back(it->h);
+        ++it;
+      }
+      if (!back.empty() && !g_main) ChooseMain();
+    }
+    for (auto& w : back) GiveBack(w, true);
+    if (!back.empty()) {
+      HookLog("hook: %zu window(s) it had before given back to the PC", back.size());
+      PublishWindows();
+      bool anyMain;
+      {
+        std::lock_guard l(g_mu);
+        anyMain = std::any_of(g_wins.begin(), g_wins.end(), [](auto& w) { return !w.popup; });
+      }
+      if (!anyMain) InterlockedExchange(&g_sh->closed, 1);
     }
     for (HWND h : tops) PostMessageW(h, WM_CLOSE, 0, 0);
     return;
@@ -1973,10 +2025,9 @@ void HookExistingThreads() {
         DWORD tid = GetWindowThreadProcessId(h, &pid);
         if (pid == GetCurrentProcessId()) {
           HookThread(tid);
-          if (IsWindowVisible(h)) {
-            std::lock_guard l(g_mu);
-            if (!Find(h)) g_pcShown.insert(h), g_attachVisible.insert(h);
-          }
+          std::lock_guard l(g_mu);
+          g_attachAll.insert(h);
+          if (IsWindowVisible(h) && !Find(h)) g_pcShown.insert(h), g_attachVisible.insert(h);
         }
         return TRUE;
       },

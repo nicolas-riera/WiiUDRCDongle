@@ -147,6 +147,15 @@ int wmain(int argc, wchar_t** argv) {
     printf("  log: %s\n", v.sh->log);
     return 0;
   }
+  if (argc == 3 && !wcscmp(argv[1], L"--release")) {  // --release PID: its pad windows given back to the PC (Detach)
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    space::InputEvent e{space::InputType::Detach};
+    v.Send(e);
+    Sleep(500);
+    printf("  log: %s\n", v.sh->log);
+    return 0;
+  }
   if (argc == 5 && !wcscmp(argv[1], L"--tap")) {  // --tap PID X Y: a click in a hooked program's main window
     space::SharedView v;
     if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;

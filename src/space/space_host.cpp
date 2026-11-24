@@ -583,6 +583,13 @@ void Host::Watch() {
             }
           }
         }
+        // Only the PC's running instances left (what was started for the pad
+        // handed its command line to them and quit): they get a few seconds
+        // to open a window for the pad.
+        const bool onlyClaims = a.claimSince && !a.starting && !a.procs.empty() &&
+                                std::all_of(a.procs.begin(), a.procs.end(), [](auto& p) { return p->claim; });
+        if (!onlyClaims) a.aloneSince = 0;
+        else if (!a.aloneSince) a.aloneSince = now;
         // Programs gone.
         for (auto pi = a.procs.begin(); pi != a.procs.end();) {
           Proc& p = **pi;
@@ -590,11 +597,12 @@ void Host::Watch() {
           // A program of the PC's whose pad window closed, or that never got one.
           bool done = p.claim && p.v.sh &&
                       ((p.v.sh->closed && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.sawWindow) ||
-                       (!a.bigPicture && p.v.sh->windowCount == 0 && now > p.v.sh->claimUntil && a.claimSince &&
-                        now - a.claimSince > 20000));
+                       (!a.bigPicture && p.v.sh->windowCount == 0 && a.claimSince &&
+                        ((now > p.v.sh->claimUntil && now - a.claimSince > 20000) ||
+                         (a.aloneSince && now - a.aloneSince > 4000))));
           if (dead || done) {
             Log(std::format("space: pid {} of {} {}", p.pid, Narrow(a.name), dead ? "ended" : "left"));
-            if (done && !dead && p.v.sh) p.v.sh->adoptChildren = 0;
+            if (done && !dead && p.v.sh) p.v.sh->adoptChildren = 0, p.v.sh->claimUntil = 0;
             p.v.Close();
             if (p.h) CloseHandle(p.h);
             pi = a.procs.erase(pi);
@@ -656,7 +664,8 @@ void Host::Watch() {
                                      L"s'ouvrir sur le GamePad."
                     : a.steamGame  ? L"Le jeu ne s'est pas lancé."
                     : a.bigPicture ? L"Big Picture ne s'est pas ouvert."
-                    : a.claimSince ? L"Cette appli est déjà ouverte sur le PC et ne sait pas ouvrir une autre fenêtre."
+                    : a.claimSince ? a.name + L" est déjà ouvert sur le PC et ne sait pas ouvrir une deuxième fenêtre : "
+                                             L"ferme-le sur le PC pour l'ouvrir sur le GamePad."
                                    : L"L'appli s'est fermée sans s'afficher.";
         if (!a.error.empty()) errors_.push_back({a.id, a.error});
         if (ended) {

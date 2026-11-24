@@ -83,6 +83,7 @@ class Host {
     std::wstring error;      // could not start: dropped, the user told
     HWND window = nullptr;  // shown on the pad
     ULONGLONG started = 0, claimSince = 0, closeAt = 0;
+    ULONGLONG aloneSince = 0;  // only the PC's instances left (claim mode) since
     bool closing = false;
     bool starting = false;  // its programs being started / joined (launch thread)
     long minimized = 0;  // (sum of its programs' minimizedSeq)
