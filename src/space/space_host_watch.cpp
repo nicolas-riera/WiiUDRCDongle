@@ -130,12 +130,13 @@ void Host::Watch() {
                                 std::all_of(a.procs.begin(), a.procs.end(), [](auto& p) { return p->claim; });
         if (!onlyClaims) a.aloneSince = 0;
         else if (!a.aloneSince) a.aloneSince = now;
-        // Big Picture quit from its own menu: Steam only hides its window
-        // (the pad showed black for long, the app stayed in the list). Its
-        // window hidden 3 s with none of its games running: it has ended.
-        const bool bpQuit = a.bigPicture && a.sawWindow && !a.closing && a.noWindowSince &&
-                            now - a.noWindowSince > 3000 &&
+        // Big Picture quit from its own menu: Steam hides its window (a game
+        // starting only minimizes it; we only cloak it): the moment its shown
+        // window goes hidden, with none of its games running, it has ended
+        // (the pad showed black for long and the app stayed listed open).
+        const bool bpQuit = a.bigPicture && !a.closing && a.window && IsWindow(a.window) && !IsWindowVisible(a.window) &&
                             std::none_of(apps_.begin(), apps_.end(), [&](auto& g) { return g->fromBigPicture == a.id; });
+        if (bpQuit) Log("space: Big Picture closed from its own menu (Steam hid its window)");
         // Programs gone.
         for (auto pi = a.procs.begin(); pi != a.procs.end();) {
           Proc& p = **pi;
@@ -188,7 +189,6 @@ void Host::Watch() {
           changed = true;
         }
         if (w) a.sawWindow = true;
-        if (a.bigPicture) a.noWindowSince = w ? 0 : a.noWindowSince ? a.noWindowSince : now;
         if (w != a.window) {
           a.window = w;
           changed = true;
