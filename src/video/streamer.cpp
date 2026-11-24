@@ -221,6 +221,7 @@ void Streamer::Run() {
   uint64_t lastReqCount = session_.idrRequests;
   int64_t stallStart = 0, lastReq = 0;
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
+  int64_t radioBusyAt = 0;  // last tick with a long radio queue (no forced reconnection then)
   // Send phase moved while the pad refuses frames (see the stall handling).
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
   bool sweeping = false;  // the send phase moves (stall)
@@ -457,8 +458,15 @@ void Streamer::Run() {
     // unless it refused frames for 10 s there too (after the dongle restarted
     // under a pad still on: 17 s, 2026-11-23 18:00:04), twice at most until it
     // decodes; at most every 10 s.
+    // Nor while the radio is congested (the 5 GHz band busy: a phone
+    // downloading): the pad is refusing late frames then, not stuck, and each
+    // reconnection showed its connection error and started over (a loop of a
+    // few frames, freeze, error, 2026-11-24 23:03-23:05): only once the
+    // radio has been clear for 3 s and it still refuses.
+    if (session_.TxDelayUs() >= 3000) radioBusyAt = tick;
     const bool kickEarly = frameNo <= 1200;
     if (knobs.kick && stallStart && tick - stallStart > freq * 10 &&
+        (tick - radioBusyAt > freq * 3 || tick - stallStart > freq * 60) &&  // (a minute: whatever the radio)
         (!kickEarly || earlyKicks < 2) && GetTickCount64() - lastKickMs_ > 10000) {
       lastKickMs_ = GetTickCount64();
       if (kickEarly) ++earlyKicks;
