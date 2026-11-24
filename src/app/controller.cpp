@@ -902,13 +902,26 @@ void Controller::PadOffForPc(bool wakeAfter) {
 void Controller::OnSystemSuspend() {
   if (status_.pad == PadState::Connected && !emuPad_) padWasOn_ = true;
   PadOffForPc(false);
+  // The chip does not keep its state through sleep / hibernation (it comes
+  // back running its boot ROM, firmware and access point gone, while the old
+  // handle still accepts transfers): close it now, start it again at resume.
+  if (dongle_) {
+    Log("Windows going to sleep: dongle closed");
+    CloseDongle(DongleState::Starting);
+    if (worker_.joinable()) worker_.join();
+  }
 }
 
 void Controller::OnSystemResume() {
-  if (!padWasOn_) return;
+  Log("Windows back from sleep: starting the dongle again");
+  if (dongle_) {  // (the suspend notice was missed)
+    CloseDongle(DongleState::Starting);
+    if (worker_.joinable()) worker_.join();
+  }
+  if (padWasOn_) wakeWhenReady_ = true;  // (MaybeWakeAtStart, once it is up)
   padWasOn_ = false;
-  if (CanWakePad()) WakePad();
-  else wakeWhenReady_ = true;  // the dongle restarts after sleep
+  // Through the hotplug path: the dongle may not be enumerated yet.
+  SetTimer(hwnd_, kTimerHotplug, 1500, nullptr);
 }
 
 void Controller::SetPcLocked(bool locked) {
