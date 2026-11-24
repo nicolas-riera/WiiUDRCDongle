@@ -28,6 +28,7 @@ Host::~Host() {
   }
   for (auto& a : apps_)
     for (auto& p : a->procs) {
+      if (p->v.sh) p->v.sh->focusHwnd = 0;
       p->v.Close();
       if (p->h) CloseHandle(p->h);
     }

@@ -256,6 +256,7 @@ void Host::Watch() {
           if (a.id == shown_) showGone = true;
           if (steamTarget_ == a.id) steamTarget_ = 0;
           for (auto& p : a.procs) {
+            if (p->v.sh) p->v.sh->focusHwnd = 0;  // (Steam's interface: its own foreground again)
             p->v.Close();
             if (p->h) CloseHandle(p->h);
           }
@@ -369,6 +370,14 @@ void Host::Watch() {
         steam_->v.sh->focusHwnd = f;
         steam_->v.sh->muteVirtualPad = controllerWanted_ && !steamShown ? 1 : 0;
       }
+      // Steam's interface too (steamwebhelper, Big Picture's program): its
+      // overlay takes the controller's navigation only while its game's
+      // window is the foreground one (it opened and closed, but took no
+      // input, 2026-11-24 23:14).
+      for (auto& a : apps_)
+        if (a->bigPicture)
+          for (auto& p : a->procs)
+            if (p->v.sh) p->v.sh->focusHwnd = (uint64_t)(uintptr_t)focus;
     }
     if (changed && onChanged) onChanged();
   }
