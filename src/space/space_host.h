@@ -6,6 +6,8 @@
 // passes the pad's input to it. Their windows never show on the PC.
 #include <windows.h>
 
+#include <set>
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -57,6 +59,9 @@ class Host {
   // Controller state (forApp false: released). `keys`: Big Picture gets its
   // keyboard controls from it (no virtual controller for Steam).
   void Pad(const drc::InputState& s, bool forApp, bool keys = true);
+  // The programs started for the pad (not the PC's programs joined in claim
+  // mode): their sound goes to the pad.
+  std::set<DWORD> PadPrograms() const;
   bool BigPictureOpen() const;  // Big Picture (or a Steam game) runs for the pad
   bool BigPictureShown();       // ... and is what the pad shows (Steam gives it the controller)
   void Key(UINT vk, bool down, wchar_t ch = 0);

@@ -19,6 +19,8 @@ class AudioLoopback {
  public:
   using Logger = std::function<void(const std::string&)>;
   explicit AudioLoopback(Logger log) : log_(std::move(log)) {}
+  // A PC device a previous run muted and never gave back: unmuted (at start).
+  static void RestoreLeftMuted(Logger log);
   ~AudioLoopback() { Stop(); }
 
   void Start();

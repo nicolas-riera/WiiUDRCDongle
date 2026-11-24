@@ -943,6 +943,15 @@ bool Host::ShownIsBigPicture() {
   return false;
 }
 
+std::set<DWORD> Host::PadPrograms() const {
+  std::lock_guard l(mu_);
+  std::set<DWORD> v;
+  for (auto& a : apps_)
+    for (auto& p : a->procs)
+      if (!p->claim && p->h && WaitForSingleObject(p->h, 0) == WAIT_TIMEOUT) v.insert(p->pid);
+  return v;
+}
+
 bool Host::BigPictureOpen() const {
   std::lock_guard l(mu_);
   return std::any_of(apps_.begin(), apps_.end(),

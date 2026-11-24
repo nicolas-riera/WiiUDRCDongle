@@ -1,0 +1,227 @@
+#include "space/app_volume.h"
+
+#include <audiopolicy.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+
+namespace space {
+namespace {
+
+constexpr wchar_t kKey[] = L"Software\\WiiUDRCDongle\\PadAudio";
+
+void Note(const std::wstring& id, float volume) {
+  DWORD bits;
+  memcpy(&bits, &volume, 4);
+  RegSetKeyValueW(HKEY_CURRENT_USER, kKey, id.c_str(), REG_DWORD, &bits, sizeof bits);
+}
+void Forget(const std::wstring& id) { RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, id.c_str()); }
+
+std::map<std::wstring, float> Noted() {
+  std::map<std::wstring, float> m;
+  HKEY k;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return m;
+  for (DWORD i = 0;; ++i) {
+    wchar_t name[2048];
+    DWORD n = 2048, type = 0, bits = 0, size = sizeof bits;
+    if (RegEnumValueW(k, i, name, &n, nullptr, &type, (BYTE*)&bits, &size) != ERROR_SUCCESS) break;
+    if (type != REG_DWORD) continue;
+    float v;
+    memcpy(&v, &bits, 4);
+    m[name] = v;
+  }
+  RegCloseKey(k);
+  return m;
+}
+
+// New sessions, as they are created (before they play): the captures stay
+// silent until they are turned down.
+struct Notifier : IAudioSessionNotification {
+  AppVolume* owner;
+  LONG refs = 1;
+  explicit Notifier(AppVolume* o) : owner(o) {}
+  STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+    if (id == __uuidof(IUnknown) || id == __uuidof(IAudioSessionNotification)) {
+      *out = (IAudioSessionNotification*)this;
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs); }
+  STDMETHODIMP_(ULONG) Release() override {
+    LONG n = InterlockedDecrement(&refs);
+    if (!n) delete this;
+    return n;
+  }
+  STDMETHODIMP OnSessionCreated(IAudioSessionControl*) override {
+    owner->SessionCreated();
+    return S_OK;
+  }
+};
+
+std::string Narrow(const std::wstring& w) {
+  std::string s;
+  for (wchar_t c : w) s += c < 128 ? (char)c : '?';
+  return s;
+}
+
+}  // namespace
+
+AppVolume::AppVolume(Logger log) : log_(std::move(log)) {
+  lowered_ = Noted();  // (left by a run that ended without putting them back)
+  wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  thread_ = std::thread(&AppVolume::Run, this);
+}
+
+void AppVolume::Stop() {
+  stop_ = true;
+  SetEvent(wake_);
+  if (thread_.joinable()) thread_.join();
+  if (wake_) CloseHandle(wake_);
+  wake_ = nullptr;
+}
+
+void AppVolume::SetPrograms(const std::set<DWORD>& pids) {
+  {
+    std::lock_guard l(mutex_);
+    if (pids == pids_) return;
+    pids_ = pids;
+  }
+  SetEvent(wake_);
+}
+
+void AppVolume::SessionCreated() {
+  confirmed_ = false;
+  dirty_ = true;
+  SetEvent(wake_);
+}
+
+void AppVolume::Run() {
+  SetThreadDescription(GetCurrentThread(), L"space-volume");
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  // Told of every new session on every playback device (devices that come
+  // later: seen at the next start).
+  std::vector<std::pair<ComPtr<IAudioSessionManager2>, Notifier*>> watched;
+  {
+    ComPtr<IMMDeviceEnumerator> en;
+    ComPtr<IMMDeviceCollection> devs;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+        SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devs))) {
+      UINT nd = 0;
+      devs->GetCount(&nd);
+      for (UINT d = 0; d < nd; ++d) {
+        ComPtr<IMMDevice> dev;
+        ComPtr<IAudioSessionManager2> mgr;
+        ComPtr<IAudioSessionEnumerator> first;  // (notifications start once sessions were enumerated)
+        if (FAILED(devs->Item(d, &dev)) ||
+            FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)mgr.GetAddressOf())))
+          continue;
+        mgr->GetSessionEnumerator(&first);
+        auto* n = new Notifier(this);
+        if (SUCCEEDED(mgr->RegisterSessionNotification(n))) watched.push_back({mgr, n});
+        else n->Release();
+      }
+    }
+  }
+  while (!stop_) {
+    Pass(false);
+    WaitForSingleObject(wake_, 300);
+  }
+  Pass(true);  // (everything put back)
+  for (auto& [mgr, n] : watched) {
+    mgr->UnregisterSessionNotification(n);
+    n->Release();
+  }
+  watched.clear();
+  CoUninitialize();
+}
+
+// Every session of every playback device: a pad program's turned down, one
+// turned down before (now on the PC, or seen again after a run that ended)
+// put back.
+void AppVolume::Pass(bool finalPass) {
+  std::set<DWORD> pids;
+  {
+    std::lock_guard l(mutex_);
+    if (!finalPass) pids = pids_;
+  }
+  const bool wasDirty = dirty_.exchange(false);
+  if (pids.empty() && lowered_.empty()) {
+    confirmed_ = !dirty_;
+    return;
+  }
+  (void)wasDirty;
+  bool allLow = true;
+  ComPtr<IMMDeviceEnumerator> en;
+  ComPtr<IMMDeviceCollection> devs;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) ||
+      FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devs))) {
+    confirmed_ = false;
+    dirty_ = true;
+    return;
+  }
+  UINT nd = 0;
+  devs->GetCount(&nd);
+  std::set<std::wstring> stillLow;  // identifiers of pad sessions kept down this pass
+  std::vector<std::pair<std::wstring, ComPtr<ISimpleAudioVolume>>> toRestore;
+  for (UINT d = 0; d < nd; ++d) {
+    ComPtr<IMMDevice> dev;
+    ComPtr<IAudioSessionManager2> mgr;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    if (FAILED(devs->Item(d, &dev)) ||
+        FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)mgr.GetAddressOf())) ||
+        FAILED(mgr->GetSessionEnumerator(&sessions)))
+      continue;
+    int ns = 0;
+    sessions->GetCount(&ns);
+    for (int i = 0; i < ns; ++i) {
+      ComPtr<IAudioSessionControl> ctl;
+      ComPtr<IAudioSessionControl2> ctl2;
+      ComPtr<ISimpleAudioVolume> vol;
+      if (FAILED(sessions->GetSession(i, &ctl)) || FAILED(ctl.As(&ctl2)) || FAILED(ctl.As(&vol))) continue;
+      DWORD pid = 0;
+      ctl2->GetProcessId(&pid);
+      LPWSTR raw = nullptr;
+      if (FAILED(ctl2->GetSessionIdentifier(&raw)) || !raw) continue;
+      const std::wstring id = raw;
+      CoTaskMemFree(raw);
+      float v = 1;
+      vol->GetMasterVolume(&v);
+      if (pid && pids.count(pid)) {
+        stillLow.insert(id);
+        if (!lowered_.count(id)) {
+          lowered_[id] = v;
+          Note(id, v);
+          Log(std::format("son des applis : programme {} baissé sur le PC (volume {:.2f})", pid, v));
+        }
+        // (again if the program set its own volume)
+        if (std::fabs(v - kLow) > kLow * 0.01f && FAILED(vol->SetMasterVolume(kLow, nullptr))) allLow = false;
+      } else if (lowered_.count(id)) {
+        toRestore.push_back({id, vol});
+      }
+    }
+  }
+  // Turned down before and no longer for the pad: put back (unless the same
+  // program still plays for the pad from another process).
+  for (auto& [id, vol] : toRestore) {
+    if (stillLow.count(id)) continue;
+    vol->SetMasterVolume(lowered_[id], nullptr);
+    Log(std::format("son des applis : volume rendu au PC ({:.2f}) pour {}", lowered_[id], Narrow(id).substr(0, 120)));
+    Forget(id);
+    lowered_.erase(id);
+  }
+  // A pad program gone (its sessions with it): noted until its session is
+  // seen again on the PC (Windows keeps the low volume for the next run).
+  // Confirmed unless a session appeared during this pass.
+  confirmed_ = allLow && !dirty_;
+}
+
+}  // namespace space

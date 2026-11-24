@@ -5,6 +5,7 @@
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"
+#include "space/app_audio.h"
 #include "space/space_host.h"
 #include "ui/assets.h"
 #include "ui/wiisound.h"
@@ -306,6 +307,7 @@ class Controller {
   // Second espace: apps started on the pad (space::Host), the Start menu's
   // programs (loaded on a thread of their own), their icons (idem, cached).
   std::unique_ptr<space::Host> space_;
+  std::unique_ptr<space::AppAudio> spaceAudio_;  // its programs' sound, to the pad
   std::vector<space::CatalogItem> catalog_;  // UI thread
   std::thread catalogThread_;
   std::mutex catalogMutex_;

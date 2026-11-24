@@ -98,6 +98,9 @@ add_executable(WiiUDRCDongle WIN32
   src/win/camera_host.cpp
   src/win/camera_decoder.cpp
   src/space/space_host.cpp
+  src/space/app_audio.cpp
+  src/space/app_volume.cpp
+  src/win/pcm_fifo.cpp
   src/space/catalog.cpp
   src/space/window_capture.cpp
 )
@@ -151,6 +154,10 @@ target_link_libraries(space_hook PRIVATE minhook dwmapi comctl32 user32)
 add_executable(sndtest tools/sndtest.cpp)
 target_include_directories(sndtest PRIVATE src)
 target_link_libraries(sndtest PRIVATE ui)
+add_executable(apltest tools/apltest.cpp)
+add_executable(appaudiotest tools/appaudiotest.cpp src/space/app_audio.cpp src/space/app_volume.cpp src/win/pcm_fifo.cpp)
+target_include_directories(appaudiotest PRIVATE src)
+target_compile_features(appaudiotest PRIVATE cxx_std_20)
 
 add_executable(space_proto tools/space_proto.cpp)
 target_include_directories(space_proto PRIVATE src)

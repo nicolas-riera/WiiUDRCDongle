@@ -25,6 +25,40 @@ constexpr size_t kMax = 48 * 120 * 2;    // above 120 ms (stall): drop back to t
 constexpr size_t kCap = 48 * 250 * 2;
 }  // namespace
 
+// The PC device this app muted (while the pad plays the PC's sound): noted
+// in the registry until its sound is given back, so a run that ended without
+// giving it back (crash, killed) gives it back at the next start.
+namespace {
+constexpr wchar_t kKey[] = L"Software\\WiiUDRCDongle";
+constexpr wchar_t kValue[] = L"PcMutedDevice";
+void NoteMuted(const std::wstring& id) {
+  if (id.empty())
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, kValue);
+  else
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, kValue, REG_SZ, id.c_str(), (DWORD)((id.size() + 1) * sizeof(wchar_t)));
+}
+}  // namespace
+
+void AudioLoopback::RestoreLeftMuted(Logger log) {
+  wchar_t id[512] = {};
+  DWORD n = sizeof id;
+  if (RegGetValueW(HKEY_CURRENT_USER, kKey, kValue, RRF_RT_REG_SZ, nullptr, id, &n) != ERROR_SUCCESS || !id[0]) return;
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  {
+    ComPtr<IMMDeviceEnumerator> en;
+    ComPtr<IMMDevice> dev;
+    ComPtr<IAudioEndpointVolume> vol;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+        SUCCEEDED(en->GetDevice(id, &dev)) &&
+        SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)vol.GetAddressOf()))) {
+      vol->SetMute(FALSE, nullptr);
+      if (log) log("son du PC : rendu (coupé par une session précédente qui ne l'avait pas rendu)");
+    }
+  }
+  CoUninitialize();
+  NoteMuted(L"");
+}
+
 void AudioLoopback::Start() {
   if (thread_.joinable()) return;
   stop_ = false;
@@ -120,8 +154,12 @@ void AudioLoopback::Run() {
           vol->GetMute(&m);
           wasMuted_ = m != FALSE;
           vol->SetMute(TRUE, nullptr);
+          if (!wasMuted_) NoteMuted(id);
+          Log(std::format("son du PC : coupé (le GamePad le joue){}", wasMuted_ ? ", il l'était déjà" : ""));
         } else {
           vol->SetMute(wasMuted_, nullptr);
+          NoteMuted(L"");
+          Log(std::format("son du PC : rendu{}", wasMuted_ ? " (coupé comme avant)" : ""));
         }
         muted_ = want;
       }
@@ -193,6 +231,8 @@ void AudioLoopback::Run() {
     client->Stop();
     if (vol && muted_) {
       vol->SetMute(wasMuted_, nullptr);
+      NoteMuted(L"");
+      Log(std::format("son du PC : rendu{}", wasMuted_ ? " (coupé comme avant)" : ""));
       muted_ = false;
     }
     CoTaskMemFree(fmt);

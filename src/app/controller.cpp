@@ -448,6 +448,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
   space_ = std::make_unique<space::Host>([this](const std::string& s) { Log(s); });
+  spaceAudio_ = std::make_unique<space::AppAudio>([this](const std::string& s) { Log(s); });
   space_->onChanged = [this] { Post(kMsgSpace); };
   catalogThread_ = std::thread([this] {
     SetThreadDescription(GetCurrentThread(), L"space-catalog");
@@ -475,6 +476,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   animThread_ = std::thread(&Controller::AnimClock, this);
   // Created once: the GamePad audio thread reads it.
   pcAudio_ = std::make_unique<win::AudioLoopback>([this](const std::string& s) { Log(s); });
+  win::AudioLoopback::RestoreLeftMuted([this](const std::string& s) { Log(s); });
   vpad_ = std::make_unique<win::SwitchPro>();
   vpad_->onRumble = [this](bool on) {
     rumble_ = on;
@@ -553,6 +555,8 @@ void Controller::Shutdown() {
   StopDuplicate();
   // The Second espace's apps are closed with the app (their windows put back
   // where they believe they are; what does not close is ended).
+  // (their volumes on the PC put back while their sessions still exist)
+  if (spaceAudio_) spaceAudio_->Stop();
   if (space_) {
     spaceActive_ = false;
     space_->CloseAll(true);
@@ -642,6 +646,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       }
       if (shell_) shell_->SpaceChanged();
       if (spaceActive_ && space_) SetVirtualPad(space_->BigPictureOpen());
+      if (space_ && spaceAudio_) spaceAudio_->SetPrograms(space_->PadPrograms());
       Changed();
       break;
     case kMsgSpaceIcons:
@@ -1249,6 +1254,7 @@ void Controller::OnPadConnected() {
     }
     if (!any) memset(o, 0, n * 4);
     if (pcAudio_ && duplicating_ && pcAudio_->MixInto(o, n)) any = true;
+    if (spaceAudio_ && spaceAudio_->MixInto(o, n)) any = true;  // (the Second espace's programs)
     if (MixChime(o, n, !any)) any = true;
     // Asleep: the sound fades out over ~0.8 s (not cut at once), and back in
     // over ~0.1 s on waking.
