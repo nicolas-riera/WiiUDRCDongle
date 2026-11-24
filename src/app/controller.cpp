@@ -268,7 +268,10 @@ void Controller::Start(const ui::WiiAssets& assets) {
     // controller is plugged once a screen is chosen (startDuplicate).
     Log(std::format("running mode: {}", (int)r));
     if (r != pad::Mode::Duplicate) StopDuplicate();
-    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_));
+    // (Second espace: while Big Picture runs, Steam gets the pad as a real
+    // controller)
+    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_) ||
+                  (r == pad::Mode::Space && space_ && space_->BigPictureOpen()));
     spaceActive_ = r == pad::Mode::Space;  // (its apps keep running otherwise: closed only when quit)
   };
   h.listScreens = [this] {
@@ -388,7 +391,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
   h.spaceRunning = [this] {
     std::vector<pad::SpaceRun> v;
     if (!space_) return v;
-    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more});
+    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more, a.splash});
     return v;
   };
   h.spaceLaunch = [this](int index) {
@@ -638,6 +641,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
         }
       }
       if (shell_) shell_->SpaceChanged();
+      if (spaceActive_ && space_) SetVirtualPad(space_->BigPictureOpen());
       Changed();
       break;
     case kMsgSpaceIcons:
@@ -1758,9 +1762,18 @@ void Controller::OnInput(const drc::InputState& s) {
       } else {
         prevTouch_ = s.touched;
       }
-      if (spaceActive_ && space_) space_->Pad(s, shell_ && shell_->padInput && !comboLatched_);
+      // Big Picture: the virtual controller once plugged, its keyboard
+      // controls until then.
+      const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
+      bool bigPicture = false;
+      if (spaceActive_ && space_) {
+        space_->Pad(s, shell_ && shell_->padInput && !comboLatched_, !vpadOn);
+        bigPicture = space_->BigPictureShown();
+      }
       if (vpadWanted_ && vpad_) {
-        if (!(shell_ && shell_->padInput)) {
+        // (Second espace: only Big Picture shown on the pad gets it; Steam
+        // drives the PC's mouse with it otherwise)
+        if (!(shell_ && shell_->padInput) || (spaceActive_ && !bigPicture)) {
           // The home menu or a popup has the buttons: the virtual controller
           // sees everything released.
           drc::InputState n = s;

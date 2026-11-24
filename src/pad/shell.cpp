@@ -1185,7 +1185,7 @@ void Shell::OnTouch(bool down, float x, float y) {
       if (dir) SpaceSetPage(spacePage_ + dir);
       if (spacePage_ != before)  // (the slide goes on from where the finger left it)
         spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * std::min(0.9f, std::abs(spaceDragDx_) / kW)),
-        spacePageTicks_ = (int)(EaseOut((NowMs() - spacePageAt_) / (float)kSpPageMs) * kSpaceCols);
+        spacePageTicks_ = (int)((NowMs() - spacePageAt_) / (float)kSpPageMs * (kSpaceCols - 1));
       spaceDragDx_ = 0;
       Render();
       return;
@@ -3269,7 +3269,8 @@ void Shell::SpaceChanged() {
     SpaceRun* r = find(spaceWaiting_);
     if (!r) {
       SetSpaceWaiting(0);
-    } else if (r->window) {
+    } else if (r->window && (!r->splash || NowMs() - spaceWaitAt_ > 15000)) {
+      // (a splash: the launch screen stays until the real window, 15 s at most)
       int id = spaceWaiting_;
       if (mode_ == Mode::Space && spacePicking_ && !Popup()) {
         // Its capture starts; the launch screen fades into it with its first
@@ -3438,6 +3439,15 @@ void Shell::SpaceMove(int dx, int dy) {
   }
 }
 
+// An open app picked from the list: the list (over the app behind it,
+// blurred) fades into it while the blur goes away; the app already behind
+// the list just comes back (the HOME Menu's closing sound).
+void Shell::SpaceSwitchTo(int id) {
+  host_.sound(id == spaceApp_ ? Sfx::HomeClose : Sfx::DecideApp);
+  Snapshot(zoomBg_);  // (the list as last drawn)
+  SpaceShowApp(id, {}, true);
+}
+
 void Shell::SpaceActivate(int id) {
   if (id >= kSpaceTile0 && id < kSpaceTile0 + kSpacePer) {
     int idx = spacePage_ * kSpacePer + (id - kSpaceTile0);
@@ -3450,8 +3460,7 @@ void Shell::SpaceActivate(int id) {
     }
     for (auto& r : spaceRuns_)  // on the pad already: shown
       if (r.icon == it.icon && r.window) {
-        host_.sound(Sfx::DecideApp);
-        SpaceShowApp(r.id, SpaceTileRect(id - kSpaceTile0));
+        SpaceSwitchTo(r.id);
         return;
       }
     host_.sound(Sfx::DecideApp);
@@ -3469,8 +3478,7 @@ void Shell::SpaceActivate(int id) {
   } else if (id == kSpaceBP) {
     for (auto& r : spaceRuns_)
       if (r.bigPicture && r.window) {
-        host_.sound(Sfx::DecideApp);
-        SpaceShowApp(r.id, kSpBP);
+        SpaceSwitchTo(r.id);
         return;
       }
     host_.sound(Sfx::DecideApp);
@@ -3495,8 +3503,7 @@ void Shell::SpaceActivate(int id) {
       Toast(r.name + L" n'a pas de fenêtre ouverte");
       return;
     }
-    host_.sound(Sfx::DecideApp);
-    SpaceShowApp(r.id, SpaceChip(i, std::min<int>((int)spaceRuns_.size(), 8)));
+    SpaceSwitchTo(r.id);
   } else if (id >= kSpaceRunX0 && id < kSpaceRunX0 + 8) {
     int i = id - kSpaceRunX0;
     if (i >= (int)spaceRuns_.size()) return;
@@ -3572,9 +3579,10 @@ void Shell::DrawSpace(Canvas& c) {
   rt_->PushAxisAlignedClip(kSpGrid, D2D1_ANTIALIAS_MODE_ALIASED);
   float k = spacePageAt_ ? EaseOut((now - spacePageAt_) / (float)kSpPageMs) : 1.f;
   if (spacePageAt_) {
-    // As the Wii U Menu: a scroll tick for each column of icons going by
-    // (the first at once, the last as the page settles).
-    const int due = k >= 1 ? kSpaceCols : std::min(kSpaceCols, 1 + (int)(k * kSpaceCols));
+    // As the Wii U Menu: a scroll tick for each column of icons going by,
+    // evenly through the slide (the first at once, the last as it settles).
+    const float t = (now - spacePageAt_) / (float)kSpPageMs;
+    const int due = t >= 1 ? kSpaceCols : std::min(kSpaceCols, 1 + (int)(t * (kSpaceCols - 1)));
     for (; spacePageTicks_ < due; ++spacePageTicks_) host_.sound(Sfx::PageScroll);
   }
   if (k >= 1) spacePageAt_ = 0;
@@ -3680,7 +3688,14 @@ bool Shell::DebugLaunch(const std::wstring& name) {
 // screen, as last drawn, fades into it. (Before anything is drawn: the new
 // picture must not show in the launch screen's background first.)
 void Shell::SpaceRevealIfReady() {
-  if (!spaceReadyAt_) return;
+  if (!spaceReadyAt_) {
+    // (only a splash so far: no news may come; its time runs out here)
+    if (spaceWaiting_ && NowMs() - spaceWaitAt_ > 15000) {
+      for (auto& r : spaceRuns_)
+        if (r.id == spaceWaiting_ && r.window && r.splash) SpaceChanged();
+    }
+    return;
+  }
   if (!spaceWaiting_ || mode_ != Mode::Space || !spacePicking_ || Popup()) {
     spaceReadyAt_ = 0;
     return;

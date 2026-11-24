@@ -127,8 +127,12 @@ std::wstring SteamExe() {
   wchar_t buf[MAX_PATH] = {};
   DWORD n = sizeof buf;
   if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe", RRF_RT_REG_SZ, nullptr, buf, &n) ==
-      ERROR_SUCCESS)
-    return buf;
+      ERROR_SUCCESS) {
+    std::wstring p = buf;  // (stored with forward slashes: the shell found no icon for it)
+    for (auto& ch : p)
+      if (ch == L'/') ch = L'\\';
+    return p;
+  }
   return L"C:\\Program Files (x86)\\Steam\\steam.exe";
 }
 
@@ -154,6 +158,7 @@ Host::~Host() {
   if (watch_.joinable()) watch_.join();
   cap_.Stop();
   std::lock_guard l(mu_);
+  if (steam_ && steam_->v.sh) steam_->v.sh->focusHwnd = 0;  // (Steam's own foreground again)
   for (auto& a : apps_)
     for (auto& p : a->procs) {
       p->v.Close();
@@ -480,6 +485,20 @@ std::vector<AppView> Host::Apps() const {
       if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
           std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())
         view.more.push_back(p->exe);
+    if (a->window && !a->bigPicture && !a->steamGame) {
+      // A splash (Google Earth's): no caption, not resizable, smaller than
+      // most of the screen. (The launch screen stays until the program's
+      // real window.)
+      const DWORD style = (DWORD)GetWindowLongW(a->window, GWL_STYLE);
+      RECT r{};
+      GetWindowRect(a->window, &r);
+      MONITORINFO mi{sizeof mi};
+      GetMonitorInfoW(MonitorFromWindow(a->window, MONITOR_DEFAULTTONEAREST), &mi);
+      const RECT& w = mi.rcWork;
+      const double area = (double)(r.right - r.left) * (r.bottom - r.top),
+                   screen = (double)(w.right - w.left) * (w.bottom - w.top);
+      view.splash = (style & WS_CAPTION) != WS_CAPTION && !(style & WS_THICKFRAME) && area < 0.6 * screen;
+    }
     v.push_back(std::move(view));
   }
   return v;
@@ -597,12 +616,21 @@ void Host::Watch() {
           // A program of the PC's whose pad window closed, or that never got one.
           bool done = p.claim && p.v.sh &&
                       ((p.v.sh->closed && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.sawWindow) ||
-                       (!a.bigPicture && p.v.sh->windowCount == 0 && a.claimSince &&
+                       (!a.bigPicture && p.v.sh->windowCount == 0 && p.v.sh->mainHwnd == 0 && a.claimSince &&
                         ((now > p.v.sh->claimUntil && now - a.claimSince > 20000) ||
                          (a.aloneSince && now - a.aloneSince > 4000))));
           if (dead || done) {
             Log(std::format("space: pid {} of {} {}", p.pid, Narrow(a.name), dead ? "ended" : "left"));
-            if (done && !dead && p.v.sh) p.v.sh->adoptChildren = 0, p.v.sh->claimUntil = 0;
+            if (done && !dead && p.v.sh) {
+              p.v.sh->adoptChildren = 0, p.v.sh->claimUntil = 0;
+              // A window still taken for the pad goes back (its own, hidden as
+              // it was) or is closed (opened for the pad): never left cloaked
+              // in the PC's program (Chrome's rendering broke on the PC).
+              if (p.v.sh->windowCount || p.v.sh->mainHwnd) {
+                InputEvent e{InputType::Release};
+                p.v.Send(e);
+              }
+            }
             p.v.Close();
             if (p.h) CloseHandle(p.h);
             pi = a.procs.erase(pi);
@@ -698,7 +726,18 @@ void Host::Watch() {
     } else if (want != capFor_ || showWindow != cap_.target()) {
       Log(std::format("space: showing window {}", (void*)showWindow));
       capFor_ = want;
-      cap_.Start(showWindow, [this](std::vector<uint8_t>&& f) {
+      // A window's first frames are black until it has drawn (OpenGL
+      // windows, a window just shown): left out, 3 s at most.
+      auto drawn = std::make_shared<bool>(false);
+      const ULONGLONG startAt = GetTickCount64();
+      cap_.Start(showWindow, [this, drawn, startAt](std::vector<uint8_t>&& f) {
+        if (!*drawn) {
+          bool black = true;
+          const size_t y = std::min(f.size(), (size_t)854 * 480);
+          for (size_t i = 0; black && i < y; i += 97) black = f[i] <= 20;
+          if (black && GetTickCount64() - startAt < 3000) return;
+          *drawn = true;
+        }
         OnFrame cb;
         {
           std::lock_guard l(frameMu_);
@@ -708,6 +747,19 @@ void Host::Watch() {
       });
     }
     if (cap_.running()) cap_.SetPopups(showPopups);
+    // Steam takes Big Picture for the foreground window while the pad shows
+    // it (its controllers get Big Picture's configuration).
+    {
+      std::lock_guard l(mu_);
+      HWND focus = nullptr;
+      for (auto& a : apps_)
+        if (a->id == shown_ && a->bigPicture && !a->closing) focus = a->window;
+      if (steam_ && steam_->v.sh) {
+        const uint64_t f = (uint64_t)(uintptr_t)focus;
+        if (steam_->v.sh->focusHwnd != f) focusSince_ = f ? GetTickCount64() : 0;
+        steam_->v.sh->focusHwnd = f;
+      }
+    }
     if (changed && onChanged) onChanged();
   }
 }
@@ -815,7 +867,19 @@ bool Host::ShownIsBigPicture() {
   return false;
 }
 
-void Host::Pad(const drc::InputState& s, bool forApp) {
+bool Host::BigPictureOpen() const {
+  std::lock_guard l(mu_);
+  return std::any_of(apps_.begin(), apps_.end(), [](auto& a) { return a->bigPicture && !a->closing; });
+}
+
+// (and Steam has taken it for the foreground window a moment ago: its
+// controller configuration is Big Picture's by then)
+bool Host::BigPictureShown() {
+  std::lock_guard l(mu_);
+  return ShownIsBigPicture() && focusSince_ && GetTickCount64() - focusSince_ > 700;
+}
+
+void Host::Pad(const drc::InputState& s, bool forApp, bool keys) {
   using namespace drc;
   uint32_t b = forApp ? s.buttons : 0;
   PadState ps{};
@@ -858,8 +922,8 @@ void Host::Pad(const drc::InputState& s, bool forApp) {
   // Big Picture itself (not a game): its keyboard controls (arrows, Enter,
   // Escape...), repeated while held, as the Steam client reads the
   // controllers itself.
-  if (!ShownIsBigPicture()) {
-    prevButtons_ = b;
+  if (!keys || !ShownIsBigPicture()) {
+    prevButtons_ = keys ? b : 0;
     return;
   }
   SharedView* v = ShownView();

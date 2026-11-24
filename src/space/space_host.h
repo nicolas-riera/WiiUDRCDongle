@@ -30,6 +30,7 @@ struct AppView {
   bool bigPicture = false;
   long minimized = 0;    // times it minimized itself (the pad then shows the app list)
   std::vector<std::wstring> more;  // programs it started that have a window (a game from Big Picture): their files
+  bool splash = false;   // its window is a start-up splash (no frame, fixed size, small): still loading
 };
 
 class Host {
@@ -52,7 +53,11 @@ class Host {
   void CloseAll(bool wait);
   // Input for the shown app.
   void Touch(bool down, float x, float y);  // 0..1 across the pad picture
-  void Pad(const drc::InputState& s, bool forApp);  // controller state (forApp false: released)
+  // Controller state (forApp false: released). `keys`: Big Picture gets its
+  // keyboard controls from it (no virtual controller for Steam).
+  void Pad(const drc::InputState& s, bool forApp, bool keys = true);
+  bool BigPictureOpen() const;  // Big Picture runs for the pad
+  bool BigPictureShown();       // ... and is what the pad shows
   void Key(UINT vk, bool down, wchar_t ch = 0);
   void Text(const std::wstring& s);
   void Repeat();  // the last picture again (after a popup of ours covered it)
@@ -107,6 +112,7 @@ class Host {
   Logger log_;
   std::wstring dll_;
   mutable std::mutex mu_;
+  ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
   std::vector<std::unique_ptr<App>> apps_;
   std::unique_ptr<Proc> steam_;  // steam.exe, joined while Big Picture / a Steam game is on the pad
   int steamTarget_ = 0;          // the app the games Steam starts belong to

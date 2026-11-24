@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 3;
+inline constexpr uint32_t kSharedVersion = 4;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;
@@ -101,6 +101,11 @@ struct Shared {
   volatile LONG logSeq;
   volatile LONG minimizedSeq;  // the program minimized its main window (the pad goes back to its app list)
   volatile LONG elevationAsked;  // it asked to start a program as administrator (refused)
+  // Host -> hook: every thread of the program is told this window is the
+  // foreground one (0: the real one). Steam while Big Picture is on the pad:
+  // it gives its controllers Big Picture's configuration, not the desktop's
+  // (which drives the PC's mouse).
+  uint64_t focusHwnd;
 };
 
 }  // namespace space

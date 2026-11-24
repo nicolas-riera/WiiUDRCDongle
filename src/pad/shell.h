@@ -66,6 +66,7 @@ struct SpaceRun {
   bool bigPicture = false;
   long minimized = 0;    // times it minimized itself
   std::vector<std::wstring> more;  // programs it started with a window (their files: icons)
+  bool splash = false;   // only a start-up splash so far (still loading)
 };
 
 struct BatteryPoint {
@@ -299,6 +300,7 @@ class Shell {
   int64_t spaceReadyAt_ = 0;       // the app being started has a window: its capture runs, the launch
                                    // screen stays until its first picture (SpaceRevealIfReady)
   void SpaceRevealIfReady();
+  void SpaceSwitchTo(int id);
   bool SpaceOverApp() const;       // the list drawn over an open app (live, blurred)
   void DrawSpaceLaunch(ui::Canvas& c);
   bool SpaceRevealing() const;

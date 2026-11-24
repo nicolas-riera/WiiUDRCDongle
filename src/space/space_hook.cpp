@@ -1217,6 +1217,10 @@ BOOL WINAPI HkIsIconic(HWND h) {
 }
 
 HWND WINAPI HkGetForegroundWindow() {
+  if (space::Shared* sh = g_sh; sh && sh->focusHwnd) {
+    HWND f = (HWND)(uintptr_t)sh->focusHwnd;
+    if (IsWindow(f)) return f;
+  }
   if (Virt()) {
     std::lock_guard l(g_mu);
     if (g_main) return g_main;
