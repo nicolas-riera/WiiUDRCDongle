@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
+#include <cstring>
 #include <format>
 #include <map>
 #pragma comment(lib, "dwmapi.lib")

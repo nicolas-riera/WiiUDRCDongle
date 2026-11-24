@@ -99,6 +99,7 @@ class Host {
     bool claim = false;     // a program of the PC's: only claimed windows
     bool released = false;
     LONG childrenSeen = 0;
+    LONG logSeen = 0;       // its module's messages logged
     ULONGLONG started = 0;
     std::wstring exe;     // started by the app's programs (or Steam for it): its file
   };

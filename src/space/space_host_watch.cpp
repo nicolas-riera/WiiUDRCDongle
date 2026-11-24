@@ -291,6 +291,20 @@ void Host::Watch() {
       });
     }
     if (cap_.running()) cap_.SetPopups(showPopups);
+    // The modules' messages (Steam's, the apps'), into the app's log.
+    {
+      std::lock_guard l(mu_);
+      auto take = [&](Proc& p) {
+        if (!p.v.sh || p.v.sh->logSeq == p.logSeen) return;
+        p.logSeen = p.v.sh->logSeq;
+        const char* m = p.v.sh->log;
+        if (!strncmp(m, "trace:", 6)) return;  // (SPACE_LOG tracing: its file only)
+        Log(std::format("space: pid {}: {}", p.pid, std::string(m, strnlen(m, sizeof p.v.sh->log))));
+      };
+      for (auto& a : apps_)
+        for (auto& p : a->procs) take(*p);
+      if (steam_) take(*steam_);
+    }
     // The virtual controller plugged: Steam started meanwhile is joined (and
     // the controller plugged again for it to open it anew, see SteamJoins).
     if (controllerWanted_ && GetTickCount64() - steamCheckAt_ > 1000) {

@@ -115,13 +115,31 @@ HWND WINAPI HkGetForegroundWindow() {
   return oGetForegroundWindow();
 }
 
+// (diagnostics: what a program brings forward among the pad's windows, once
+// a window every 2 s)
+void NoteForeground(const char* fn, HWND h) {
+  if (space::Shared* s = g_sh; !s || s->mode != space::Mode::Claim) return;  // (Steam, a browser)
+  static std::mutex mu;
+  static HWND last = nullptr;
+  static ULONGLONG at = 0;
+  std::lock_guard l(mu);
+  const ULONGLONG now = GetTickCount64();
+  if (h == last && now - at < 2000) return;
+  last = h, at = now;
+  wchar_t cls[64] = {};
+  GetClassNameW(h, cls, 64);
+  space::Shared* sh = g_sh;
+  HookLog("hook: %s(%p \"%ls\") kept on the pad's side (foreground told: %p)", fn, (void*)h, cls,
+          sh ? (void*)(uintptr_t)sh->focusHwnd : nullptr);
+}
+
 BOOL WINAPI HkSetForegroundWindow(HWND h) {
-  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;  // never steals the PC's focus
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return NoteForeground("SetForegroundWindow", h), TRUE;  // never steals the PC's focus
   return oSetForegroundWindow(h);
 }
 
 BOOL WINAPI HkBringWindowToTop(HWND h) {
-  if (g_sh && (IsPad(h) || ForeignPad(h))) return TRUE;
+  if (g_sh && (IsPad(h) || ForeignPad(h))) return NoteForeground("BringWindowToTop", h), TRUE;
   return oBringWindowToTop(h);
 }
 
