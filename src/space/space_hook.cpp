@@ -26,7 +26,6 @@
 #include <shellapi.h>
 #include <commctrl.h>
 #include <dwmapi.h>
-#include <dxgi.h>
 #include <xinput.h>
 
 #include <MinHook.h>
@@ -52,7 +51,6 @@ namespace {
 #include "space/hook/hooks_windows.inl"
 #include "space/hook/hooks_style.inl"
 #include "space/hook/children.inl"
-#include "space/hook/small_screen.inl"
 #include "space/hook/pointer.inl"
 #include "space/hook/input.inl"
 #include "space/hook/hid_mute.inl"
