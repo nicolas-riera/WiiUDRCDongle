@@ -11,7 +11,7 @@ namespace space {
 
 inline constexpr wchar_t kSharedName[] = L"Local\\WiiUDRCSpace.";   // + pid
 inline constexpr wchar_t kInputEventName[] = L"Local\\WiiUDRCSpaceIn.";  // + pid
-inline constexpr uint32_t kSharedVersion = 7;
+inline constexpr uint32_t kSharedVersion = 8;
 inline constexpr int kMaxWindows = 32;
 inline constexpr int kInputRing = 256;
 inline constexpr int kMaxChildren = 16;
@@ -110,6 +110,10 @@ struct Shared {
   // Host -> hook (Steam): its reads of the virtual controller see it at rest
   // (the pad shows an app that is not Steam's: hook/hid_mute.inl).
   uint32_t muteVirtualPad;
+  // Host -> hook: the module's latest build (same version), put into the
+  // programs this one starts (Steam's games) rather than the build this
+  // program loaded once: they get the fixes without Steam restarting.
+  wchar_t hookPath[260];
 };
 
 }  // namespace space

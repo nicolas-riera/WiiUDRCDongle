@@ -53,6 +53,7 @@ Shared Host::Defaults() const {
   s.parkX = mi.rcMonitor.left + 40;
   s.parkY = mi.rcMonitor.top + 40;
   s.pcForeground = (uint64_t)(uintptr_t)GetForegroundWindow();
+  wcsncpy_s(s.hookPath, dll_.c_str(), _TRUNCATE);
   return s;
 }
 

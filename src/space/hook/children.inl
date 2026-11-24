@@ -69,9 +69,24 @@ BOOL WINAPI HkCreateProcessInternalW(HANDLE tok, LPCWSTR app, LPWSTR cmd, LPSECU
     init.adoptChildren = 1;
     init.claimUntil = 0;
     init.claimHwnd = 0;
+    // (Steam's: the foreground it is told is not its games'; they read the pad's XInput first)
+    init.focusHwnd = 0;
+    init.muteVirtualPad = 0;
+    init.padConnected = 0;
     space::SharedView v;  // (kept open: the host opens it by name)
     std::wstring err;
-    if (space::CreateShared(pi->dwProcessId, &init, &v) && space::Inject(pi->hProcess, g_selfPath, v.sh, 8000, &err)) {
+    // The host's latest build of this version if there is one, else ours.
+    const wchar_t* dll = g_selfPath;
+    wchar_t latest[260];
+    wcsncpy_s(latest, sh->hookPath, _TRUNCATE);
+    if (latest[0] && GetFileAttributesW(latest) != INVALID_FILE_ATTRIBUTES) {
+      const wchar_t* a = wcsrchr(latest, L'\\');
+      const wchar_t* b = wcsrchr(g_selfPath, L'\\');
+      wchar_t prefix[32];
+      swprintf(prefix, 32, L"space_hook-v%u-", space::kSharedVersion);
+      if (a && b && !_wcsnicmp(a + 1, prefix, wcslen(prefix))) dll = latest;
+    }
+    if (space::CreateShared(pi->dwProcessId, &init, &v) && space::Inject(pi->hProcess, dll, v.sh, 8000, &err)) {
       adopted = true;
       LONG n = sh->childCount;
       if (n < space::kMaxChildren) {
@@ -119,7 +134,13 @@ BOOL WINAPI HkRegisterRawInputDevices(PCRAWINPUTDEVICE devs, UINT n, UINT size) 
   bool sink = false;
   for (UINT i = 0; i < n; ++i) {
     copy[i] = devs[i];
-    if (copy[i].dwFlags & (RIDEV_INPUTSINK | RIDEV_EXINPUTSINK)) {
+    // Keyboard, mouse, pointer only: a controller read in the background
+    // still comes (the window of a pad program is never the PC's foreground
+    // one: the Steam overlay took no controller input, games reading their
+    // controller as raw input neither).
+    const bool pcDevice = copy[i].usUsagePage == 0x01 && (copy[i].usUsage == 0x01 || copy[i].usUsage == 0x02 ||
+                                                          copy[i].usUsage == 0x06 || copy[i].usUsage == 0x07);
+    if (pcDevice && (copy[i].dwFlags & (RIDEV_INPUTSINK | RIDEV_EXINPUTSINK))) {
       copy[i].dwFlags &= ~(RIDEV_INPUTSINK | RIDEV_EXINPUTSINK);
       sink = true;
     }
