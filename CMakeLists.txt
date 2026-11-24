@@ -127,3 +127,23 @@ target_include_directories(vcamtest PRIVATE src)
 target_link_libraries(vcamtest PRIVATE mfplat mf mfuuid mfsensorgroup mfreadwrite ole32 shell32 advapi32)
 add_dependencies(vcamtest WiiUDRCCamera)
 add_dependencies(WiiUDRCDongle WiiUDRCCamera)  # (built next to the exe)
+
+# "Second espace": the module injected into programs launched on the GamePad
+# (hides their windows, fakes focus and placement, feeds their input), built
+# on MinHook (BSD-2), plus a feasibility probe.
+add_library(minhook STATIC
+  third_party/minhook/src/buffer.c
+  third_party/minhook/src/hook.c
+  third_party/minhook/src/trampoline.c
+  third_party/minhook/src/hde/hde64.c
+  third_party/minhook/src/hde/hde32.c
+)
+target_include_directories(minhook PUBLIC third_party/minhook/include)
+add_library(space_hook SHARED src/space/space_hook.cpp)
+target_include_directories(space_hook PRIVATE src)
+target_link_libraries(space_hook PRIVATE minhook dwmapi comctl32 user32)
+add_executable(space_proto tools/space_proto.cpp)
+target_include_directories(space_proto PRIVATE src)
+target_link_libraries(space_proto PRIVATE d3d11 dxgi dwmapi windowsapp)
+add_dependencies(space_proto space_hook)
+add_dependencies(WiiUDRCDongle space_hook)  # (built next to the exe)
