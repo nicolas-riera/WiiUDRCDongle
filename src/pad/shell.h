@@ -3,6 +3,7 @@
 // rendered by the PC into 854x480 frames. Event driven: a frame is drawn only
 // when something visible changes; the video streamer re-sends it for free.
 // Not thread-safe: call everything from one thread (the app's UI thread).
+#include "pad/keyboard_layout.h"
 #include "ui/float_bg.h"
 #include "ui/gfx.h"
 
@@ -26,7 +27,9 @@ enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, T
                  BatteryLow, BatteryCritical,
                  FolderOpen, FolderClose,  // Second espace: its app list, a folder of it
                  PageScroll,               // Second espace: another page of apps
-                 Waiting, WaitingEnd };    // the waiting ring's ticking (looped until WaitingEnd)
+                 Waiting, WaitingEnd,      // the waiting ring's ticking (looped until WaitingEnd)
+                 // The on-screen keyboard (the Wii U's software keyboard sounds).
+                 KbOpen, KbClose, KbKey, KbDelete, KbEnter, KbShiftOn, KbShiftOff, KbCursor, KbChange };
 
 struct Status {
   std::wstring userName;
@@ -148,6 +151,10 @@ class Shell {
     std::function<void(int id)> spaceShow;      // the app shown (its frames, its input); 0: none
     std::function<void(int id)> spaceClose;
     std::function<void()> spaceCloseAll;
+    // The on-screen keyboard's keys, for what the pad shows (the duplicated
+    // screen: the PC; an app of the Second espace: that app). `ch`: the
+    // character typed (0: a key without one: Backspace, arrows).
+    std::function<void(UINT vk, bool down, wchar_t ch)> typeKey;
   };
 
   explicit Shell(Host host);
@@ -187,6 +194,11 @@ class Shell {
   void SetModeAvailable(Mode m, bool available);
   void SetVirtualPadReady(bool ready) { vpad_ = ready; }
   void GoHome();                           // the home combination was pressed
+  // The keyboard combination: the on-screen keyboard opens over the
+  // duplicated screen / an app (closes if open). The pad's buttons are its
+  // own while it is open.
+  void ToggleKeyboard();
+  bool keyboardOpen() const { return kb_.open; }
   void ShowPowerMenu();                    // POWER held 1 s
   void Notify(const std::wstring& s);      // short message at the bottom
   // The picture fades to black (before the pad is turned off). Renders
@@ -375,7 +387,31 @@ class Shell {
   ui::ComPtr<ID2D1Bitmap> screenUnder_;  // that screen, under the popup
   uint64_t screenUnderSeq_ = 0;
   uint64_t thumbSeq_ = 0;
-  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
+  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || KbVisible(); }
+  // On-screen keyboard (shell_keyboard.cpp, shell_keyboard_draw.cpp): over
+  // the live screen, at the bottom (or the top), sliding in and out.
+  struct Keyboard {
+    bool open = false;
+    bool top = false;          // at the top of the screen (else the bottom)
+    int shift = 0;             // 0 off, 1 the next character, 2 locked (Caps)
+    int64_t shiftAt = 0;       // (a second tap within 400 ms locks it)
+    bool altGr = false;
+    int row = 1, col = 0;      // focused key (buttons)
+    int downRow = -1, downCol = -1;  // key under the finger
+    bool fingerOnApp = false;  // this contact started outside the keyboard: the app's
+    int64_t openAt = 0, closeAt = 0, moveAt = 0;
+    KbLayout layout;            // (read when it opens: the PC's layout then)
+  } kb_;
+  bool KbVisible() const;
+  float KbTop() const;  // the panel's top edge now (sliding)
+  D2D1_RECT_F KbKeyRect(int row, int col) const;
+  bool KbButtons(uint32_t pressed);
+  bool KbTouch(bool down, float px, float py);
+  void KbPress(int row, int col);
+  void KbMoveFocus(int dx, int dy);
+  void KbSend(UINT vk, wchar_t ch);
+  std::wstring KbLabel(int row, int col) const;
+  void DrawKeyboard(ui::Canvas& c);
   // The duplicated screen / an app has the pad's buttons and touch: whatever
   // animates over it (a battery alert, the status bar, a toast) never takes
   // them (A on a low battery alert opened the menu).

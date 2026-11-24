@@ -265,6 +265,8 @@ class Controller {
   float prevTx_ = 0, prevTy_ = 0;
   std::atomic<uint32_t> combo_{0};
   bool comboLatched_ = false;
+  bool kbLatched_ = false;  // the keyboard combination held (sent once)
+  void TypeKey(UINT vk, bool down, wchar_t ch);  // the on-screen keyboard's keys
   std::atomic<bool> capture_{false};
   uint32_t captureUnion_ = 0;
   std::atomic<int> padMode_{0};  // pad::Mode, read from the RX thread

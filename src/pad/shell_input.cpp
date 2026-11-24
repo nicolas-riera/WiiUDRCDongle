@@ -9,6 +9,7 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
   lastActivity_ = NowMs();
   if (WakeScreen()) return;
   bool overlay = powerMenu_ || confirm_;
+  if (!overlay && KbButtons(pressed)) return;  // (the on-screen keyboard has them while open)
   if (mode_ == Mode::Controller && !overlay) return;  // everything goes to the virtual controller
   if (ScreenHasInput()) return;  // duplication / an app: the buttons are theirs
   if (touchMode_) {
@@ -46,6 +47,7 @@ void Shell::OnTouch(bool down, float x, float y) {
     return;
   }
   if (mode_ == Mode::Controller && !powerMenu_ && !confirm_) return;
+  if (!powerMenu_ && !confirm_ && KbTouch(down, x * kW, y * kH)) return;  // (the keyboard, or the screen around it)
   if (ScreenHasInput()) {  // duplication: the finger drives the PC screen
     touchDown_ = down;
     if (host_.touchScreen) host_.touchScreen(down, x, y);

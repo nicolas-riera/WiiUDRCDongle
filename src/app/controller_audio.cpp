@@ -58,7 +58,7 @@ void Controller::LoadSounds() {
     Log("Wii U sounds: could not load the sound archive");
     return;
   }
-  for (const auto& f : homeSoundPaths_) a->AddDsp(f.stem().string(), f);  // SE_HBM_*
+  for (const auto& f : homeSoundPaths_) a->AddDsp(f.stem().string(), f);  // SE_HBM_*, SE_SKB_*
   auto p = std::make_unique<snd::Player>(*a);
   std::lock_guard sl(soundMutex_);
   sounds_ = std::move(a);
@@ -133,6 +133,16 @@ void Controller::PlaySfx(pad::Sfx s) {
     case pad::Sfx::FolderOpen: name = "SE_FOLDER_OPEN"; break;
     case pad::Sfx::FolderClose: name = "SE_FOLDER_CLOSE"; break;
     case pad::Sfx::PageScroll: name = "SE_MEN_SCROLL_ICON"; break;
+    // The software keyboard's own (swkbd.pack).
+    case pad::Sfx::KbOpen: name = "SE_SKB_APPEAR_KEYBOARD"; break;
+    case pad::Sfx::KbClose: name = "SE_SKB_BTN_MODE_CLOSE"; break;
+    case pad::Sfx::KbKey: name = "SE_SKB_KEY_GLYPH_DOWN"; break;
+    case pad::Sfx::KbDelete: name = "SE_SKB_KEY_DELETE_UP"; break;
+    case pad::Sfx::KbEnter: name = "SE_SKB_KEY_ENTER_UP"; break;
+    case pad::Sfx::KbShiftOn: name = "SE_SKB_KEY_CAPS_ON_UP"; break;
+    case pad::Sfx::KbShiftOff: name = "SE_SKB_KEY_CAPS_OFF_UP"; break;
+    case pad::Sfx::KbCursor: name = "SE_SKB_SELECT_CURSOR"; break;
+    case pad::Sfx::KbChange: name = "SE_SKB_KEY_CHANGE_UP"; break;
     default: break;
   }
   // Activated by touch: the "_OFF" variant (no select click: the touch sound

@@ -139,6 +139,7 @@ void Shell::Snapshot(ComPtr<ID2D1Bitmap>& into) {
 
 void Shell::Sleep() {
   if (asleep_ || (capture_ && !pcLocked_) || sleepPendingAt_) return;
+  if (kb_.open) kb_.open = false, kb_.closeAt = 0;  // (gone at once, no slide)
   if (Popup() && connected_) {
     // The popups (power menu...) fade away first, then the screen goes to
     // sleep without them (Tick).
@@ -465,6 +466,9 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 // ------------------------------------------------------------------ drawing
 
 void Shell::Render() {
+  // The keyboard goes with the screen it types into (home menu, app closed).
+  if (kb_.open && !((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()))
+    kb_.open = false, kb_.closeAt = 0;
   screenShown = ShowingScreen();
   popupShown = Popup();
   padInput = !asleep_ && !Popup() && running_ != Mode::Menu && mode_ == running_ &&
@@ -696,7 +700,9 @@ void Shell::DrawScene(Canvas& c) {
       if (spaceRevealAt_) spaceRevealAt_ = 0, zoomBg_.Reset();
       DrawLiveScreen(c);
     }
-    if (Popup() || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
+    if (KbVisible()) DrawKeyboard(c);
+    const bool popup = capture_ || powerMenu_ || confirm_ || graph_;  // (the keyboard leaves the bar away)
+    if (popup || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
   } else {
     // Behind the menus: what runs (the duplicated screen, live), else the
     // Wii U Menu's floating icons.

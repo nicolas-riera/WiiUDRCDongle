@@ -329,6 +329,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     }
     if (space_) space_->Close(id);
   };
+  h.typeKey = [this](UINT vk, bool down, wchar_t ch) { TypeKey(vk, down, ch); };
   h.spaceCloseAll = [this] {
     Log("space: closing all its apps");
     if (space_) space_->CloseAll(false);

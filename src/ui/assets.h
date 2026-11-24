@@ -17,7 +17,7 @@ struct WiiAssets {
   std::filesystem::path fontStd;        // CafeStd.ttf (shared font title)
   std::filesystem::path menuSounds;     // Wii U Menu cafe_barista_men.bfsar
   std::filesystem::path menuPack;       // Wii U Menu Men2.pack (floating icons background)
-  std::vector<std::filesystem::path> homeSounds;  // HOME Menu SE_HBM_*.dsp (played by file name)
+  std::vector<std::filesystem::path> homeSounds;  // HOME Menu SE_HBM_*.dsp, keyboard SE_SKB_*.dsp (played by file name)
   std::filesystem::path waitRing;       // HOME Menu LoadingIcon.szs (the "Please wait..." ring)
   bool found() const { return !fontStd.empty() || !menuSounds.empty() || !menuPack.empty(); }
 };

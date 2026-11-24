@@ -53,6 +53,9 @@ add_library(ui STATIC
   src/ui/assets.cpp
   src/ui/wiisound.cpp
   src/pad/shell.cpp
+  src/pad/shell_keyboard.cpp
+  src/pad/shell_keyboard_draw.cpp
+  src/pad/keyboard_layout.cpp
   src/pad/shell_status.cpp
   src/pad/shell_items.cpp
   src/pad/shell_graph.cpp
@@ -79,7 +82,10 @@ target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)
 # %APPDATA%\WiiUDRCDongle\wiiu on first use. Missing ones are copied from what
 # the app imported there before; a build without them falls back to Cemu at run time.
 set(WIIU_ASSETS CafeStd.ttf cafe_barista_men.bfsar Men2.pack
-    SE_HBM_APPER.dsp SE_HBM_DISAPPEAR.dsp SE_HBM_DISAPPEAR_OFF.dsp LoadingIcon.szs)
+    SE_HBM_APPER.dsp SE_HBM_DISAPPEAR.dsp SE_HBM_DISAPPEAR_OFF.dsp LoadingIcon.szs
+    SE_SKB_APPEAR_KEYBOARD.dsp SE_SKB_BTN_MODE_CLOSE.dsp SE_SKB_KEY_GLYPH_DOWN.dsp SE_SKB_KEY_DELETE_UP.dsp
+    SE_SKB_KEY_ENTER_UP.dsp SE_SKB_KEY_CAPS_ON_UP.dsp SE_SKB_KEY_CAPS_OFF_UP.dsp SE_SKB_SELECT_CURSOR.dsp
+    SE_SKB_KEY_CHANGE_UP.dsp)
 set(WIIU_ASSET_DIR ${CMAKE_SOURCE_DIR}/assets/wiiu)
 set(WIIU_RC "")
 set(WIIU_ID 1000)  # resource id 1000 + index in WIIU_ASSETS (same order in src/ui/assets.cpp)

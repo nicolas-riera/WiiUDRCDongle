@@ -115,6 +115,17 @@ void Controller::OnInput(const drc::InputState& s) {
       } else if (comboLatched_ && !(held & combo)) {
         comboLatched_ = false;
       }
+      // The keyboard combination: only where the keyboard opens (a game in
+      // the controller mode keeps those buttons).
+      const bool kbWhere = padMode_ == (int)pad::Mode::Duplicate || padMode_ == (int)pad::Mode::Space;
+      if (!kbLatched_ && kbWhere && (held & kKeyboardCombo) == kKeyboardCombo) {
+        kbLatched_ = true;
+        inEvents_.push_back({kKeyboardRequest, held, false, 0, 0, false});
+        post = true;
+      } else if (kbLatched_ && !(held & kKeyboardCombo)) {
+        kbLatched_ = false;
+      }
+      const uint32_t latchedMask = (comboLatched_ ? combo : 0) | (kbLatched_ ? kKeyboardCombo : 0);
       const bool popup = shell_ && shell_->popupShown;
       if (padMode_ != (int)pad::Mode::Controller || popup || (shell_ && shell_->sleeping)) {
         // Left stick acts as a d-pad (with hysteresis), and held directions
@@ -169,8 +180,8 @@ void Controller::OnInput(const drc::InputState& s) {
         if (duplicating_ && touched && nowTouch - lastTouchSent_ >= 50) touchChanged = true;
         if (touchChanged) lastTouchSent_ = nowTouch;
         float tx = s.touched ? s.touchX : prevTx_, ty = s.touched ? s.touchY : prevTy_;
-        if ((pressed && !comboLatched_) || touchChanged) {
-          inEvents_.push_back({comboLatched_ ? 0 : pressed, held, touched, tx, ty, touchChanged});
+        if ((pressed && !latchedMask) || touchChanged) {
+          inEvents_.push_back({latchedMask ? 0 : pressed, held, touched, tx, ty, touchChanged});
           post = true;
         }
         if (s.touched) {
@@ -198,7 +209,7 @@ void Controller::OnInput(const drc::InputState& s) {
       const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
       bool bigPicture = false;
       if (spaceActive_ && space_) {
-        space_->Pad(sIn, padIn && !comboLatched_, !vpadOn);
+        space_->Pad(sIn, padIn && !latchedMask, !vpadOn);
         bigPicture = space_->BigPictureShown();
       }
       if (vpad_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
@@ -219,7 +230,7 @@ void Controller::OnInput(const drc::InputState& s) {
           n.lx = n.ly = n.rx = n.ry = 0;
           vpad_->Update(n, 0);
         } else {
-          vpad_->Update(sIn, comboLatched_ ? combo : 0);
+          vpad_->Update(sIn, latchedMask);
         }
       }
       prevHeld_ = held;
@@ -245,6 +256,10 @@ void Controller::DrainInputEvents() {
     }
     if (e.pressed == kHomeRequest) {
       shell_->GoHome();
+      continue;
+    }
+    if (e.pressed == kKeyboardRequest) {
+      shell_->ToggleKeyboard();
       continue;
     }
     if (e.pressed == kPowerMenuRequest) {
@@ -273,6 +288,29 @@ void Controller::DrainInputEvents() {
       shell_->OnTouch(e.touch, e.x, e.y);
     }
   }
+}
+
+// The on-screen keyboard's keys: to the app shown (Second espace), or to the
+// PC on the duplicated screen (its foreground window, as its own keyboard
+// would: characters as Unicode, whatever the PC's layout).
+void Controller::TypeKey(UINT vk, bool down, wchar_t ch) {
+  if (spaceActive_ && space_) {
+    space_->Key(vk, down, ch);
+    return;
+  }
+  if (!duplicating_) return;
+  INPUT in{};
+  in.type = INPUT_KEYBOARD;
+  if (ch && ch != L'\r') {
+    in.ki.wScan = ch;
+    in.ki.dwFlags = KEYEVENTF_UNICODE | (down ? 0 : KEYEVENTF_KEYUP);
+  } else {
+    const bool ext = vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN || vk == VK_DELETE;
+    in.ki.wVk = (WORD)vk;
+    in.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (ext ? KEYEVENTF_EXTENDEDKEY : 0);
+  }
+  SendInput(1, &in, sizeof in);
 }
 
 // ------------------------------------------------------------------ actions

@@ -218,6 +218,10 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           else if (c == "down") shell_->OnButtons(drc::BTN_DOWN, 0);
           else if (c == "left") shell_->OnButtons(drc::BTN_LEFT, 0);
           else if (c == "right") shell_->OnButtons(drc::BTN_RIGHT, 0);
+          else if (c == "x") shell_->OnButtons(drc::BTN_X, 0);
+          else if (c == "y") shell_->OnButtons(drc::BTN_Y, 0);
+          else if (c == "plus") shell_->OnButtons(drc::BTN_PLUS, 0);
+          else if (c == "kbd") shell_->ToggleKeyboard();  // the keyboard combination
           else if (c == "tap") {
             float x = num() / video::kWidth, y = num() / video::kHeight;
             shell_->OnTouch(true, x, y);
