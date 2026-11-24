@@ -223,6 +223,7 @@ void Streamer::Run() {
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
   int64_t firstTick = 0;  // the connection's first tick
   bool settled = false;  // the pad decoded 3 s without asking for an IDR since then
+  bool stayedOn = false;  // it joined within seconds of the access point starting: it was on already
   int64_t radioBusyAt = 0;  // last tick with a long radio queue (no forced reconnection then)
   // Send phase moved while the pad refuses frames (see the stall handling).
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
@@ -465,17 +466,18 @@ void Streamer::Run() {
     // reconnection showed its connection error and started over (a loop of a
     // few frames, freeze, error, 2026-11-24 23:03-23:05): only once the
     // radio has been clear for 3 s and it still refuses.
-    // A pad refusing frames for 2 s that never decoded 3 s in a row since it
-    // connected, though, is one that stayed on while the app restarted (it
-    // joins the new access point by itself within a second, shows a picture
-    // or two, then its connection error after the 10 s, every time, 2026-11-24 23:49 and 23:58): it decodes
-    // again only once reconnected, so at once, whatever the radio (its queue
-    // is long until the link aggregates); not again within a minute.
+    // A pad that joined within 4 s of the access point starting (it stayed on
+    // while the app restarted) and refuses frames for 2 s without having
+    // decoded 3 s in a row, though, never decodes until it reconnects (a
+    // picture or two, then its connection error after the 10 s, every time,
+    // 2026-11-24 23:49 and 23:58): at once, whatever the radio (its queue is
+    // long until the link aggregates); not again within a minute. A pad just
+    // turned on takes ~2 s to decode: never then (00:55 the next day).
     if (session_.TxDelayUs() >= 3000) radioBusyAt = tick;
     const bool kickEarly = frameNo <= 1200;
-    if (!firstTick) firstTick = tick;
+    if (!firstTick) firstTick = tick, stayedOn = GetTickCount64() - createdMs_ < 4000;
     if (!settled && tick - std::max(lastReq, firstTick) > freq * 3) settled = true;
-    const bool neverDecoded = !settled && stallStart && tick - stallStart > freq * 2 &&
+    const bool neverDecoded = stayedOn && !settled && stallStart && tick - stallStart > freq * 2 &&
                               GetTickCount64() - lastKickMs_ > 60000;
     if (knobs.kick && stallStart && (neverDecoded || (tick - stallStart > freq * 10 &&
         (tick - radioBusyAt > freq * 3 || tick - stallStart > freq * 60))) &&  // (a minute: whatever the radio)
