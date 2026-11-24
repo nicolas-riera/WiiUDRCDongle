@@ -5,6 +5,7 @@
 #include "app/settings.h"
 #include "core/dongle.h"
 #include "pad/shell.h"
+#include "space/space_host.h"
 #include "ui/assets.h"
 #include "ui/wiisound.h"
 #include "win/audio_loopback.h"
@@ -19,6 +20,7 @@
 #include <cfgmgr32.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -300,6 +302,25 @@ class Controller {
   std::mutex frameMutex_;
   std::vector<uint8_t> lastFrame_;
   uint64_t frameSeq_ = 0;
+
+  // Second espace: apps started on the pad (space::Host), the Start menu's
+  // programs (loaded on a thread of their own), their icons (idem, cached).
+  std::unique_ptr<space::Host> space_;
+  std::vector<space::CatalogItem> catalog_;  // UI thread
+  std::thread catalogThread_;
+  std::mutex catalogMutex_;
+  std::vector<space::CatalogItem> catalogLoaded_;
+  std::thread iconThread_;
+  std::mutex iconMutex_;
+  std::condition_variable iconCv_;
+  std::deque<std::wstring> iconQueue_;
+  std::map<std::wstring, std::vector<uint8_t>> icons_;  // empty: could not be loaded
+  bool iconStop_ = false;
+  std::atomic<bool> iconPosted_{false};
+  std::atomic<bool> spaceActive_{false};  // RX thread: the pad's controls go to the shown app
+  void IconLoop();
+  void SpaceFrame(std::vector<uint8_t>&& f);
+  std::vector<pad::SpaceItem> SpaceList(const std::wstring& folder) const;
 
   FILE* log_ = nullptr;
   std::mutex logMutex_;

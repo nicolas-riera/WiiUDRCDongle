@@ -131,6 +131,42 @@ static void Fill(space::Shared& init) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 4 && !wcscmp(argv[1], L"--capture")) {  // any window: frames for N seconds, last one saved
+    init_apartment(apartment_type::multi_threaded);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Capture((HWND)(uintptr_t)wcstoull(argv[2], nullptr, 0), _wtoi(argv[3]));
+    return 0;
+  }
+  if (argc == 4 && !wcscmp(argv[1], L"--hide")) {  // --hide PID 0|1: cloaking / transparency
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    space::InputEvent e{space::InputType::HideMode};
+    e.vk = _wtoi(argv[3]);
+    v.Send(e);
+    Sleep(300);
+    printf("  log: %s\n", v.sh->log);
+    return 0;
+  }
+  if (argc == 3 && !wcscmp(argv[1], L"--peek")) {  // the shared state of a hooked process
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) {
+      printf("no shared block\n");
+      return 1;
+    }
+    auto* sh = v.sh;
+    printf("mode %u ready %u main %p windows %u closed %ld children %ld adopt %u padConnected %u claimUntil %llu\n",
+           (unsigned)sh->mode, sh->hookReady, (void*)sh->mainHwnd, sh->windowCount, sh->closed, sh->childCount,
+           sh->adoptChildren, sh->padConnected, (unsigned long long)sh->claimUntil);
+    for (uint32_t k = 0; k < sh->windowCount; ++k) {
+      wchar_t cls[64] = {};
+      GetClassNameW((HWND)(uintptr_t)sh->windows[k].hwnd, cls, 64);
+      printf("  window %p %ls visible %u popup %u\n", (void*)sh->windows[k].hwnd, cls, sh->windows[k].visible,
+             sh->windows[k].popup);
+    }
+    for (LONG k = 0; k < sh->childCount; ++k) printf("  child %u\n", sh->children[k]);
+    printf("  log: %s\n", sh->log);
+    return 0;
+  }
   init_apartment(apartment_type::multi_threaded);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   int secs = 3, i = 1;

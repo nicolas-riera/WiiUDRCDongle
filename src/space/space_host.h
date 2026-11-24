@@ -1,0 +1,123 @@
+#pragma once
+// "Second espace" host (in the app): starts programs for the GamePad with
+// space_hook.dll in them (or claims a new window of a program already running
+// on the PC: Steam's Big Picture, a browser's new window), follows them and
+// the programs they start, shows one of them on the pad (window capture), and
+// passes the pad's input to it. Their windows never show on the PC.
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "drc/input.h"
+#include "space/catalog.h"
+#include "space/space_inject.h"
+#include "space/window_capture.h"
+
+namespace space {
+
+struct AppView {
+  int id = 0;
+  std::wstring name;
+  std::wstring icon;     // file with its icon (shortcut / program)
+  bool window = false;   // has a window to show
+  bool bigPicture = false;
+};
+
+class Host {
+ public:
+  using Logger = std::function<void(const std::string&)>;
+  using OnFrame = std::function<void(std::vector<uint8_t>&& i420)>;
+  explicit Host(Logger log);
+  ~Host();  // closes everything
+
+  // Starts a Start menu item for the pad; its id (> 0), or 0 with `err` set
+  // (shown to the user).
+  int Launch(const CatalogItem& item, std::wstring* err);
+  int LaunchBigPicture(std::wstring* err);
+  std::vector<AppView> Apps() const;
+  bool Any() const;
+  // The app shown on the pad (0: none): its frames go to `onFrame`.
+  void Show(int id, OnFrame onFrame);
+  int shown() const { return shown_; }
+  void Close(int id);  // asks it to close (its windows put back where it believes they are)
+  void CloseAll(bool wait);
+  // Input for the shown app.
+  void Touch(bool down, float x, float y);  // 0..1 across the pad picture
+  void Pad(const drc::InputState& s, bool forApp);  // controller state (forApp false: released)
+  void Key(UINT vk, bool down, wchar_t ch = 0);
+  void Text(const std::wstring& s);
+  void Repeat();  // the last picture again (after a popup of ours covered it)
+  bool Preview(int id, int w, int h, std::vector<uint8_t>& bgra) const;
+  // Something changed (an app started, got its window, ended); any thread.
+  std::function<void()> onChanged;
+  // Apps that could not start (id, message for the user), since the last call.
+  std::vector<std::pair<int, std::wstring>> TakeErrors();
+
+ private:
+  struct Proc {
+    DWORD pid = 0;
+    HANDLE h = nullptr;
+    SharedView v;
+    bool claim = false;     // a program of the PC's: only claimed windows
+    bool released = false;
+    LONG childrenSeen = 0;
+    ULONGLONG started = 0;
+  };
+  struct App {
+    int id = 0;
+    std::wstring name, icon;
+    std::vector<std::unique_ptr<Proc>> procs;
+    bool bigPicture = false;
+    bool steamGame = false;  // started by Steam (adopted from steam.exe)
+    bool sawWindow = false;
+    std::wstring error;      // could not start: dropped, the user told
+    HWND window = nullptr;  // shown on the pad
+    ULONGLONG started = 0, claimSince = 0, closeAt = 0;
+    bool closing = false;
+  };
+  Shared Defaults() const;
+  bool StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
+                 std::wstring* err);
+  bool AttachProc(App& app, DWORD pid, const Shared& init, std::wstring* err);
+  bool AttachSteam(std::wstring* err);   // (mu_ held)
+  bool StartBigPicture(App& app);        // (mu_ held) false: Steam not ready yet
+  SharedView* ShownView();               // (mu_ held) the shown window's program
+  bool ShownIsBigPicture();              // (mu_ held)
+  void Watch();
+  HWND BestWindow(const App& app, std::vector<HWND>* popups) const;
+  void Log(const std::string& s) const {
+    if (log_) log_(s);
+  }
+
+  Logger log_;
+  std::wstring dll_;
+  mutable std::mutex mu_;
+  std::vector<std::unique_ptr<App>> apps_;
+  std::unique_ptr<Proc> steam_;  // steam.exe, joined while Big Picture / a Steam game is on the pad
+  int steamTarget_ = 0;          // the app the games Steam starts belong to
+  std::vector<std::pair<int, std::wstring>> errors_;
+  int nextId_ = 1;
+  std::atomic<int> shown_{0};
+  std::mutex frameMu_;
+  OnFrame onFrame_;
+  int capFor_ = 0;  // (watcher) the app the capture runs for
+  WindowCapture cap_;
+  std::thread watch_;
+  std::atomic<bool> stop_{false};
+  HANDLE wake_ = nullptr;
+  // Input state.
+  bool touchDown_ = false;
+  uint32_t prevButtons_ = 0;
+  ULONGLONG repeatAt_ = 0;
+  uint32_t repeatKey_ = 0;
+  uint32_t packet_ = 0;
+};
+
+}  // namespace space

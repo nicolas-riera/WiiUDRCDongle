@@ -5,6 +5,7 @@
 #include "net/crypto.h"
 #include "usb/devenum.h"
 #include "usb/driver_setup.h"
+#include "video/convert.h"
 #include "video/h264_encoder.h"
 
 #include <lmcons.h>
@@ -37,6 +38,9 @@ constexpr UINT kMsgAnimFrame = WM_APP + 12;  // display clock tick (GamePad UI a
 constexpr UINT kMsgVolume = WM_APP + 13;     // GamePad volume slider moved
 constexpr UINT kMsgStick = WM_APP + 15;      // left stick moved (battery graph scrolling)
 constexpr UINT kMsgPrivacy = WM_APP + 14;    // an app started / stopped using the pad's camera or mic
+constexpr UINT kMsgSpace = WM_APP + 16;       // Second espace: its apps changed
+constexpr UINT kMsgSpaceIcons = WM_APP + 17;  // Second espace: icons loaded
+constexpr UINT kMsgSpaceCatalog = WM_APP + 18;  // Second espace: the Start menu's programs listed
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
                    kTimerDiagShell = 7, kTimerPrivacy = 8;
@@ -265,6 +269,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     Log(std::format("running mode: {}", (int)r));
     if (r != pad::Mode::Duplicate) StopDuplicate();
     SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_));
+    spaceActive_ = r == pad::Mode::Space;  // (its apps keep running otherwise: closed only when quit)
   };
   h.listScreens = [this] {
     monitors_ = win::ListMonitors();
@@ -333,6 +338,10 @@ void Controller::Start(const ui::WiiAssets& assets) {
     });
   };
   h.touchScreen = [this](bool down, float x, float y) {
+    if (spaceActive_ && space_) {  // Second espace: the finger is the app's mouse
+      space_->Touch(down, x, y);
+      return;
+    }
     POINT pt{};
     bool in = screenCap_ && screenCap_->MapToScreen(x, y, &pt);
     if (down && !touch_.active()) Log(std::format("touch: pad ({:.3f}, {:.3f}) -> screen ({}, {}){}", x, y, pt.x, pt.y, in ? "" : " (outside)"));
@@ -357,9 +366,93 @@ void Controller::Start(const ui::WiiAssets& assets) {
     return true;
   };
   h.repeatScreen = [this] {
-    if (screenCap_) screenCap_->Repeat();
+    if (spaceActive_ && space_) space_->Repeat();
+    else if (screenCap_) screenCap_->Repeat();
+  };
+  // Second espace.
+  h.spaceItems = [this](const std::wstring& folder) { return SpaceList(folder); };
+  h.spaceIcon = [this](const std::wstring& file, std::vector<uint8_t>& bgra) {
+    std::lock_guard l(iconMutex_);
+    auto it = icons_.find(file);
+    if (it != icons_.end()) {
+      if (it->second.empty()) return false;
+      bgra = it->second;
+      return true;
+    }
+    if (std::find(iconQueue_.begin(), iconQueue_.end(), file) == iconQueue_.end()) {
+      iconQueue_.push_back(file);
+      iconCv_.notify_one();
+    }
+    return false;
+  };
+  h.spaceRunning = [this] {
+    std::vector<pad::SpaceRun> v;
+    if (!space_) return v;
+    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture});
+    return v;
+  };
+  h.spaceLaunch = [this](int index) {
+    if (!space_ || index < 0 || index >= (int)catalog_.size()) return 0;
+    std::wstring err;
+    int id = space_->Launch(catalog_[index], &err);
+    Log(std::format("space: launch {} -> {}", usb::Narrow(catalog_[index].name), id));
+    if (!id) {
+      PlaySfx(pad::Sfx::Error);
+      shell_->Notify(err.empty() ? L"Impossible de lancer l'appli" : err);
+    }
+    return id;
+  };
+  h.spaceBigPicture = [this] {
+    if (!space_) return 0;
+    std::wstring err;
+    int id = space_->LaunchBigPicture(&err);
+    if (!id) {
+      PlaySfx(pad::Sfx::Error);
+      shell_->Notify(err.empty() ? L"Impossible d'ouvrir Big Picture" : err);
+    }
+    return id;
+  };
+  h.spaceShow = [this](int id) {
+    if (!space_) return;
+    if (id && space_->shown() != id) {
+      std::lock_guard l(frameMutex_);
+      lastScreen_.clear();  // (the previous app's picture never shows for this one)
+    }
+    space_->Show(id, id ? [this](std::vector<uint8_t>&& f) { SpaceFrame(std::move(f)); } : space::Host::OnFrame{});
+  };
+  h.spaceClose = [this](int id) {
+    if (space_) space_->Close(id);
+  };
+  h.spaceCloseAll = [this] {
+    Log("space: closing all its apps");
+    if (space_) space_->CloseAll(false);
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
+  space_ = std::make_unique<space::Host>([this](const std::string& s) { Log(s); });
+  space_->onChanged = [this] { Post(kMsgSpace); };
+  catalogThread_ = std::thread([this] {
+    SetThreadDescription(GetCurrentThread(), L"space-catalog");
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto list = space::LoadStartMenu();
+    CoUninitialize();
+    {
+      std::lock_guard l(catalogMutex_);
+      catalogLoaded_ = std::move(list);
+    }
+    Post(kMsgSpaceCatalog);
+  });
+  iconThread_ = std::thread(&Controller::IconLoop, this);
+  {
+    wchar_t steam[MAX_PATH] = {};
+    DWORD n = sizeof steam;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe", RRF_RT_REG_SZ, nullptr, steam, &n) ==
+        ERROR_SUCCESS) {
+      std::wstring p = steam;
+      for (auto& ch : p)
+        if (ch == L'/') ch = L'\\';
+      shell_->SetSpaceSteamIcon(p);
+    }
+  }
   animThread_ = std::thread(&Controller::AnimClock, this);
   // Created once: the GamePad audio thread reads it.
   pcAudio_ = std::make_unique<win::AudioLoopback>([this](const std::string& s) { Log(s); });
@@ -438,6 +531,21 @@ void Controller::StopDuplicate() {
 void Controller::Shutdown() {
   Log("quitting");
   StopDuplicate();
+  // The Second espace's apps are closed with the app (their windows put back
+  // where they believe they are; what does not close is ended).
+  if (space_) {
+    spaceActive_ = false;
+    space_->CloseAll(true);
+    space_.reset();
+    Log("quitting: Second espace closed");
+  }
+  {
+    std::lock_guard l(iconMutex_);
+    iconStop_ = true;
+  }
+  iconCv_.notify_all();
+  if (iconThread_.joinable()) iconThread_.join();
+  if (catalogThread_.joinable()) catalogThread_.join();
   mic_.reset();  // (the cable back as it was)
   cam_.reset();  // (the webcam removed)
   Log("quitting: cable and webcam put back");
@@ -504,6 +612,28 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       break;
     }
     case kMsgInput: DrainInputEvents(); break;
+    case kMsgSpace:
+      if (space_) {
+        for (auto& [id, msg] : space_->TakeErrors()) {
+          Log("space: " + usb::Narrow(msg));
+          PlaySfx(pad::Sfx::Error);
+          shell_->Notify(msg);
+        }
+      }
+      if (shell_) shell_->SpaceChanged();
+      Changed();
+      break;
+    case kMsgSpaceIcons:
+      iconPosted_ = false;
+      if (shell_) shell_->SpaceIconsReady();
+      break;
+    case kMsgSpaceCatalog: {
+      std::lock_guard l(catalogMutex_);
+      catalog_ = std::move(catalogLoaded_);
+      Log(std::format("space: {} programs in the Start menu", catalog_.size()));
+      if (shell_) shell_->SpaceChanged();
+      break;
+    }
     case kMsgPrivacy: {
       // The pad's microphone streams only while an app records it.
       // The pad's camera too, while an app uses the webcam.
@@ -595,7 +725,8 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             shell_->DebugDuplicate(idx);
           }
         }
-        // Diagnostics: diag-shell.txt, pad input played one step every 400 ms:
+        // Diagnostics: diag-shell.txt, pad input played one step every 400 ms
+        // (frame NAME: what the pad shows, an app of the Second espace too):
         // home, power, aod0 / aod1 (not saved), a, b, up, down, left, right,
         // tap X Y (pad pixels), snap NAME
         // (the pad's picture to NAME.png in the app folder), wait.
@@ -669,6 +800,33 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
               };
             }
             dongle_->session().SetCamera(c == "cam1");
+          } else if (c == "frame" && !diagShell_.empty()) {  // what the pad shows (an app's picture too)
+            std::string n = diagShell_.front();
+            diagShell_.pop_front();
+            std::vector<uint8_t> f, bgra;
+            {
+              std::lock_guard l(frameMutex_);
+              f = lastFrame_;
+            }
+            if (f.size() == video::kI420Size) {
+              video::I420ToBgra(f.data(), bgra);
+              ui::ComPtr<IWICBitmap> bmp;
+              ui::Wic()->CreateBitmapFromMemory(video::kWidth, video::kHeight, GUID_WICPixelFormat32bppBGRA,
+                                                video::kWidth * 4, (UINT)bgra.size(), bgra.data(), bmp.GetAddressOf());
+              ui::ComPtr<IWICStream> st;
+              ui::ComPtr<IWICBitmapEncoder> enc;
+              ui::ComPtr<IWICBitmapFrameEncode> fr;
+              std::wstring path = (Settings::Dir() / (Widen(n) + L".png")).wstring();
+              if (bmp && SUCCEEDED(ui::Wic()->CreateStream(st.GetAddressOf())) &&
+                  SUCCEEDED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+                  SUCCEEDED(ui::Wic()->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf())) &&
+                  SUCCEEDED(enc->Initialize(st.Get(), WICBitmapEncoderNoCache)) &&
+                  SUCCEEDED(enc->CreateNewFrame(fr.GetAddressOf(), nullptr)) && SUCCEEDED(fr->Initialize(nullptr))) {
+                fr->WriteSource(bmp.Get(), nullptr);
+                fr->Commit();
+                enc->Commit();
+              }
+            }
           } else if (c == "snap" && !diagShell_.empty()) {
             std::string n = diagShell_.front();
             diagShell_.pop_front();
@@ -1004,6 +1162,10 @@ void Controller::SetEnabled(bool on) {
     TryOpen();
   } else {
     CloseDongle(DongleState::Disabled);
+    if (space_ && space_->Any()) {  // (the connection off: the pad's apps are closed)
+      Log("space: connection disabled, closing its apps");
+      space_->CloseAll(false);
+    }
   }
   Changed();
 }
@@ -1574,6 +1736,7 @@ void Controller::OnInput(const drc::InputState& s) {
       } else {
         prevTouch_ = s.touched;
       }
+      if (spaceActive_ && space_) space_->Pad(s, shell_ && shell_->padInput && !comboLatched_);
       if (vpadWanted_ && vpad_) {
         if (!(shell_ && shell_->padInput)) {
           // The home menu or a popup has the buttons: the virtual controller
@@ -1917,13 +2080,18 @@ void Controller::PlaySfx(pad::Sfx s) {
     case pad::Sfx::HomeOpen: name = "SE_HBM_APPER"; break;
     case pad::Sfx::HomeClose: name = "SE_HBM_DISAPPEAR"; break;
     case pad::Sfx::Quit: name = "SE_CMN_FINISH"; break;
+    case pad::Sfx::FolderOpen: name = "SE_FOLDER_OPEN"; break;
+    case pad::Sfx::FolderClose: name = "SE_FOLDER_CLOSE"; break;
+    case pad::Sfx::PageScroll: name = "SE_MEN_SCROLL_ICON"; break;
+    default: break;
   }
   // Activated by touch: the "_OFF" variant (no select click: the touch sound
   // already played when the finger came down).
   std::string full = name ? name : "";
   if (name && shell_ && shell_->touchActivation) {
     static const char* kWithOff[] = {"SE_CMN_DECIDE",  "SE_MEN_DECIDE_APP",   "SE_CMN_CANCEL",   "SE_CMN_CHECK_BTN",
-                                     "SE_CMN_CHECKOFF_BTN", "SE_MEN_RADIO_BTN", "SE_CMN_FINISH", "SE_HBM_DISAPPEAR"};
+                                     "SE_CMN_CHECKOFF_BTN", "SE_MEN_RADIO_BTN", "SE_CMN_FINISH", "SE_HBM_DISAPPEAR",
+                                     "SE_FOLDER_OPEN", "SE_FOLDER_CLOSE"};
     for (const char* n : kWithOff)
       if (full == n) full += "_OFF";
   }
@@ -1938,6 +2106,76 @@ void Controller::SetStatusMsg(const std::wstring& m) {
 
 void Controller::Changed() {
   if (onStatusChanged) onStatusChanged();
+}
+
+// ------------------------------------------------------------------ Second espace
+
+void Controller::SpaceFrame(std::vector<uint8_t>&& f) {
+  // As the duplicated screen's: to the pad only while it is what the pad
+  // shows; kept for the shell to draw under its popups.
+  const bool shown = shell_ && shell_->screenShown;
+  {
+    std::lock_guard l(frameMutex_);
+    lastScreen_ = f;
+    ++screenSeq_;
+    if (shown) {
+      lastFrame_ = f;
+      ++frameSeq_;
+    }
+  }
+  if (dongle_ && shown) dongle_->video().PushFrame(std::move(f));
+}
+
+// The app list: the top level (folders first where the Start menu has them,
+// then programs, in its order), or a folder's programs.
+std::vector<pad::SpaceItem> Controller::SpaceList(const std::wstring& folder) const {
+  std::vector<pad::SpaceItem> v;
+  std::map<std::wstring, size_t> folders;
+  for (size_t i = 0; i < catalog_.size(); ++i) {
+    const auto& c = catalog_[i];
+    if (!folder.empty()) {
+      if (c.folder == folder) v.push_back({c.name, c.link, (int)i, {}});
+      continue;
+    }
+    if (c.folder.empty()) {
+      v.push_back({c.name, c.link, (int)i, {}});
+      continue;
+    }
+    auto it = folders.find(c.folder);
+    if (it == folders.end()) {
+      folders[c.folder] = v.size();
+      v.push_back({c.folder, L"", -1, {c.link}});
+    } else if (v[it->second].minis.size() < 4) {
+      v[it->second].minis.push_back(c.link);
+    }
+  }
+  return v;
+}
+
+void Controller::IconLoop() {
+  SetThreadDescription(GetCurrentThread(), L"space-icons");
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  for (;;) {
+    std::wstring file;
+    {
+      std::unique_lock l(iconMutex_);
+      iconCv_.wait(l, [this] { return iconStop_ || !iconQueue_.empty(); });
+      if (iconStop_) break;
+      file = iconQueue_.front();
+      iconQueue_.pop_front();
+    }
+    std::vector<uint8_t> px;
+    if (!space::ShellIcon(file, 64, px)) px.clear();
+    bool more;
+    {
+      std::lock_guard l(iconMutex_);
+      icons_[file] = std::move(px);
+      more = !iconQueue_.empty();
+    }
+    // (one refresh per batch)
+    if (!more && !iconPosted_.exchange(true)) Post(kMsgSpaceIcons);
+  }
+  CoUninitialize();
 }
 
 }  // namespace app

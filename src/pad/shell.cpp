@@ -32,6 +32,9 @@ enum Id {
   kSleep0 = 100, kOff0 = 110,     // automatic sleep / turn off choices (+ index)
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
   kRunResume = 90, kRunChange, kRunQuit,  // running mode panel
+  // Second espace: tiles of the page, page arrows, Big Picture, the apps on
+  // the pad (+ their close buttons).
+  kSpaceTile0 = 200, kSpacePrev = 230, kSpaceNext, kSpaceBP, kSpaceRun0 = 240, kSpaceRunX0 = 250,
 };
 
 // Home menu: the four modes in a row; with a mode running, it takes the top
@@ -209,6 +212,52 @@ std::wstring LongDate() {
 }
 }  // namespace
 
+// Second espace layout (see the section at the end).
+namespace {
+constexpr int kSpaceCols = 5, kSpacePer = 15;
+constexpr float kSpTileW = 132, kSpTileH = 90, kSpGapX = 12, kSpGapY = 8;
+constexpr float kSpGridX = (kW - kSpaceCols * kSpTileW - (kSpaceCols - 1) * kSpGapX) / 2, kSpGridY = 94;
+constexpr D2D1_RECT_F kSpGrid{0, kSpGridY - 6, kW, kSpGridY + 3 * kSpTileH + 2 * kSpGapY + 6};
+constexpr D2D1_RECT_F kSpPrev{10, 196, 54, 276}, kSpNext{kW - 54, 196, kW - 10, 276};
+constexpr D2D1_RECT_F kSpBP{kW - 222, 47, kW - 20, 85};
+constexpr int kSpPageMs = 300;
+
+D2D1_RECT_F SpaceTileRect(int i) {
+  int r = i / kSpaceCols, c = i % kSpaceCols;
+  float x = kSpGridX + c * (kSpTileW + kSpGapX), y = kSpGridY + r * (kSpTileH + kSpGapY);
+  return {x, y, x + kSpTileW, y + kSpTileH};
+}
+
+D2D1_RECT_F SpaceChip(int i, int n) {
+  const float x0 = 244, x1 = kW - 20, gap = 10;
+  float w = std::min(200.f, (x1 - x0 - (n - 1) * gap) / std::max(n, 1));
+  return {x0 + i * (w + gap), 400, x0 + i * (w + gap) + w, 460};
+}
+D2D1_RECT_F SpaceChipClose(D2D1_RECT_F chip) { return {chip.right - 36, chip.top + 14, chip.right - 6, chip.top + 44}; }
+
+// One line, shortened with an ellipsis to fit.
+std::wstring Ellipsize(Canvas& c, const std::wstring& s, float w, float size, bool bold = false) {
+  if (c.TextWidth(s, size, bold) <= w) return s;
+  std::wstring t = s;
+  while (!t.empty() && c.TextWidth(t + L"…", size, bold) > w) t.pop_back();
+  while (!t.empty() && t.back() == L' ') t.pop_back();
+  return t + L"…";
+}
+// Two lines at most (words kept whole on the first one).
+std::wstring TwoLines(Canvas& c, const std::wstring& s, float w, float size) {
+  if (c.TextWidth(s, size) <= w) return s;
+  size_t cut = 0;
+  for (size_t i = 0; i <= s.size(); ++i)
+    if (i == s.size() || s[i] == L' ') {
+      if (c.TextWidth(s.substr(0, i), size) <= w) cut = i;
+      else break;
+    }
+  if (!cut) return Ellipsize(c, s, w, size);
+  std::wstring rest = s.substr(cut + 1);
+  return s.substr(0, cut) + L"\n" + Ellipsize(c, rest, w, size);
+}
+}  // namespace
+
 Shell::Shell(Host host) : host_(std::move(host)) {
   clock0_ = NowMs();
   lastActivity_ = clock0_;
@@ -234,6 +283,7 @@ void Shell::ReleaseTarget() {
   screenUnder_.Reset();
   screenUnderSeq_ = 0;
   screenThumbs_.clear();
+  spaceIcons_.clear();
   zoomBg_.Reset();
   blurFx_.Reset();
   liveBlurFx_.Reset();
@@ -277,6 +327,13 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
       if (screens_[i].name == dupNameRaw_ && (index < 0 || i == dupIndex_)) index = i;
     if (index >= 0) StartDuplicate(index);
   }
+  // The Second espace's apps kept running while the pad was away.
+  spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
+  if (!spaceRuns_.empty() && running_ == Mode::Menu) {
+    SetRunning(Mode::Space);
+    if (fresh) spacePicking_ = true;
+  }
+  spaceWaiting_ = 0;
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
   SetMode(fresh ? start : resume);
   // PC locked: straight to sleep; unlocking wakes it unless it was to sleep anyway.
@@ -641,6 +698,15 @@ void Shell::SetMode(Mode m) {
   } else if (host_.setThumbsLive) {
     host_.setThumbsLive(false);
   }
+  if (m == Mode::Space) {
+    if (spacePicking_ || !spaceApp_) {
+      spacePicking_ = true;
+      SpaceLoad();
+      spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
+      focus_ = spaceItems_.empty() ? (int)kSpaceBP : (int)kSpaceTile0;
+    }
+    if (host_.spaceShow) host_.spaceShow(spaceApp_);
+  }
   if (m == Mode::Settings) {
     focus_ = kBright1 + brightness_ - 1;
     scroll_ = scrollTarget_ = scrollVel_ = 0;
@@ -683,7 +749,8 @@ std::vector<Shell::Item> Shell::Items() const {
 std::vector<Shell::Item> Shell::MenuItems() const {
   std::vector<Item> v;
   if (running_ != Mode::Menu)
-    for (auto& [id, r] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) v.push_back({r, id});
+    for (auto& [id, r] : RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space))
+      v.push_back({r, id});
   for (int i = 0; i < 4; ++i)
     if (running_ == Mode::Menu || i != (int)running_ - 1) v.push_back({MenuTile(i, running_), i});
   v.push_back({{20, 400, 230, 460}, kSettings});
@@ -711,8 +778,10 @@ std::vector<Shell::Item> Shell::BaseItems() const {
         for (int i = 0; i < (int)screens_.size() && i < 8; ++i) v.push_back({ScreenCard(i, (int)screens_.size()), kScreen0 + i});
       v.push_back({{20, 400, 230, 460}, kBack});
       break;
-    case Mode::Extend:
     case Mode::Space:
+      if (SpaceShowing()) break;
+      return SpaceItems();
+    case Mode::Extend:
       v.push_back({{20, 400, 230, 460}, kBack});
       break;
     default:
@@ -731,6 +800,9 @@ void Shell::MoveFocus(int dx, int dy) {
     } else if (dx) {
       f = f == kConfirmNo ? kConfirmYes : kConfirmNo;
     }
+  } else if (mode_ == Mode::Space && !powerMenu_ && !graph_) {
+    SpaceMove(dx, dy);
+    return;
   } else if (mode_ == Mode::Duplicate && f >= kScreen0) {
     int n = std::min((int)screens_.size(), 8), i = f - kScreen0;
     if (dx) i = std::clamp(i + dx, 0, n - 1);
@@ -985,6 +1057,10 @@ void Shell::OnButtons(uint32_t pressed, uint32_t held) {
     }
     Render();
   }
+  if (mode_ == Mode::Space && !overlay && !spaceWaiting_) {  // L / R: previous / next page
+    if (pressed & drc::BTN_L) SpaceSetPage(spacePage_ - 1);
+    if (pressed & drc::BTN_R) SpaceSetPage(spacePage_ + 1);
+  }
   if (pressed & drc::BTN_LEFT) MoveFocus(-1, 0);
   if (pressed & drc::BTN_RIGHT) MoveFocus(1, 0);
   if (pressed & drc::BTN_UP) MoveFocus(0, -1);
@@ -1073,6 +1149,35 @@ void Shell::OnTouch(bool down, float x, float y) {
         if (NowMs() - graphLastT_ > 80) graphVel_ = 0;  // finger stopped before lifting
         graphVel_ = std::clamp(graphVel_, -span * 3.f, span * 3.f);
       }
+      Render();
+      return;
+    }
+  }
+  // Second espace: a horizontal swipe over the tiles turns the page.
+  if (mode_ == Mode::Space && !SpaceShowing() && !Popup() && !spaceWaiting_) {
+    if (down && !touchDown_) {
+      spaceDragX_ = px;
+      spaceDragDx_ = 0;
+      spaceDragging_ = false;
+    } else if (down && touchDown_) {
+      spaceDragDx_ = px - spaceDragX_;
+      if (!spaceDragging_ && std::abs(spaceDragDx_) > 24 && In(kSpGrid, spaceDragX_, py) && SpacePages() > 1) {
+        spaceDragging_ = true;
+        pressed_ = -1;
+      }
+      if (spaceDragging_) {
+        Render();
+        return;
+      }
+    } else if (!down && spaceDragging_) {
+      spaceDragging_ = false;
+      touchDown_ = false;
+      int dir = spaceDragDx_ < -60 ? 1 : spaceDragDx_ > 60 ? -1 : 0;
+      int before = spacePage_;
+      if (dir) SpaceSetPage(spacePage_ + dir);
+      if (spacePage_ != before)  // (the slide goes on from where the finger left it)
+        spacePageAt_ = NowMs() - (int64_t)(kSpPageMs * std::min(0.9f, std::abs(spaceDragDx_) / kW));
+      spaceDragDx_ = 0;
       Render();
       return;
     }
@@ -1179,11 +1284,38 @@ void Shell::OnTouch(bool down, float x, float y) {
 }
 
 void Shell::Activate(int id) {
+  if (id >= kSpaceTile0 && id < kSpaceRunX0 + 8) {
+    SpaceActivate(id);
+    return;
+  }
   if (id >= kTileController && id <= kTileSpace) {
     Mode m = TileMode(id);
     if (!available_[(int)m]) {
       host_.sound(Sfx::Error);
       Toast(L"Ce mode arrive bientôt");
+      return;
+    }
+    // Leaving the Second espace for another mode: its apps are closed, once confirmed.
+    if (running_ == Mode::Space && m != Mode::Space && !spaceRuns_.empty()) {
+      if (!spaceQuitOk_) {
+        SpaceConfirmQuit([this, id] {
+          spaceQuitOk_ = true;
+          Activate(id);
+          spaceQuitOk_ = false;
+        });
+        return;
+      }
+      if (host_.spaceCloseAll) host_.spaceCloseAll();
+      spaceApp_ = 0;
+      spacePicking_ = true;
+      if (host_.spaceShow) host_.spaceShow(0);
+    }
+    if (m == Mode::Space) {  // the app list opens (as a Wii U folder)
+      spacePicking_ = true;
+      spaceFolder_.clear();
+      SetMode(Mode::Space);
+      host_.sound(Sfx::FolderOpen);
+      Render();
       return;
     }
     auto t = tileNow_.find(id);
@@ -1195,7 +1327,8 @@ void Shell::Activate(int id) {
     // What runs is already behind: the menu just fades away (over the live
     // duplicated screen), or cross-fades into the controller mode.
     host_.sound(Sfx::HomeClose);
-    bool screen = running_ == Mode::Duplicate && dupStreaming_;
+    if (running_ == Mode::Space) spacePicking_ = spaceApp_ == 0;
+    bool screen = (running_ == Mode::Duplicate && dupStreaming_) || (running_ == Mode::Space && spaceApp_);
     SetMode(running_);
     if (screen) {
       transPending_ = false;
@@ -1206,13 +1339,30 @@ void Shell::Activate(int id) {
       transForward_ = true;  // like unlocking a phone into an app
     }
     Render();
+  } else if (id == kRunChange && running_ == Mode::Space) {
+    spacePicking_ = true;
+    SetMode(Mode::Space);
+    host_.sound(Sfx::FolderOpen);
   } else if (id == kRunChange) {
     host_.sound(Sfx::Decide);
     ChangeScreen();
+  } else if (id == kRunQuit && running_ == Mode::Space && !spaceQuitOk_) {
+    SpaceConfirmQuit([this] {
+      spaceQuitOk_ = true;
+      Activate(kRunQuit);
+      spaceQuitOk_ = false;
+    });
+    return;
   } else if (id == kRunQuit) {
     host_.sound(Sfx::Quit);
+    if (running_ == Mode::Space) {
+      if (host_.spaceCloseAll) host_.spaceCloseAll();
+      if (host_.spaceShow) host_.spaceShow(0);
+      spaceApp_ = 0;
+      spacePicking_ = true;
+    }
     // The duplicated screen behind fades into the floating icons (not white).
-    if (running_ == Mode::Duplicate && screenUnder_) {
+    if ((running_ == Mode::Duplicate || running_ == Mode::Space) && screenUnder_) {
       ReleaseBackground();
       bgFrom_ = screenUnder_;
     }
@@ -1413,7 +1563,20 @@ void Shell::Back() {
     return;
   }
   if (mode_ == Mode::Menu || mode_ == Mode::Controller) return;
-  host_.sound(Sfx::Cancel);
+  if (mode_ == Mode::Space && spaceWaiting_) {  // starting: cancelled
+    if (host_.spaceClose) host_.spaceClose(spaceWaiting_);
+    spaceWaiting_ = 0;
+    focus_ = kSpaceTile0;
+    host_.sound(Sfx::Cancel);
+    Render();
+    return;
+  }
+  if (mode_ == Mode::Space && !spaceFolder_.empty()) {
+    SpaceCloseFolder();
+    Render();
+    return;
+  }
+  host_.sound(mode_ == Mode::Space ? Sfx::FolderClose : Sfx::Cancel);
   int from = mode_ == Mode::Settings ? kSettings : running_ != Mode::Menu ? kRunResume : (int)mode_ - 1;
   SetMode(Mode::Menu);
   focus_ = std::max(from, 0);
@@ -1728,7 +1891,7 @@ void Shell::Render() {
   screenShown = ShowingScreen();
   popupShown = Popup();
   padInput = !asleep_ && !Popup() && running_ != Mode::Menu && mode_ == running_ &&
-             (running_ == Mode::Controller || (dupStreaming_ && !picking_));
+             (running_ == Mode::Controller || (dupStreaming_ && !picking_) || SpaceShowing());
   if (!rt_ || !connected_) return;  // no pad: nothing to draw
   if (ShowingScreen()) {
     // The duplicated screen is on the pad: draw nothing over it. After a
@@ -1743,7 +1906,7 @@ void Shell::Render() {
     UpdateAnimating();
     return;
   }
-  if (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) coveredScreen_ = true;
+  if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) coveredScreen_ = true;
   if (transPending_) {
     transPending_ = false;
     Snapshot(snap_);
@@ -1932,7 +2095,7 @@ void Shell::DrawScene(Canvas& c) {
     if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
     return;
   }
-  if (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) {
+  if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) {
     // Under a popup (or an indicator, or the status bar after waking): the
     // duplicated screen stays visible and live, the captured frames reach
     // the pad only through these frames meanwhile.
@@ -1965,7 +2128,7 @@ void Shell::DrawScene(Canvas& c) {
     // Wii U Menu's floating icons.
     float in = menuInAt_ ? EaseOut((NowMs() - menuInAt_) / 300.f) : 1.f;
     if (in >= 1) menuInAt_ = 0;
-    if (dupStreaming_ && running_ == Mode::Duplicate) {
+    if ((dupStreaming_ && running_ == Mode::Duplicate) || (running_ == Mode::Space && spaceApp_)) {
       DrawLiveScreen(c, true, in);  // lightly blurred: the menu's text stays readable
       c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * in));
     } else {
@@ -1982,6 +2145,7 @@ void Shell::DrawScene(Canvas& c) {
       case Mode::Menu: DrawMenu(c); break;
       case Mode::Settings: DrawSettings(c); break;
       case Mode::Duplicate: DrawScreenPicker(c); break;
+      case Mode::Space: DrawSpace(c); break;
       default: DrawPlaceholder(c); break;
     }
     if (in < 1) {
@@ -2415,15 +2579,18 @@ void Shell::DrawMenu(Canvas& c) {
     pill.right = pill.left + c.TextWidth(L"En cours", 12, true) + 20;
     c.Fill(pill, pal::Rgb(0x2fb04a), 10);
     c.Text(L"En cours", pill, 12, pal::kWhite, Align::Center, true);
-    std::wstring detail = running_ == Mode::Duplicate
-                              ? (dupName_.empty() ? L"Écran du PC" : dupName_)
-                              : vpad_ ? L"Manette Switch Pro branchée sur le PC" : L"Manette virtuelle indisponible";
+    std::wstring detail = running_ == Mode::Duplicate ? (dupName_.empty() ? L"Écran du PC" : dupName_)
+                          : running_ == Mode::Space ? Ellipsize(c, SpaceNames(), r.right - tx - 20, 14)
+                          : vpad_                   ? L"Manette Switch Pro branchée sur le PC"
+                                                    : L"Manette virtuelle indisponible";
     c.Text(detail, {tx, r.top + 48, r.right - 20, r.top + 70}, 14, pal::kTextDim);
-    for (auto& [id, b] : RunButtons(running_ == Mode::Duplicate && screens_.size() != 1)) {
+    for (auto& [id, b] : RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space)) {
       Item it{b, id};
       DrawFocus(c, it, 26);
       GlossButton(c, b, 23, id == pressed_);
-      const wchar_t* label = id == kRunResume ? L"Reprendre" : id == kRunChange ? L"Changer d'écran" : L"Quitter";
+      const wchar_t* label = id == kRunResume ? L"Reprendre"
+                             : id == kRunChange ? (running_ == Mode::Space ? L"Applis" : L"Changer d'écran")
+                                                : L"Quitter";
       c.Text(label, b, 17, id == kRunQuit ? pal::kRed : pal::kText, Align::Center, id == kRunResume);
     }
     rt_->PopLayer();
@@ -2931,6 +3098,430 @@ void Shell::DrawCapture(Canvas& c) {
   c.Fill(keys, pal::kAccentSoft, 14);
   c.Text(captureHeld_ ? drc::ButtonsText(captureHeld_) : L"…", keys, 26, pal::kAccentDark, Align::Center, true);
   PopPopupAnim();
+}
+
+// ------------------------------------------------------------------ Second espace
+// The app list, as the Wii U Menu: pages of 5 x 3 tiles (Start menu programs
+// and folders), arrows and a swipe between pages, Big Picture in the top
+// right corner, the apps on the pad along the bottom (show, close). An app
+// started from it fills the pad; the home menu's panel resumes it, opens the
+// list again, or quits the mode (its apps closed, after a confirmation).
+
+
+ID2D1Bitmap* Shell::SpaceIcon(const std::wstring& file) {
+  if (file.empty() || !rt_) return nullptr;
+  auto it = spaceIcons_.find(file);
+  if (it != spaceIcons_.end()) return it->second.Get();
+  std::vector<uint8_t> px;
+  if (!host_.spaceIcon || !host_.spaceIcon(file, px) || px.size() != 64 * 64 * 4) return nullptr;
+  ComPtr<ID2D1Bitmap> b;
+  rt_->CreateBitmap({64, 64}, px.data(), 64 * 4,
+                    D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                    b.GetAddressOf());
+  spaceIcons_[file] = b;
+  return b.Get();
+}
+
+void Shell::SpaceLoad() {
+  spaceItems_ = host_.spaceItems ? host_.spaceItems(spaceFolder_) : std::vector<SpaceItem>{};
+  spacePage_ = std::clamp(spacePage_, 0, SpacePages() - 1);
+}
+
+int Shell::SpacePages() const { return std::max(1, ((int)spaceItems_.size() + kSpacePer - 1) / kSpacePer); }
+
+void Shell::SpaceSetPage(int page) {
+  page = std::clamp(page, 0, SpacePages() - 1);
+  if (page == spacePage_) return;
+  spacePageFrom_ = spacePage_;
+  spacePageAt_ = NowMs();
+  spacePage_ = page;
+  host_.sound(Sfx::PageScroll);
+  int n = std::min(kSpacePer, (int)spaceItems_.size() - page * kSpacePer);
+  if (focus_ >= kSpaceTile0 && focus_ < kSpaceTile0 + kSpacePer && focus_ - kSpaceTile0 >= n)
+    focus_ = kSpaceTile0 + std::max(0, n - 1);
+  Render();
+}
+
+void Shell::SpaceOpenFolder(const std::wstring& name) {
+  spaceFolderFocus_ = focus_;
+  spaceFolderPage_ = spacePage_;
+  spaceFolder_ = name;
+  spacePage_ = 0;
+  spacePageAt_ = 0;
+  SpaceLoad();
+  focus_ = kSpaceTile0;
+  spaceFolderAt_ = NowMs();
+  BeginTransition();
+  host_.sound(Sfx::FolderOpen);
+}
+
+void Shell::SpaceCloseFolder() {
+  spaceFolder_.clear();
+  SpaceLoad();
+  spacePage_ = std::clamp(spaceFolderPage_, 0, SpacePages() - 1);
+  spacePageAt_ = 0;
+  focus_ = spaceFolderFocus_;
+  spaceFolderAt_ = NowMs();
+  BeginTransition();
+  host_.sound(Sfx::FolderClose);
+}
+
+std::wstring Shell::SpaceNames() const {
+  std::wstring s;
+  for (auto& r : spaceRuns_) s += (s.empty() ? L"" : L", ") + r.name;
+  return s;
+}
+
+void Shell::SpaceConfirmQuit(std::function<void()> then) {
+  host_.sound(Sfx::Popup);
+  overlayFocus_ = focus_;
+  confirm_ = std::make_unique<Confirm>(Confirm{L"Quitter le Second espace ?",
+                                               L"Ces applis seront fermées : " + SpaceNames() + L".", L"Quitter",
+                                               std::move(then)});
+  PopupOpened();
+  focus_ = kConfirmNo;
+  Render();
+}
+
+// The app fills the pad, growing out of what was touched.
+void Shell::SpaceShowApp(int id, D2D1_RECT_F from) {
+  spaceApp_ = id;
+  spacePicking_ = false;
+  spaceWaiting_ = 0;
+  if (host_.spaceShow) host_.spaceShow(id);
+  SetRunning(Mode::Space);
+  if (mode_ != Mode::Space) SetMode(Mode::Space);
+  coveredScreen_ = true;
+  StartZoom(from);
+  Render();
+}
+
+void Shell::SpaceChanged() {
+  spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
+  auto find = [&](int id) -> SpaceRun* {
+    for (auto& r : spaceRuns_)
+      if (r.id == id) return &r;
+    return nullptr;
+  };
+  if (spaceWaiting_) {
+    SpaceRun* r = find(spaceWaiting_);
+    if (!r) {
+      spaceWaiting_ = 0;
+    } else if (r->window) {
+      int id = spaceWaiting_;
+      spaceWaiting_ = 0;
+      if (mode_ == Mode::Space && spacePicking_ && !Popup()) {
+        host_.sound(Sfx::DecideApp);
+        SpaceShowApp(id, spaceWaitFrom_);
+      } else {
+        spaceApp_ = id;  // (shown when the mode is resumed)
+        if (host_.spaceShow) host_.spaceShow(id);
+      }
+    }
+  }
+  if (spaceApp_) {
+    SpaceRun* r = find(spaceApp_);
+    if (!r || !r->window) {
+      // Closed (or its window gone): back to the list.
+      std::wstring name;
+      for (auto& v : spaceRunsShownNames_)
+        if (v.first == spaceApp_) name = v.second;
+      spaceApp_ = 0;
+      if (host_.spaceShow) host_.spaceShow(0);
+      if (mode_ == Mode::Space && !spacePicking_) {
+        spacePicking_ = true;
+        SpaceLoad();
+        focus_ = kSpaceTile0;
+        BeginTransition();
+        if (!name.empty()) Toast(name + L" s'est fermée");
+      }
+    }
+  }
+  spaceRunsShownNames_.clear();
+  for (auto& r : spaceRuns_) spaceRunsShownNames_.push_back({r.id, r.name});
+  if (spaceRuns_.empty()) {
+    if (running_ == Mode::Space) SetRunning(Mode::Menu);
+  } else if (running_ != Mode::Space && (mode_ == Mode::Space || running_ == Mode::Menu)) {
+    SetRunning(Mode::Space);
+  }
+  // A chip focused that went away.
+  if (focus_ >= kSpaceRun0 && focus_ < kSpaceRunX0 + 8 && (focus_ - kSpaceRun0) % 10 >= (int)spaceRuns_.size())
+    focus_ = kBack;
+  Render();
+}
+
+std::vector<Shell::Item> Shell::SpaceItems() const {
+  std::vector<Item> v;
+  if (spaceWaiting_) {  // only Back (cancels)
+    v.push_back({{20, 400, 230, 460}, kBack});
+    return v;
+  }
+  int n = std::min(kSpacePer, (int)spaceItems_.size() - spacePage_ * kSpacePer);
+  for (int i = 0; i < n; ++i) v.push_back({SpaceTileRect(i), kSpaceTile0 + i});
+  if (spacePage_ > 0) v.push_back({kSpPrev, kSpacePrev});
+  if (spacePage_ < SpacePages() - 1) v.push_back({kSpNext, kSpaceNext});
+  if (spaceFolder_.empty()) v.push_back({kSpBP, kSpaceBP});
+  v.push_back({{20, 400, 230, 460}, kBack});
+  int k = std::min<int>((int)spaceRuns_.size(), 8);
+  for (int i = 0; i < k; ++i) {
+    D2D1_RECT_F chip = SpaceChip(i, k);
+    v.push_back({chip, kSpaceRun0 + i});
+    v.push_back({SpaceChipClose(chip), kSpaceRunX0 + i});  // (after the chip: wins the touch)
+  }
+  return v;
+}
+
+void Shell::SpaceMove(int dx, int dy) {
+  int f = focus_;
+  const int n = std::min(kSpacePer, (int)spaceItems_.size() - spacePage_ * kSpacePer);
+  const int runs = std::min<int>((int)spaceRuns_.size(), 8);
+  std::vector<int> bottom{kBack};
+  for (int i = 0; i < runs; ++i) bottom.push_back(kSpaceRun0 + i), bottom.push_back(kSpaceRunX0 + i);
+  auto lastRowTile = [&](int col) {
+    if (n <= 0) return spaceFolder_.empty() ? (int)kSpaceBP : (int)kBack;
+    int lastRow = (n - 1) / kSpaceCols, i = std::min(lastRow * kSpaceCols + col, n - 1);
+    return kSpaceTile0 + i;
+  };
+  if (spaceWaiting_) {
+    f = kBack;
+  } else if (f >= kSpaceTile0 && f < kSpaceTile0 + kSpacePer) {
+    int i = f - kSpaceTile0, r = i / kSpaceCols, c = i % kSpaceCols;
+    if (dx) {
+      int nc = c + dx;
+      if (nc < 0 || nc >= kSpaceCols || i + dx >= n) {
+        // Past the edge: the next / previous page, same row.
+        int page = spacePage_ + dx;
+        if (page >= 0 && page < SpacePages()) {
+          SpaceSetPage(page);
+          int pn = std::min(kSpacePer, (int)spaceItems_.size() - page * kSpacePer);
+          int want = r * kSpaceCols + (dx > 0 ? 0 : kSpaceCols - 1);
+          focus_ = kSpaceTile0 + std::clamp(want, 0, std::max(0, pn - 1));
+          Render();
+          return;
+        }
+      } else {
+        f = kSpaceTile0 + i + dx;
+      }
+    }
+    if (dy < 0) f = r == 0 ? (spaceFolder_.empty() ? (int)kSpaceBP : f) : f - kSpaceCols;
+    if (dy > 0) {
+      if (i + kSpaceCols < n) f = f + kSpaceCols;
+      else if (r < (n - 1) / kSpaceCols) f = kSpaceTile0 + n - 1;
+      else f = kBack;
+    }
+  } else if (f == kSpaceBP) {
+    if (dy > 0) f = n > 0 ? kSpaceTile0 + std::min(n, kSpaceCols) - 1 : (int)kBack;
+  } else {
+    auto it = std::find(bottom.begin(), bottom.end(), f);
+    int i = it == bottom.end() ? 0 : (int)(it - bottom.begin());
+    if (dx) f = bottom[std::clamp(i + dx, 0, (int)bottom.size() - 1)];
+    if (dy < 0) f = lastRowTile(f == kBack ? 0 : std::min(kSpaceCols - 1, 1 + i / 2));
+  }
+  if (f != focus_) {
+    focus_ = f;
+    host_.sound(Sfx::Cursor);
+    Render();
+  }
+}
+
+void Shell::SpaceActivate(int id) {
+  if (id >= kSpaceTile0 && id < kSpaceTile0 + kSpacePer) {
+    int idx = spacePage_ * kSpacePer + (id - kSpaceTile0);
+    if (idx >= (int)spaceItems_.size()) return;
+    const SpaceItem it = spaceItems_[idx];
+    if (it.index < 0) {
+      SpaceOpenFolder(it.name);
+      Render();
+      return;
+    }
+    for (auto& r : spaceRuns_)  // on the pad already: shown
+      if (r.icon == it.icon && r.window) {
+        host_.sound(Sfx::DecideApp);
+        SpaceShowApp(r.id, SpaceTileRect(id - kSpaceTile0));
+        return;
+      }
+    host_.sound(Sfx::DecideApp);
+    int run = host_.spaceLaunch ? host_.spaceLaunch(it.index) : 0;
+    if (run) {
+      spaceWaiting_ = run;
+      spaceWaitAt_ = NowMs();
+      spaceWaitFrom_ = SpaceTileRect(id - kSpaceTile0);
+      spaceWaitName_ = it.name;
+      focus_ = kBack;
+    }
+    Render();
+  } else if (id == kSpaceBP) {
+    for (auto& r : spaceRuns_)
+      if (r.bigPicture && r.window) {
+        host_.sound(Sfx::DecideApp);
+        SpaceShowApp(r.id, kSpBP);
+        return;
+      }
+    host_.sound(Sfx::DecideApp);
+    int run = host_.spaceBigPicture ? host_.spaceBigPicture() : 0;
+    if (run) {
+      spaceWaiting_ = run;
+      spaceWaitAt_ = NowMs();
+      spaceWaitFrom_ = kSpBP;
+      spaceWaitName_ = L"Steam Big Picture";
+      focus_ = kBack;
+    }
+    Render();
+  } else if (id == kSpacePrev || id == kSpaceNext) {
+    SpaceSetPage(spacePage_ + (id == kSpaceNext ? 1 : -1));
+  } else if (id >= kSpaceRun0 && id < kSpaceRun0 + 8) {
+    int i = id - kSpaceRun0;
+    if (i >= (int)spaceRuns_.size()) return;
+    const SpaceRun r = spaceRuns_[i];
+    if (!r.window) {
+      host_.sound(Sfx::Error);
+      Toast(r.name + L" n'a pas de fenêtre ouverte");
+      return;
+    }
+    host_.sound(Sfx::DecideApp);
+    SpaceShowApp(r.id, SpaceChip(i, std::min<int>((int)spaceRuns_.size(), 8)));
+  } else if (id >= kSpaceRunX0 && id < kSpaceRunX0 + 8) {
+    int i = id - kSpaceRunX0;
+    if (i >= (int)spaceRuns_.size()) return;
+    host_.sound(Sfx::Quit);
+    Toast(L"Fermeture de " + spaceRuns_[i].name + L"…");
+    if (host_.spaceClose) host_.spaceClose(spaceRuns_[i].id);
+  }
+}
+
+void Shell::DrawSpaceGrid(Canvas& c, int page, float dx, bool interactive) {
+  const int n = std::min(kSpacePer, (int)spaceItems_.size() - page * kSpacePer);
+  if (dx != 0) rt_->SetTransform(D2D1::Matrix3x2F::Translation(dx, 0));
+  for (int i = 0; i < n; ++i) {
+    const SpaceItem& it = spaceItems_[page * kSpacePer + i];
+    D2D1_RECT_F r = SpaceTileRect(i);
+    const int id = kSpaceTile0 + i;
+    const bool pressed = interactive && id == pressed_;
+    if (interactive && dx == 0) DrawFocus(c, {r, id}, 18);
+    Glass(c, r, 14, pressed);
+    const float cx = (r.left + r.right) / 2;
+    if (it.index < 0) {  // a folder: a tab, and its first programs' icons
+      D2D1_RECT_F body{cx - 30, r.top + 12, cx + 30, r.top + 56};
+      c.Fill({body.left + 2, body.top - 5, body.left + 26, body.top + 6}, pal::Rgb(0x5bb8e8), 4);
+      c.VGradient(body, pal::Rgb(0x8fd3f5), pal::Rgb(0x4aaee0), 6);
+      for (size_t k = 0; k < it.minis.size() && k < 4; ++k) {
+        float mx = body.left + 6 + (k % 2) * 25, my = body.top + 3 + (k / 2) * 20;
+        if (ID2D1Bitmap* b = SpaceIcon(it.minis[k])) c.Bitmap(b, {mx, my, mx + 20, my + 20});
+      }
+    } else if (ID2D1Bitmap* b = SpaceIcon(it.icon)) {
+      c.Bitmap(b, {cx - 24, r.top + 9, cx + 24, r.top + 57});
+    } else {
+      c.Fill({cx - 22, r.top + 11, cx + 22, r.top + 55}, pal::Rgb(0xd8dde2, 0.8f), 8);
+    }
+    for (auto& run : spaceRuns_)  // on the pad: a green dot
+      if (it.index >= 0 && run.icon == it.icon) c.Circle({r.right - 11, r.top + 11}, 5, pal::kGreen);
+    c.Text(TwoLines(c, it.name, kSpTileW - 12, 12), {r.left + 4, r.top + 58, r.right - 4, r.bottom - 2}, 12, kInk,
+           Align::Center);
+  }
+  if (dx != 0) rt_->SetTransform(D2D1::IdentityMatrix());
+}
+
+void Shell::DrawSpace(Canvas& c) {
+  const int64_t now = NowMs();
+  // Title (the folder open, if any), Big Picture in the corner.
+  std::wstring title = spaceFolder_.empty() ? std::wstring(L"Second espace") : spaceFolder_;
+  if (!spaceFolder_.empty()) {
+    c.Fill({30, 56, 54, 76}, pal::Rgb(0x4aaee0), 4);
+    c.Fill({30, 52, 42, 58}, pal::Rgb(0x5bb8e8), 2);
+  }
+  float tx = spaceFolder_.empty() ? 30.f : 62.f;
+  c.Text(Ellipsize(c, title, kSpBP.left - tx - 20, 24, true), {tx, 46, kSpBP.left - 10, 86}, 24, kInk, Align::Left, true);
+  if (spaceFolder_.empty() && !spaceWaiting_) {
+    Item bp{kSpBP, kSpaceBP};
+    DrawFocus(c, bp, 21);
+    GlossButton(c, kSpBP, 19, pressed_ == kSpaceBP);
+    bool running = false;
+    for (auto& r : spaceRuns_) running |= r.bigPicture;
+    std::wstring steam;
+    for (auto& r : spaceRuns_)
+      if (r.bigPicture) steam = r.icon;
+    if (ID2D1Bitmap* b = SpaceIcon(steam.empty() ? spaceSteamIcon_ : steam))
+      c.Bitmap(b, {kSpBP.left + 10, kSpBP.top + 5, kSpBP.left + 38, kSpBP.top + 33});
+    c.Text(L"Big Picture", {kSpBP.left + 44, kSpBP.top, kSpBP.right - 10, kSpBP.bottom}, 17, kInk, Align::Left, true);
+    if (running) c.Circle({kSpBP.right - 14, kSpBP.top + 10}, 5, pal::kGreen);
+  }
+  if (spaceItems_.empty()) {
+    c.Text(host_.spaceItems ? L"Chargement des applis…" : L"Aucune appli", {0, 200, kW, 240}, 18, pal::kTextDim,
+           Align::Center);
+  }
+  // The page (sliding in from the side it came from; following the finger).
+  rt_->PushAxisAlignedClip(kSpGrid, D2D1_ANTIALIAS_MODE_ALIASED);
+  float k = spacePageAt_ ? EaseOut((now - spacePageAt_) / (float)kSpPageMs) : 1.f;
+  if (k >= 1) spacePageAt_ = 0;
+  float drag = spaceDragging_ ? spaceDragDx_ : 0.f;
+  if (spacePageAt_) {
+    float dir = spacePage_ > spacePageFrom_ ? 1.f : -1.f;
+    DrawSpaceGrid(c, spacePageFrom_, -dir * kW * k, false);
+    DrawSpaceGrid(c, spacePage_, dir * kW * (1 - k), false);
+  } else {
+    if (drag > 0 && spacePage_ > 0) DrawSpaceGrid(c, spacePage_ - 1, drag - kW, false);
+    if (drag < 0 && spacePage_ < SpacePages() - 1) DrawSpaceGrid(c, spacePage_ + 1, drag + kW, false);
+    DrawSpaceGrid(c, spacePage_, drag, !spaceWaiting_);
+  }
+  rt_->PopAxisAlignedClip();
+  // Page arrows and dots.
+  const int pages = SpacePages();
+  if (!spaceWaiting_) {
+    auto arrow = [&](D2D1_RECT_F r, int id, bool left) {
+      Item it{r, id};
+      DrawFocus(c, it, 22);
+      GlossButton(c, r, 20, pressed_ == id);
+      float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, s = left ? -1.f : 1.f;
+      c.Line({cx - 5 * s, cy - 10}, {cx + 5 * s, cy}, kInk, 3.5f);
+      c.Line({cx + 5 * s, cy}, {cx - 5 * s, cy + 10}, kInk, 3.5f);
+    };
+    if (spacePage_ > 0) arrow(kSpPrev, kSpacePrev, true);
+    if (spacePage_ < pages - 1) arrow(kSpNext, kSpaceNext, false);
+  }
+  if (pages > 1) {
+    float w = pages * 14.f, x0 = (kW - w) / 2 + 7;
+    for (int p = 0; p < pages; ++p)
+      c.Circle({x0 + p * 14, 389}, p == spacePage_ ? 4.f : 3.f, p == spacePage_ ? pal::kAccent : pal::Rgb(0x9aa3ab, 0.8f));
+  }
+  // Bottom row: Back, the apps on the pad.
+  for (auto& it : SpaceItems()) {
+    if (it.id == kBack) {
+      DrawFocus(c, it, 32);
+      GlossButton(c, it.r, 28, it.id == pressed_);
+      c.Text(spaceWaiting_ ? L"Ⓑ Annuler" : L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
+    } else if (it.id >= kSpaceRun0 && it.id < kSpaceRun0 + 8) {
+      const SpaceRun& r = spaceRuns_[it.id - kSpaceRun0];
+      DrawFocus(c, it, 18);
+      Glass(c, it.r, 14, it.id == pressed_);
+      if (ID2D1Bitmap* b = SpaceIcon(r.icon)) c.Bitmap(b, {it.r.left + 8, it.r.top + 12, it.r.left + 44, it.r.top + 48});
+      bool current = r.id == spaceApp_;
+      c.Text(TwoLines(c, r.name, it.r.right - it.r.left - 92, 13),
+             {it.r.left + 50, it.r.top + 4, it.r.right - 40, it.r.bottom - 4}, 13, r.window ? kInk : pal::kTextDim,
+             Align::Left, current);
+    } else if (it.id >= kSpaceRunX0 && it.id < kSpaceRunX0 + 8) {
+      DrawFocus(c, it, 15);
+      float cx = (it.r.left + it.r.right) / 2, cy = (it.r.top + it.r.bottom) / 2;
+      c.Circle({cx, cy}, 12, it.id == pressed_ ? pal::Rgb(0xc03030) : pal::Rgb(0xe04848, 0.9f));
+      c.Line({cx - 5, cy - 5}, {cx + 5, cy + 5}, pal::kWhite, 2.2f);
+      c.Line({cx + 5, cy - 5}, {cx - 5, cy + 5}, pal::kWhite, 2.2f);
+    }
+  }
+  if (spaceRuns_.empty() && !spaceWaiting_)
+    c.Text(L"Les applis lancées ici s'affichent sur le GamePad, jamais sur le PC.", {244, 400, kW - 20, 460}, 13,
+           pal::kTextDim, Align::Left);
+  // Starting: a card over the list until the app's window is there.
+  if (spaceWaiting_) {
+    D2D1_RECT_F card{kW / 2 - 200, 170, kW / 2 + 200, 300};
+    Glass(c, card, 18, false, 0.94f);
+    c.Text(Ellipsize(c, L"Lancement de " + spaceWaitName_ + L"…", 360, 19, true), {card.left, 190, card.right, 225}, 19,
+           kInk, Align::Center, true);
+    float t = (now - spaceWaitAt_) / 1000.f;
+    for (int i = 0; i < 8; ++i) {
+      float a = i * 0.785398f, fade = std::fmod(8 + i - t * 10, 8.f) / 8.f;
+      D2D1_POINT_2F p{kW / 2 + 22 * std::cos(a), 262 + 22 * std::sin(a)};
+      c.Circle(p, 4, pal::Rgb(0x00a6e0, 0.25f + 0.75f * (1 - fade)));
+    }
+  }
 }
 
 }  // namespace pad

@@ -29,6 +29,8 @@ enum class InputType : uint32_t {
                // pad window to show instead of the current one (0: the current one)
   Close,       // put the windows back where the program believes they are, then WM_CLOSE
   Release,     // claim mode: the program's pad windows are closed, the module goes idle
+  HideMode,    // vk 0: the main pad window hidden by DWM cloaking; 1: fully transparent and
+               // click-through instead (games whose presents a cloaked window drops)
 };
 
 struct InputEvent {

@@ -23,7 +23,9 @@ enum class PowerAction { PadOff, PcShutdown, PcRestart, PcSleep, PcHibernate, Pc
 enum class Sfx { Cursor, Touch, TouchCancel, Decide, DecideApp, Cancel, Error, ToggleOn, ToggleOff, Slider, Popup,
                  HomeOpen, HomeClose,  // the home menu opening over a running mode, closing back to it
                  Quit,                 // a mode quit (as closing a Wii U system app)
-                 BatteryLow, BatteryCritical };
+                 BatteryLow, BatteryCritical,
+                 FolderOpen, FolderClose,  // Second espace: its app list, a folder of it
+                 PageScroll };             // Second espace: another page of apps
 
 struct Status {
   std::wstring userName;
@@ -45,6 +47,22 @@ struct ScreenChoice {
   int width = 0, height = 0;
   std::vector<uint8_t> thumb;  // BGRA kThumbW x kThumbH
   static constexpr int kThumbW = 192, kThumbH = 108;
+};
+
+// Second espace: a tile of the app list (a program of the Start menu, or one
+// of its folders), and an app running on the pad.
+struct SpaceItem {
+  std::wstring name;
+  std::wstring icon;     // file whose shell icon it shows
+  int index = -1;        // the program (host's catalog index); -1: a folder
+  std::vector<std::wstring> minis;  // folder: icons of its first programs
+};
+struct SpaceRun {
+  int id = 0;
+  std::wstring name;
+  std::wstring icon;
+  bool window = false;   // has a window to show
+  bool bigPicture = false;
 };
 
 struct BatteryPoint {
@@ -114,6 +132,16 @@ class Shell {
     // liveThumbs returns the latest set if newer than seq).
     std::function<void(bool on)> setThumbsLive;
     std::function<bool(std::vector<std::vector<uint8_t>>& bgra, uint64_t& seq)> liveThumbs;
+    // Second espace. Its app's frames come through lastScreen / repeatScreen,
+    // the finger through touchScreen, as the duplicated screen's.
+    std::function<std::vector<SpaceItem>(const std::wstring& folder)> spaceItems;  // "" = top level
+    std::function<bool(const std::wstring& file, std::vector<uint8_t>& bgra)> spaceIcon;  // 64x64; false: later
+    std::function<std::vector<SpaceRun>()> spaceRunning;
+    std::function<int(int index)> spaceLaunch;  // run id, 0 if it could not start (the host says why)
+    std::function<int()> spaceBigPicture;
+    std::function<void(int id)> spaceShow;      // the app shown (its frames, its input); 0: none
+    std::function<void(int id)> spaceClose;
+    std::function<void()> spaceCloseAll;
   };
 
   explicit Shell(Host host);
@@ -183,6 +211,17 @@ class Shell {
     Render();
   }
   void SetDebugLabel(const std::wstring& s) { debugLabel_ = s; Render(); }
+  // Second espace: the apps changed (started, got a window, closed); icons loaded.
+  void SpaceChanged();
+  void SpaceIconsReady() { Render(); }
+  void SetSpaceSteamIcon(const std::wstring& file) { spaceSteamIcon_ = file; }
+  void DebugSpace(const std::wstring& folder, int page) {
+    UserActivity();
+    SetMode(Mode::Space);
+    if (!folder.empty()) SpaceOpenFolder(folder);
+    SpaceSetPage(page);
+    Render();
+  }
   Mode mode() const { return mode_; }
   bool animating() const { return animating_; }
   bool duplicating() const { return dupStreaming_; }
@@ -226,7 +265,44 @@ class Shell {
   Status status_;
   int brightness_ = 4;
   std::wstring combo_;
-  std::array<bool, 6> available_{true, true, true, false, false, true};
+  std::array<bool, 6> available_{true, true, true, false, true, true};
+  // Second espace: the app list (a page of tiles, a folder open), the apps on
+  // the pad, the one shown.
+  std::vector<SpaceItem> spaceItems_;
+  std::wstring spaceFolder_;       // open folder ("" = top level)
+  int spacePage_ = 0, spacePageFrom_ = 0;
+  int64_t spacePageAt_ = 0;        // page slide
+  int spaceFolderFocus_ = 0;       // (focus to come back to when the folder closes)
+  int spaceFolderPage_ = 0;
+  int64_t spaceFolderAt_ = 0;      // folder opening / closing
+  std::vector<SpaceRun> spaceRuns_;
+  int spaceApp_ = 0;               // the current app (shown unless the list is open)
+  bool spacePicking_ = true;       // the app list is shown
+  int spaceWaiting_ = 0;           // started from the list, its window not there yet
+  int64_t spaceWaitAt_ = 0;
+  D2D1_RECT_F spaceWaitFrom_{};
+  float spaceDragX_ = 0, spaceDragDx_ = 0;
+  bool spaceDragging_ = false;
+  bool spaceQuitOk_ = false;       // leaving confirmed (closing its apps)
+  std::map<std::wstring, ui::ComPtr<ID2D1Bitmap>> spaceIcons_;
+  ID2D1Bitmap* SpaceIcon(const std::wstring& file);
+  void SpaceLoad();                // the list for spaceFolder_
+  void SpaceOpenFolder(const std::wstring& name);
+  void SpaceSetPage(int page);
+  int SpacePages() const;
+  bool SpaceShowing() const { return mode_ == Mode::Space && spaceApp_ && !spacePicking_; }
+  void SpaceShowApp(int id, D2D1_RECT_F from);
+  void SpaceConfirmQuit(std::function<void()> then);
+  std::wstring SpaceNames() const;
+  std::vector<Item> SpaceItems() const;
+  void SpaceMove(int dx, int dy);
+  void SpaceActivate(int id);
+  void SpaceCloseFolder();
+  std::wstring spaceWaitName_;
+  std::wstring spaceSteamIcon_;    // (Big Picture's icon before it runs)
+  std::vector<std::pair<int, std::wstring>> spaceRunsShownNames_;
+  void DrawSpace(ui::Canvas& c);
+  void DrawSpaceGrid(ui::Canvas& c, int page, float dx, bool interactive);
   // Duplication: screen picker, then the PC screen replaces the UI.
   std::vector<ScreenChoice> screens_;
   std::vector<ui::ComPtr<ID2D1Bitmap>> screenThumbs_;
@@ -274,8 +350,8 @@ class Shell {
   uint64_t thumbSeq_ = 0;
   bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_; }
   bool ShowingScreen() const {
-    return mode_ == Mode::Duplicate && dupStreaming_ && !picking_ && !Popup() && !asleep_ && !fadeAt_ &&
-           !OverlayAnimating();
+    return ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) && !Popup() && !asleep_ &&
+           !fadeAt_ && !OverlayAnimating();
   }
   void StartDuplicate(int index);
   void DrawScreenPicker(ui::Canvas& c);

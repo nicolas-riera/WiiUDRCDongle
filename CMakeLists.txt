@@ -96,8 +96,12 @@ add_executable(WiiUDRCDongle WIN32
   src/win/virtual_camera.cpp
   src/win/camera_host.cpp
   src/win/camera_decoder.cpp
+  src/space/space_host.cpp
+  src/space/catalog.cpp
+  src/space/window_capture.cpp
 )
-target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32 mfplat mf mfuuid mfsensorgroup wmcodecdspuuid)
+target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32 mfplat mf mfuuid mfsensorgroup wmcodecdspuuid
+                      windowsapp dwmapi d3d11 dxgi)
 add_custom_command(TARGET WiiUDRCDongle POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/firmware $<TARGET_FILE_DIR:WiiUDRCDongle>/firmware)
