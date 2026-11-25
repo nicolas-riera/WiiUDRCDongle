@@ -136,6 +136,8 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev) {
   recent_ = usual_;
   cycle_.clear();
   cycleDrain_ = 0;
+  edgeLevel_ = 0;
+  lastStateSoc_ = -1;
   afterCharge_ = prev == PowerState::Full || prev == PowerState::Charging;
   const bool realFull = prev == PowerState::Full && fullSinceT_ && now - fullSinceT_ >= kFullConfirmS;
   sessFromFull_ = realFull;  // (a confirmed full charge calibrates "100 %")
@@ -191,6 +193,8 @@ double BatteryTracker::Observe(int64_t now, const PadLoad& load) {
   vibS_ = load.vibrationS;
   spkS_ = load.speakerS;
   lastX_ = x;
+  for (int f = 0; f < kFeatures; ++f) recX_[f] += x[f] * dt;
+  recS_ += dt;
   return dt;
 }
 
@@ -347,6 +351,8 @@ void BatteryTracker::Step(int64_t now) {
   Band(level_, &lo, &hi);
   if (model_.soc() > WarnCap(warnLevel_)) model_.UpdateSoc(WarnCap(warnLevel_), kLevelVar, false);
   if (relaxed && model_.soc() < lo) model_.UpdateSoc(lo, kLevelVar, false);
+  // What past discharges showed this state and this level to be worth.
+  if (relaxed) UseLearnedStates(atUsual, model_.Rate(x) - model_.Rate(usual_));
 
   // A confirmed full charge calibrates the top of the curve: once the
   // inflation is gone, the reading at the modelled charge (still ~85 %).
@@ -393,6 +399,7 @@ void BatteryTracker::DisconnectedAt(int64_t now) {
         curve_.LearnCycle(pts);
       }
       curve_.LearnEmpty(minRaw_);  // the reading it cut off at
+      LearnDischarge(now, end);
       CloseSession(now, 'E');
     } else {
       CloseSession(now, 'D');

@@ -52,6 +52,10 @@ class DrainModel {
   // down) also teaches the weights; a weak hint (the pad's level, which moves
   // with the load) only corrects the charge (learn = false).
   void UpdateSoc(double z, double var, bool learn = true);
+  // A whole discharge seen in hindsight: `total` % went at the loads whose
+  // integral (feature x minutes) is given, to within var (%^2). Teaches the
+  // weights directly, whatever restarts cut the session meanwhile.
+  void UpdateDischarge(const Features& integral, double total, double var);
   // Lets the weights and the sag move faster (a change of drain was seen).
   void Loosen(double factor);
 

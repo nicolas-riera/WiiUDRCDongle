@@ -111,6 +111,17 @@ void DrainModel::UpdateSoc(double z, double var, bool learn) {
   Update(H, z - th_[kS], var, learn);
 }
 
+void DrainModel::UpdateDischarge(const Features& integral, double total, double var) {
+  std::array<double, N> H{};
+  double expected = 0;
+  for (int f = 0; f < kFeatures; ++f) {
+    H[kW + f] = integral[f];
+    expected += th_[kW + f] * integral[f];
+  }
+  if (expected <= 0 || total <= 0) return;
+  Update(H, total - expected, var);
+}
+
 void DrainModel::Update(const std::array<double, N>& H, double nu, double r, bool learn) {
   std::array<double, N> ph{};  // P H^T
   for (int i = 0; i < N; ++i)

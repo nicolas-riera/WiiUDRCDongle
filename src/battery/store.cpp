@@ -16,6 +16,7 @@ void BatteryTracker::Reset() {
   learned_ = {};
   model_ = DrainModel();
   curve_ = OcvCurve();
+  states_ = StateMap();
   usual_ = {1, 0.8, 0.03, 0, 0.05};
   history_.clear();
   std::error_code ec;
@@ -41,11 +42,18 @@ void BatteryTracker::Record(int64_t now, bool force) {
   lastRecord_ = now;
   BatteryPoint p{now, state_ == PowerState::Battery ? pct_ : state_ == PowerState::Full ? 100 : -1, state_};
   history_.push_back(p);
+  // The load over the minute (the motor runs in bursts: the last sample is
+  // either 0 or 1), what the learning reads back.
+  Features x = lastX_;
+  if (recS_ > 0)
+    for (int k = 0; k < kFeatures; ++k) x[k] = recX_[k] / recS_;
+  recX_ = {};
+  recS_ = 0;
   if (FILE* f = _wfopen(csv_.c_str(), L"ab")) {
     fprintf(f, "%lld,%d,%c,%d,%d,%d,%.2f,%.3f,%d,%.3f\n", (long long)p.t, p.pct, StateChar(p.state),
             (int)std::lround(rawEma_ * 10), (int)level_,
-            state_ == PowerState::Battery && modelOn_ ? (int)std::lround(model_.soc() * 10) : -1, lastX_[kScreen],
-            lastX_[kVibration], (int)lastX_[kCamera], lastX_[kSpeaker]);
+            state_ == PowerState::Battery && modelOn_ ? (int)std::lround(model_.soc() * 10) : -1, x[kScreen],
+            x[kVibration], (int)std::lround(x[kCamera]), x[kSpeaker]);
     fclose(f);
   }
   Save();
@@ -84,6 +92,7 @@ void BatteryTracker::Load() {
     if (eq == std::string::npos) continue;
     std::string k = line.substr(0, eq);
     double d = atof(line.c_str() + eq + 1);
+    if (states_.Parse(k, line.substr(eq + 1))) continue;
     if (model_.Parse(k, d)) haveModel = true;
     else if (curve_.Parse(k, d)) haveCurve = true;
     else if (k == "chargerPctPerH") learned_.chargePctPerH = d;
@@ -136,6 +145,7 @@ void BatteryTracker::Load() {
 void BatteryTracker::Save() const {
   std::string o = model_.Serialize();
   o += curve_.Serialize();
+  o += states_.Serialize();
   o += std::format("chargerPctPerH={}\nchargeSessions={}\n", learned_.chargePctPerH, learned_.chargeSessions);
   for (int f = 0; f < kFeatures; ++f) o += std::format("usual{}={}\n", f, usual_[f]);
   o += std::format(

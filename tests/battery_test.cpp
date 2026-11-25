@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 using namespace app;
 
@@ -73,6 +74,7 @@ struct Sim {
   int seq = 0;
   bool off = false;    // shut down empty
   double levelRaw = 0;
+  int prevLvl = 9;
   Sim(std::filesystem::path d, double s0, Truth truth)
       : bt(d), tr(truth), t(1790000000)  /* (fixed: the runs repeat) */, soc(s0) {}
 
@@ -102,6 +104,8 @@ struct Sim {
       }
       levelRaw = levelRaw ? levelRaw + (raw - levelRaw) * (1 - std::exp(-5 / 60.0)) : raw;  // (filtered by the pad)
       int lvl = afterCharge && charged < 600 ? LevelFromSoc(soc + 25) : LevelFromRaw(levelRaw);
+      if (getenv("BT_STATES") && lvl < prevLvl) printf("    truth: level %d at %.0f %% (rate %.2f)\n", lvl, soc, rate);
+      prevLvl = lvl;
       PadLoad load;
       load.backlight = backlight;
       load.vibrationS = vibS;
@@ -145,6 +149,13 @@ void PrintModel(const BatteryTracker& bt) {
          "  fast sessions %d\n",
          m.weight(0), m.weight(1), m.weight(2), m.weight(3), m.weight(4), m.rho(), st.learnedHours, st.fullMinutes,
          st.healthPct, st.fastSessions);
+  if (getenv("BT_STATES")) {
+    printf("  states: %d discharges\n", bt.states().discharges());
+    for (int l = 2; l <= 6; ++l) {
+      double s, v;
+      if (bt.states().Edge(l, 0, &s, &v)) printf("    level %d starts at %.0f %% (sd %.0f)\n", l, s, std::sqrt(v));
+    }
+  }
 }
 
 void Healthy() {
@@ -224,6 +235,8 @@ void Worn() {
   Sim sim(dir, 100, {{1.5, 0.4, 1.2, 0.15, 0.2}, 2, 139});
   bool gotFull = false;
   double worstLeft = 0;
+  double sumPctErr = 0, sumLeftErr = 0;  // after learning (cycles 4+): mean over every minute
+  int nErr = 0;
   for (int cycle = 0; cycle < 8; ++cycle) {
     sim.Charge(200, &gotFull);
     sim.Charge(3, &gotFull);
@@ -235,9 +248,22 @@ void Worn() {
     int midAt = -1;
     double midSoc = 0;
     const int64_t t0 = sim.t;
+    std::vector<std::pair<double, int>> track;  // (truth, shown) and the time left shown, a minute each
+    std::vector<int> lefts;
+    double cellErr = 0, modelErr = 0;
+    int cellN = 0, modelN = 0;
     while (!sim.off && minutes < 400) {
       v = sim.Battery(1, backlight, duty, true, &last, &mono, &maxPct);
       ++minutes;
+      if (!sim.off) {
+        if (sim.bt.lastStateSoc() >= 0) cellErr += std::abs(sim.bt.lastStateSoc() - sim.soc), ++cellN;
+        if (getenv("BT_CELLS") && cycle == atoi(getenv("BT_CELLS")) && sim.bt.lastStateSoc() >= 0)
+          printf("      min %d truth %.0f cell %.0f sd %.0f rawU %.1f filter %.0f\n", minutes, sim.soc, sim.bt.lastStateSoc(),
+                 std::sqrt(sim.bt.lastStateVar()), sim.bt.lastStateRaw(), sim.bt.model().soc());
+        modelErr += std::abs(sim.bt.model().soc() - sim.soc), ++modelN;
+        track.push_back({sim.soc, v.pct});
+        lefts.push_back(v.minutesLeft);
+      }
       if (minutes == 15) {
         mid = v;
         midAt = minutes;
@@ -245,6 +271,19 @@ void Worn() {
       }
     }
     const double lasted = (sim.t - t0) / 60.0;
+    double pe = 0, le = 0;
+    int ln = 0;
+    for (size_t i = 0; i < track.size(); ++i) {
+      pe += std::abs(track[i].first - track[i].second);
+      if (i >= 20 && lefts[i] >= 0) le += std::abs(lefts[i] - (lasted - (i + 1))), ++ln;  // (once relaxed)
+    }
+    pe /= std::max<size_t>(1, track.size());
+    le /= std::max(1, ln);
+    if (getenv("BT_STATES"))
+      printf("    learned states: %d minutes, off by %.1f %%; the filter off by %.1f %%\n", cellN,
+             cellErr / std::max(1, cellN), modelErr / std::max(1, modelN));
+    printf("  mean error over the cycle: %.1f %% shown, %.1f min left\n", pe, le);
+    if (cycle >= 4) sumPctErr += pe, sumLeftErr += le, ++nErr;
     const double predicted = midAt + mid.minutesLeft;
     const double err = std::abs(predicted - lasted) / lasted;
     if (cycle >= 4) worstLeft = std::max(worstLeft, err);
@@ -255,6 +294,7 @@ void Worn() {
     CHECK(mono, "cycle %d not monotonic", cycle);
     PrintModel(sim.bt);
   }
+  printf("after learning: mean error %.1f %% shown, %.1f min left\n", sumPctErr / nErr, sumLeftErr / nErr);
   // (at 15 min: the voltage still relaxing from the charge, trusted little)
   CHECK(worstLeft < 0.25, "time left off by %.0f %% after learning", worstLeft * 100);
   const auto& m = sim.bt.model();

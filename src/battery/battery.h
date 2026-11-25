@@ -25,6 +25,7 @@
 
 #include "battery/drain_model.h"
 #include "battery/sessions.h"
+#include "battery/state_map.h"
 
 namespace app {
 
@@ -80,6 +81,10 @@ class BatteryTracker {
   std::vector<BatteryPoint> History(int64_t since) const;
   BatteryStats Stats() const;
   const battery::DrainModel& model() const { return model_; }
+  const battery::StateMap& states() const { return states_; }
+  double lastStateSoc() const { return lastStateSoc_; }
+  double lastStateVar() const { return lastStateVar_; }
+  double lastStateRaw() const { return lastStateRaw_; }  // (diagnostics: the last learned state's charge, -1 none)
 
  private:
   struct Learned {
@@ -94,6 +99,13 @@ class BatteryTracker {
   void Sample(int64_t now, uint8_t raw, const PadLoad& load);
   void Step(int64_t now);  // one filter step over the samples gathered
   void CloseSession(int64_t endT, char reason);
+  // A discharge that ran to the shut-down: learned in hindsight from the
+  // history file (whatever restarts cut it), `end` the charge left at the
+  // cut-off. (learn.cpp)
+  void LearnDischarge(int64_t now, double end);
+  std::vector<battery::StatePoint> LastDischarge(bool* fromFull) const;
+  // The learned states as evidence for the filter (learn.cpp).
+  void UseLearnedStates(double rawAtUsual, double extra);
   double CutSoc(double rate) const;  // charge left when the pad cuts off at that drain
   int HealthPct() const;
   // charge.cpp
@@ -113,6 +125,9 @@ class BatteryTracker {
   battery::DrainModel model_;
   battery::OcvCurve curve_;
   battery::SessionLog sessions_;
+  battery::StateMap states_;  // what each level and reading was worth, in hindsight
+  double lastStateSoc_ = -1, lastStateVar_ = 0, lastStateRaw_ = 0;
+  int edgeLevel_ = 0;         // the lasting level the filter last heard about (0: none yet)
   std::vector<BatteryPoint> history_;
 
   PowerState state_ = PowerState::Unknown;
@@ -148,6 +163,8 @@ class BatteryTracker {
   battery::Features usual_{1, 0.8, 0.03, 0, 0.05};
   battery::Features recent_{};
   battery::Features lastX_{1, 0.8, 0, 0, 0};
+  battery::Features recX_{};  // the load since the last history point (feature x seconds)
+  double recS_ = 0;
   int64_t sampleT_ = 0;
   double vibS_ = -1, spkS_ = -1;  // last counters seen
   battery::Features stepX_{};     // integral over the step (feature x seconds)
