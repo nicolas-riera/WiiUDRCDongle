@@ -163,6 +163,8 @@ class Controller {
   void OnOpened(bool ok);
   void CloseDongle(DongleState next);
   void CheckDevicePresence();
+  void DongleGone(bool present);
+  void OnDongleLost(unsigned gen);
   void OnPadConnected();
   void OnPadDisconnected();
   void OnInput(const drc::InputState& s);  // radio RX thread
@@ -189,6 +191,7 @@ class Controller {
   AppStatus status_;
 
   std::unique_ptr<core::Dongle> dongle_;
+  unsigned dongleGen_ = 0;  // one per opening (a late "dongle lost" of an older one is ignored)
   std::thread worker_;  // open / close (blocking USB work)
   std::atomic<bool> busy_{false};
   std::unique_ptr<core::Dongle> opened_;  // handed over by the worker

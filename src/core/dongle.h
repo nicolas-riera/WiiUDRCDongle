@@ -60,6 +60,9 @@ class Dongle {
   std::function<void(bool ok)> onPairingDone;
   std::function<void(const net::MacAddr&)> onPadConnected;  // session started
   std::function<void()> onPadDisconnected;
+  // (radio thread) The dongle is gone (unplugged, or reset): Close it. Set
+  // before Open.
+  std::function<void()> onDeviceLost;
 
  private:
   bool LoadPairing();

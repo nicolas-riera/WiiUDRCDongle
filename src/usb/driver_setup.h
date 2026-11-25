@@ -23,6 +23,7 @@ enum class DriverState {
 };
 DriverState QueryDriverState();
 bool DonglePresent();  // a supported dongle is plugged in (any mode)
+bool DongleRunning();  // a supported dongle is running its firmware (Wi-Fi mode)
 
 using SetupLog = std::function<void(const std::string&)>;
 bool InstallDongleDriver(const SetupLog& log);    // needs admin

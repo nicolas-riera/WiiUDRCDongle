@@ -122,6 +122,9 @@ class Wifi {
   std::function<void(const RxFrame&)> onFrame;
   std::function<void(uint16_t id, const uint8_t* param, size_t len)> onIndication;
   std::function<void(uint32_t hostIdx, uint32_t status)> onTxStatus;
+  // The dongle stopped answering (unplugged, or reset and back in storage
+  // mode): the RX thread has ended. Set before Start.
+  std::function<void()> onDeviceLost;
 
   // Diagnostics: ask a TX status for every data frame and count the statuses.
   std::atomic<bool> statusAllData{false};

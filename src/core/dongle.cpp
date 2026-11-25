@@ -233,6 +233,9 @@ bool Dongle::Open(const std::filesystem::path& fwDir) {
     return false;
   }
   wifi_ = std::make_unique<aic::Wifi>(std::move(dev), [this](const std::string& s) { Log(s); });
+  wifi_->onDeviceLost = [this] {
+    if (onDeviceLost) onDeviceLost();
+  };
   if (!wifi_->Start()) {
     wifi_.reset();
     return false;

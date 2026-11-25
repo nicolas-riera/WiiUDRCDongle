@@ -26,6 +26,7 @@ LRESULT CALLBACK Controller::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 void Controller::Handle(UINT m, WPARAM w, LPARAM) {
   switch (m) {
     case kMsgOpened: OnOpened(w != 0); break;
+    case kMsgDongleLost: OnDongleLost((unsigned)w); break;
     case kMsgClosed:
       if (worker_.joinable()) worker_.join();
       status_.dongle = (DongleState)w;

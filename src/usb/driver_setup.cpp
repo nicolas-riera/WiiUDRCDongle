@@ -69,6 +69,12 @@ DriverState QueryDriverState() {
 
 bool DonglePresent() { return !AicDevices(false).empty(); }
 
+bool DongleRunning() {
+  for (auto& d : AicDevices(false))
+    if (d.vid == aic::kVidRuntime && d.pid == aic::kPidRuntimeD80) return true;
+  return false;
+}
+
 bool InstallDongleDriver(const SetupLog& log) {
   bool any = false, ok = true;
   // 1. Storage mode present: bind WinUSB, then switch it ourselves.

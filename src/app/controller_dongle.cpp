@@ -20,8 +20,10 @@ void Controller::TryOpen() {
   Changed();
   busy_ = true;
   if (worker_.joinable()) worker_.join();
-  worker_ = std::thread([this] {
+  const unsigned gen = ++dongleGen_;
+  worker_ = std::thread([this, gen] {
     auto d = std::make_unique<core::Dongle>([this](const std::string& s) { Log(s); });
+    d->onDeviceLost = [this, gen] { Post(kMsgDongleLost, gen); };
     bool ok = d->Open(FirmwareDir());
     if (ok) {
       d->onPadConnected = [this](const net::MacAddr&) { Post(kMsgPadUp); };
@@ -185,13 +187,29 @@ void Controller::CheckDevicePresence() {
     SetTimer(hwnd_, kTimerHotplug, 1500, nullptr);
     return;
   }
-  bool present = usb::DonglePresent();
-  if (dongle_ && !present) {
-    Log("clé débranchée");
-    CloseDongle(DongleState::Absent);
+  const bool present = usb::DonglePresent();
+  // Open, the dongle runs its firmware: anything else (gone, or back in
+  // storage mode after being unplugged and plugged in again between two
+  // checks) means the one we hold is dead.
+  if (dongle_ && (!present || !usb::DongleRunning())) {
+    Log(present ? "dongle: plugged in again (its firmware is gone), starting it again" : "dongle: unplugged");
+    DongleGone(present);
   } else if (!dongle_ && settings_.enabled) {
     TryOpen();
   }
+}
+
+// The dongle we hold is dead: close it, and start it again if it is there
+// (or once it is plugged in: the device notifications).
+void Controller::DongleGone(bool present) {
+  CloseDongle(present ? DongleState::Starting : DongleState::Absent);
+  SetTimer(hwnd_, kTimerHotplug, 1500, nullptr);
+}
+
+void Controller::OnDongleLost(unsigned gen) {
+  if (!dongle_ || gen != dongleGen_) return;  // (closed already, or an older one)
+  Log("dongle: stopped answering (USB errors), closing it");
+  DongleGone(usb::DonglePresent());
 }
 
 bool Controller::CanWakeRealPad() const {

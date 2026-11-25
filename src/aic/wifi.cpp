@@ -480,6 +480,7 @@ void Wifi::RxThread() {
     usb_->ReadAsync(epIn_, s.buf.data(), kRxBufSize, &s.ov);
   }
   int head = 0;
+  bool lost = false;
   for (;;) {
     HANDLE waits[2] = {stopEvent_, slots[head].ov.hEvent};
     DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
@@ -491,7 +492,11 @@ void Wifi::RxThread() {
       ParseTransfer(slots[head].buf.data(), got);
     } else if (e && e != ERROR_OPERATION_ABORTED) {
       Log(std::format("réception : erreur USB {}", e));
-      if (e == ERROR_BAD_COMMAND || e == ERROR_DEVICE_NOT_CONNECTED || e == ERROR_GEN_FAILURE) break;
+      if (e == ERROR_BAD_COMMAND || e == ERROR_DEVICE_NOT_CONNECTED || e == ERROR_GEN_FAILURE ||
+          e == ERROR_NO_SUCH_DEVICE) {
+        lost = true;
+        break;
+      }
     }
     usb_->ReadAsync(epIn_, slots[head].buf.data(), kRxBufSize, &slots[head].ov);
     head = (head + 1) % kRxQueued;
@@ -502,6 +507,7 @@ void Wifi::RxThread() {
     usb_->GetResult(&s.ov, &got, true);
     CloseHandle(s.ov.hEvent);
   }
+  if (lost && onDeviceLost) onDeviceLost();
 }
 
 void Wifi::ParseTransfer(const uint8_t* p, size_t n) {
