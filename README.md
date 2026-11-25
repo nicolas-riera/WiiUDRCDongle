@@ -1,56 +1,56 @@
 # WiiUDRCDongle
 
-Utiliser un **Wii U GamePad** sur un PC Windows avec une simple clé Wi-Fi USB, pilotée directement depuis l'appli, sans Wii U, sans VM et sans carte annexe. Le contexte complet et le plan sont dans [docs/HANDOFF.md](docs/HANDOFF.md).
+Use a **Wii U GamePad** on a Windows PC with a plain USB Wi-Fi dongle, driven directly by the app: no Wii U, no VM and no extra board. The full background and plan are in [docs/HANDOFF.md](docs/HANDOFF.md).
 
-## Matériel
+## Hardware
 
-Clé **UGREEN AX900**, puce **AICSemi AIC8800D80** (révision U03). Elle passe par trois identités USB :
+**UGREEN AX900** dongle, **AICSemi AIC8800D80** chip (revision U03). It goes through three USB identities:
 
-| Mode | VID:PID | Rôle |
+| Mode | VID:PID | Role |
 |---|---|---|
-| Stockage (ZeroCD) | `a69c:5723` | Disque virtuel contenant l'installeur Windows. Se quitte avec une éjection SCSI. |
-| Bootloader ROM | `a69c:8d80` | Attend le firmware (2 endpoints bulk) |
-| Firmware lancé | `368b:8d85` | Wi-Fi « fullmac » (3 endpoints bulk : données OUT, IN, messages OUT) |
+| Storage (ZeroCD) | `a69c:5723` | Virtual disk holding the Windows installer. Left with a SCSI eject. |
+| ROM bootloader | `a69c:8d80` | Waits for the firmware (2 bulk endpoints) |
+| Firmware running | `368b:8d85` | "Fullmac" Wi-Fi (3 bulk endpoints: data OUT, IN, messages OUT) |
 
-## Pilote
+## Driver
 
-Pas de Zadig, pas d'INF maison, pas de certificat auto-signé : l'appli associe au périphérique le pilote **WinUSB fourni par Windows** (`winusb.inf`, signé Microsoft), comme le ferait le Gestionnaire de périphériques avec « Choisir dans une liste ». La désinstallation rend la clé aux pilotes Windows par défaut.
+No Zadig, no custom INF, no self-signed certificate: the app binds the device to the **WinUSB driver shipped with Windows** (`winusb.inf`, signed by Microsoft), as Device Manager does with "Let me pick from a list". Uninstalling hands the dongle back to the default Windows drivers.
 
-## Compilation
+## Building
 
-Il faut Visual Studio 2022 (MSVC) et CMake. Aucune autre dépendance.
+Visual Studio 2022 (MSVC) and CMake are required. No other dependency.
 
 ```
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
 ```
 
-## `drcctl` (outil de mise au point)
+## `drcctl` (debugging tool)
 
 ```
-drcctl status      état des périphériques AIC et de leurs pilotes
-drcctl install     installe WinUSB sur la clé (demande l'UAC)
-drcctl uninstall   rend la clé aux pilotes Windows (demande l'UAC)
-drcctl switch      passe du mode stockage au mode Wi-Fi
-drcctl info        descripteurs USB et endpoints
-drcctl boot        charge le firmware en RAM et le démarre
+drcctl status      state of the AIC devices and their drivers
+drcctl install     installs WinUSB on the dongle (asks for UAC)
+drcctl uninstall   hands the dongle back to the Windows drivers (asks for UAC)
+drcctl switch      switches from storage mode to Wi-Fi mode
+drcctl info        USB descriptors and endpoints
+drcctl boot        loads the firmware into RAM and starts it
 ```
 
-## Arborescence
+## Layout
 
-- `src/usb/` : énumération, installation du pilote, accès WinUSB, changement de mode
-- `src/aic/` : protocole hôte ↔ firmware de l'AIC8800 et démarrage
-- `tools/` : `drcctl`
-- `firmware/aic8800d80/` : firmwares du fabricant (issus du paquet pilote Linux)
+- `src/usb/`: enumeration, driver installation, WinUSB access, mode switch
+- `src/aic/`: AIC8800 host ↔ firmware protocol and boot
+- `tools/`: `drcctl`
+- `firmware/aic8800d80/`: the vendor's firmware files (from the Linux driver package)
 
-## Références
+## References
 
-Le pilote Linux du fabricant (GPL-2.0), qui sert de référence pour le portage, n'est pas versionné ici :
+The vendor's Linux driver (GPL-2.0), used as the reference for the port, is not versioned here:
 
 ```
 git clone --depth 1 https://github.com/saarp/CM762_Driver ref/CM762_Driver
 ```
 
-## Licence
+## License
 
-Ce code reprend la logique du pilote AIC, publié sous GPL-2.0. Le projet est donc sous **GPL-2.0**.
+This code follows the logic of the AIC driver, published under GPL-2.0. The project is therefore under **GPL-2.0**.

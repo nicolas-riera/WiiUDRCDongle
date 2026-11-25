@@ -1,180 +1,180 @@
-# HANDOFF — Wii U GamePad → PC (Windows) via une clé Wi-Fi USB
+# HANDOFF — Wii U GamePad → PC (Windows) through a USB Wi-Fi dongle
 
-> Document de passation pour la session Claude Code qui va écrire le code.
-> Rédigé le 2026-11-21 à partir d'une session de recherche (aucun code n'a été écrit).
-> L'utilisateur parle français : répondre en français.
+> Handoff document for the Claude Code session that will write the code.
+> Written on 2026-11-21 from a research session (no code was written).
+> The user speaks French: reply in French.
 
 ---
 
-## 1. Objectif
+## 1. Goal
 
-Utiliser un **Wii U GamePad** comme manette (et écran) sur un **PC Windows 11**, **sans Wii U**, **sans machine virtuelle, sans WSL, sans Linux, sans carte annexe** (ESP32, Raspberry Pi…).
+Use a **Wii U GamePad** as a controller (and screen) on a **Windows 11 PC**, **without a Wii U**, **without a virtual machine, WSL, Linux or an extra board** (ESP32, Raspberry Pi…).
 
-Architecture retenue :
+Chosen architecture:
 
 ```
-GamePad  ⇄ (Wi-Fi 5 GHz 802.11n « Nintendo ») ⇄  clé Wi-Fi USB  ⇄ (WinUSB / libusb) ⇄  appli Windows
+GamePad  ⇄ (5 GHz 802.11n "Nintendo" Wi-Fi) ⇄  USB Wi-Fi dongle  ⇄ (WinUSB / libusb) ⇄  Windows app
 ```
 
-**La clé est pilotée directement depuis l'appli Windows** (pilote en espace utilisateur via libusb, la clé étant passée sous WinUSB avec Zadig). L'appli fait tout : point d'accès, appairage, WPA2, DHCP, protocoles du GamePad, puis les sorties côté Windows (manette virtuelle, audio, vidéo…).
+**The dongle is driven directly by the Windows app** (user-space driver through libusb, the dongle being switched to WinUSB with Zadig). The app does everything: access point, pairing, WPA2, DHCP, the GamePad's protocols, then the Windows side outputs (virtual controller, audio, video…).
 
-Fonctions visées, à terme : boutons et sticks, tactile, gyro/accéléromètre/magnétomètre, vibrations, son vers le GamePad, micro, écran (en dupliqué, en écran secondaire ou avec la fenêtre GamePad de Cemu), caméra, luminosité et batterie, puis NFC et IR blaster (beaucoup plus tard). Mode « manette sans écran » également.
+Features aimed at, eventually: buttons and sticks, touch, gyroscope/accelerometer/magnetometer, rumble, sound to the GamePad, microphone, screen (duplicated, as a secondary screen or with Cemu's GamePad window), camera, brightness and battery, then NFC and the IR blaster (much later). A "controller without screen" mode as well.
 
-## 2. Matériel
+## 2. Hardware
 
-- **Clé : UGREEN AX900 Wi-Fi 6 (nano, USB-A)**, livraison prévue le 2026-11-22.
-  - Puce **supposée AICSemi AIC8800D80**, d'après des forums et des dépôts GitHub. **Ce n'est PAS confirmé.**
-  - ➜ **Première chose à faire :** lire le VID/PID (Gestionnaire de périphériques → Détails → ID du matériel, ou énumération libusb) et confirmer la puce.
-- **Un Wii U GamePad**, que possède l'utilisateur.
-- L'utilisateur possède aussi une TP-Link Archer TX10UB Nano (puce **RTL8851BU**, non prise en charge par devourer, voir le §7).
-- **L'utilisateur a une Wii U.** On peut s'en servir comme référence :
-  - capturer les vrais échanges console ↔ GamePad (balises, IE, WPS, débits, timing vidéo) et les comparer aux nôtres ;
-  - vérifier que le GamePad marche toujours en cas de doute.
-  - ⚠️ Le GamePad ne garde probablement qu'**un seul appairage** de console. Le synchroniser avec le PC risque de le désappairer de la Wii U, et il faudra alors le resynchroniser sur la console pour y rejouer. **Prévenir l'utilisateur avant le premier appairage.**
+- **Dongle: UGREEN AX900 Wi-Fi 6 (nano, USB-A)**, delivery expected on 2026-11-22.
+  - Chip **assumed to be an AICSemi AIC8800D80**, according to forums and GitHub repositories. **This is NOT confirmed.**
+  - ➜ **First thing to do:** read the VID/PID (Device Manager → Details → Hardware IDs, or a libusb enumeration) and confirm the chip.
+- **A Wii U GamePad**, owned by the user.
+- The user also owns a TP-Link Archer TX10UB Nano (**RTL8851BU** chip, not supported by devourer, see §7).
+- **The user has a Wii U.** It can serve as a reference:
+  - capture the real console ↔ GamePad exchanges (beacons, IEs, WPS, rates, video timing) and compare them with ours;
+  - check that the GamePad still works when in doubt.
+  - ⚠️ The GamePad probably keeps **a single console pairing**. Syncing it with the PC may unpair it from the Wii U, and it will then have to be synced again with the console to play there. **Warn the user before the first pairing.**
 
-## 3. Décisions déjà prises (ne pas les rediscuter)
+## 3. Decisions already made (not to be reopened)
 
-| Option | Statut | Raison |
+| Option | Status | Reason |
 |---|---|---|
-| Machine virtuelle ou WSL2 avec la clé en passthrough | ❌ Refusée par l'utilisateur | Il veut une simple clé USB |
-| Raspberry Pi, Radxa Zero 3E, Luckfox (dongle Linux en mode périphérique USB) | ❌ Refusée | Trop cher ou trop encombrant pour lui |
-| ESP32-C5 seul | ❌ | USB limité à 12 Mbit/s, cœur Wi-Fi fermé, MTU 1800 incertaine |
-| ESP32-P4 + C5 | ❌ | Trop cher ou mal adapté (sur la carte Waveshare, l'USB haute vitesse est sur une prise USB-A) |
-| **Clé Wi-Fi USB pilotée en espace utilisateur depuis l'appli** | ✅ **Retenue** | Pas de matériel supplémentaire. Précédent : devourer (OpenIPC) |
-| Clé Realtek (devourer, déjà ~80 % prêt) | Solution de repli | L'utilisateur a choisi la UGREEN à 8 € |
-| Chocolate (dongle du commerce de Famidawg / Bit-Axis Labs) | ❌ | Production **annulée** selon l'utilisateur. Aucune source publiée |
+| Virtual machine or WSL2 with the dongle passed through | ❌ Rejected by the user | He wants a plain USB dongle |
+| Raspberry Pi, Radxa Zero 3E, Luckfox (Linux dongle in USB device mode) | ❌ Rejected | Too expensive or too bulky for him |
+| ESP32-C5 alone | ❌ | USB limited to 12 Mbit/s, closed Wi-Fi core, 1800 MTU uncertain |
+| ESP32-P4 + C5 | ❌ | Too expensive or ill-suited (on the Waveshare board, high-speed USB is on a USB-A socket) |
+| **USB Wi-Fi dongle driven in user space by the app** | ✅ **Chosen** | No extra hardware. Precedent: devourer (OpenIPC) |
+| Realtek dongle (devourer, already ~80 % there) | Fallback | The user chose the €8 UGREEN |
+| Chocolate (commercial dongle by Famidawg / Bit-Axis Labs) | ❌ | Production **cancelled** according to the user. No published source |
 
-**Préférence de l'utilisateur :** il trouve les estimations « en semaines » exagérées (« quand tu dis plusieurs semaines, c'est généralement 30 min »). Pas de chiffrage en temps humain : avancer, et signaler les vrais blocages.
+**User preference:** he finds estimates "in weeks" exaggerated ("when you say several weeks, it's usually 30 min"). No estimates in human time: move forward, and report the real blockers.
 
-## 4. Le protocole du GamePad (DRC) — faits établis
+## 4. The GamePad protocol (DRC) — established facts
 
-Sources : la doc de rétro-ingénierie de libdrc (liens au §8). Le GamePad = « DRC », la console = « DRH ». Sa puce Wi-Fi est une Broadcom BCM4319. Il est en 802.11n 5 GHz.
+Sources: libdrc's reverse-engineering documentation (links in §8). The GamePad = "DRC", the console = "DRH". Its Wi-Fi chip is a Broadcom BCM4319. It uses 802.11n at 5 GHz.
 
-### 4.1 Wi-Fi : en quoi il diffère du standard
-1. **Appairage = WPS modifié.**
-   - La console expose un point d'accès ouvert nommé `WiiU<mac2><mac>_STA1` pendant l'appairage. Nous devons **jouer la console** : nous sommes le point d'accès et le registrar WPS, le GamePad est l'enrollee.
-   - PIN : la 1re moitié correspond aux symboles affichés à l'écran (♠=0, ♥=1, ♦=2, ♣=3), la 2e moitié est fixe et vaut `5678`. Exemple : ♠♠♦♣ → `00235678`. Ici, c'est **nous** qui choisissons et affichons les symboles, et l'utilisateur les tape sur le GamePad.
-   - AuthKey : au lieu de `KDF(KDK)`, Nintendo utilise **la KDK décalée de 3 octets vers la gauche**. Un WPS standard échoue au message M2.
-   - À l'issue du WPS, le GamePad reçoit un SSID et une PSK qu'il mémorise.
-2. **Mode normal = WPA2-PSK modifié.**
-   - **La PTK est décalée de 3 octets vers la gauche** après son calcul. C'est la seule différence avec du CCMP standard.
-   - Les balises annoncent des **suites de chiffrement sous l'OUI Nintendo `a4:c0:e1`** (pairwise et group AES-CCM, authentification PSK) dans le RSN IE. Sans elles, la Wii U renvoie l'erreur 0x000c, et le GamePad les attend vraisemblablement aussi.
-   - La doc mentionne un SSID vide en mode normal : à vérifier dans drc-hostap.
-3. **IP :** console en `192.168.1.10`, GamePad en `192.168.1.11` **via DHCP**, donc il faut un mini serveur DHCP.
-4. **MTU de 1800.** Les trames dépassent 1500 octets.
-5. **TSF obligatoire.** L'hôte doit lire le TSF (le compteur temporel 64 bits de la puce Wi-Fi) : il sert à synchroniser la vidéo. Sous Linux, libdrc demandait un mac80211 patché qui l'expose dans `/sys/class/net/<if>/tsf`. Puces testées par libdrc : rt2800usb ; ath9k/carl9170 « avec des réserves » à cause d'une dérive du TSF.
+### 4.1 Wi-Fi: how it differs from the standard
+1. **Pairing = modified WPS.**
+   - During pairing the console exposes an open access point named `WiiU<mac2><mac>_STA1`. We must **play the console**: we are the access point and the WPS registrar, the GamePad is the enrollee.
+   - PIN: the first half matches the symbols shown on screen (♠=0, ♥=1, ♦=2, ♣=3), the second half is fixed at `5678`. Example: ♠♠♦♣ → `00235678`. Here **we** choose and show the symbols, and the user taps them on the GamePad.
+   - AuthKey: instead of `KDF(KDK)`, Nintendo uses **the KDK shifted left by 3 bytes**. A standard WPS fails at message M2.
+   - At the end of WPS, the GamePad receives an SSID and a PSK that it stores.
+2. **Normal mode = modified WPA2-PSK.**
+   - **The PTK is shifted left by 3 bytes** after it is derived. That is the only difference from standard CCMP.
+   - The beacons announce **cipher suites under the Nintendo OUI `a4:c0:e1`** (pairwise and group AES-CCM, PSK authentication) in the RSN IE. Without them the Wii U returns error 0x000c, and the GamePad most likely expects them too.
+   - The documentation mentions an empty SSID in normal mode: to be checked in drc-hostap.
+3. **IP:** console at `192.168.1.10`, GamePad at `192.168.1.11` **through DHCP**, so a small DHCP server is needed.
+4. **MTU of 1800.** Frames exceed 1500 bytes.
+5. **TSF required.** The host must read the TSF (the Wi-Fi chip's 64-bit timer): it is used to synchronize the video. On Linux, libdrc needed a patched mac80211 exposing it in `/sys/class/net/<if>/tsf`. Chips tested by libdrc: rt2800usb; ath9k/carl9170 "with caveats" because of a TSF drift.
 
-La référence d'implémentation est **drc-hostap** (memahaxx, et le fork de rolandoislas avec son README.DRC), un hostapd/wpa_supplicant patché qui contient les modifications WPS et PTK. Vanilla implémente le même protocole **côté client**, ce qui est utile pour comparer la crypto.
+The reference implementation is **drc-hostap** (memahaxx, and rolandoislas's fork with its README.DRC), a patched hostapd/wpa_supplicant containing the WPS and PTK changes. Vanilla implements the same protocol **on the client side**, which helps to compare the crypto.
 
-### 4.2 Les services (UDP). Port console / port GamePad
-| Service | Ports | Sens | Contenu |
+### 4.2 The services (UDP). Console port / GamePad port
+| Service | Ports | Direction | Content |
 |---|---|---|---|
-| **vstrm** (vidéo) | 50020 / 50120 | PC → GamePad (et caméra GamePad → PC) | H.264 avec un **en-tête maison autour de la VCL au lieu des NAL**. Paquet : en-tête de 8 octets + en-tête étendu de 8 octets. Image de **854×480** découpée en **5 tranches de 854×96** (6 rangées de macroblocs). Fréquences : 59,94 / 50 / 29,97 / 25 Hz. La configuration H.264 exacte n'est pas documentée : prendre celle de drc-x264 / libdrc |
-| **astrm** (audio) | 50021 / 50121 | Dans les deux sens (le micro remonte par là) | PCM, A-law ou µ-law, en 24 ou 48 kHz. L'en-tête contient les drapeaux mono et **vibration**. Transporte aussi des paquets d'info sur le format vidéo |
-| **input** | 50022 / 50122 | GamePad → PC | Bloc de 128 octets envoyé **180 fois par seconde** : numéro de séquence, boutons (16 bits), alimentation, batterie, 2 sticks (16 bits x/y), volume, accéléromètre (s16 ×3), gyro (s24 ×3), magnétomètre, tactile 10 points (moyenné, avec une pression brute), boutons étendus (statut NFC, TV, menu TV, L3, R3), statut micro, statut IRC, version firmware |
-| **cmd** | 50023 / 50123 | RPC | Types : générique (0), UVC/UAC (1), heure (2). Générique, service 5 : `0x01` barre de capteurs (GPIO), `0x10` **NFC** (ICTAG, non documenté), `0x11` **IR** (IRCOM : connecter, envoyer, recevoir, déconnecter ; non documenté), `0x14`/`0x15` luminosité de l'écran (1 à 5). Service 1, méthode `0x05` : SSID/PSK. ⚠️ **La commande UVC/UAC doit être envoyée environ toutes les secondes** : les firmwares récents du GamePad n'affichent la vidéo qu'après l'avoir reçue |
-| **msg** | — | — | Voir sc-msg dans la doc libdrc (pas encore lu) |
+| **vstrm** (video) | 50020 / 50120 | PC → GamePad (and GamePad camera → PC) | H.264 with a **custom header around the VCL instead of NALs**. Packet: 8-byte header + 8-byte extended header. A **854×480** picture split into **5 slices of 854×96** (6 macroblock rows). Rates: 59.94 / 50 / 29.97 / 25 Hz. The exact H.264 configuration is not documented: take drc-x264 / libdrc's |
+| **astrm** (audio) | 50021 / 50121 | Both ways (the microphone comes back through it) | PCM, A-law or µ-law, at 24 or 48 kHz. The header holds the mono and **rumble** flags. Also carries video format info packets |
+| **input** | 50022 / 50122 | GamePad → PC | 128-byte block sent **180 times a second**: sequence number, buttons (16 bits), power, battery, 2 sticks (16-bit x/y), volume, accelerometer (s16 ×3), gyroscope (s24 ×3), magnetometer, 10-point touch (averaged, with a raw pressure), extended buttons (NFC status, TV, TV menu, L3, R3), microphone status, IRC status, firmware version |
+| **cmd** | 50023 / 50123 | RPC | Types: generic (0), UVC/UAC (1), time (2). Generic, service 5: `0x01` sensor bar (GPIO), `0x10` **NFC** (ICTAG, undocumented), `0x11` **IR** (IRCOM: connect, send, receive, disconnect; undocumented), `0x14`/`0x15` screen brightness (1 to 5). Service 1, method `0x05`: SSID/PSK. ⚠️ **The UVC/UAC command must be sent about every second**: recent GamePad firmwares only show the video once they have received it |
+| **msg** | — | — | See sc-msg in the libdrc documentation (not read yet) |
 
-Matériel du GamePad : le SoC « LVC » (ARM926, décodeur H.264 matériel, RTOS eForce µITRON) et l'UIC (STM8 : boutons, capteurs, tactile, gestion de l'alimentation, EEPROM de calibration de 2 Ko, voir la page uic-eeprom).
+GamePad hardware: the "LVC" SoC (ARM926, hardware H.264 decoder, eForce µITRON RTOS) and the UIC (STM8: buttons, sensors, touch, power management, 2 KB calibration EEPROM, see the uic-eeprom page).
 
-## 5. La clé UGREEN / AIC8800D80 — ce qu'on sait et ce qu'on ne sait pas
+## 5. The UGREEN / AIC8800D80 dongle — what is known and what is not
 
-- Il existe un **pilote Linux du fabricant, publié en source et sous GPL** (voir le §8). C'est la référence à traduire en libusb. Il est issu de l'architecture RivieraWaves : messages entre l'hôte et le firmware, plus un firmware à charger au démarrage.
-- **Ce qui est favorable :** sous Linux, le mode point d'accès passe par hostapd. **C'est l'hôte qui calcule la PTK et l'installe dans le firmware, et c'est l'hôte qui fournit les IE des balises.** Le décalage de la PTK et le RSN IE Nintendo devraient donc être faisables. La puce est cochée ✅ dans la liste de compatibilité de Vanilla, mais en mode client.
-- **Inconnues bloquantes, à lever en premier :**
-  1. **Le TSF** : peut-on le lire via une commande du firmware ou un descripteur de réception ?
-  2. **Point d'accès 5 GHz en 802.11n**, avec les IE des balises personnalisables (RSN IE à OUI Nintendo, HT).
-  3. **Des trames de 1800 octets** en émission et en réception.
-  4. **La mise en veille ou l'économie d'énergie** du GamePad gérée par le firmware.
-- Les fichiers firmware (.bin) sont fournis avec le paquet du pilote du fabricant. Pour un usage perso, l'appli les charge au démarrage.
+- There is a **vendor Linux driver, published as source under the GPL** (see §8). It is the reference to translate to libusb. It comes from the RivieraWaves architecture: messages between the host and the firmware, plus a firmware to load at boot.
+- **What is favorable:** on Linux, access point mode goes through hostapd. **The host derives the PTK and installs it in the firmware, and the host provides the beacon IEs.** The PTK shift and the Nintendo RSN IE should therefore be feasible. The chip is ticked ✅ in Vanilla's compatibility list, but in client mode.
+- **Blocking unknowns, to clear first:**
+  1. **The TSF**: can it be read through a firmware command or a receive descriptor?
+  2. **A 5 GHz 802.11n access point**, with customizable beacon IEs (RSN IE with the Nintendo OUI, HT).
+  3. **1800-byte frames** in transmit and receive.
+  4. **The GamePad's sleep or power saving** handled by the firmware.
+- The firmware files (.bin) come with the vendor's driver package. For personal use, the app loads them at boot.
 
-## 6. Plan de travail proposé (avec des points d'arrêt)
+## 6. Proposed work plan (with checkpoints)
 
-Chaque **point d'arrêt** est un go/no-go. Si une inconnue bloquante échoue, passer au repli du §7.
+Each **checkpoint** is a go/no-go. If a blocking unknown fails, switch to the fallback in §7.
 
-0. **Identification.** Relever le VID/PID, installer WinUSB sur la clé avec Zadig (la clé ne servira plus de Wi-Fi normal), et vérifier que l'appli énumère la clé et ses endpoints via libusb.
-1. **Démarrage de la puce.** Traduire l'initialisation USB et le chargement du firmware du pilote du fabricant, puis échanger un premier message avec le firmware (version, adresse MAC).
-2. **🚦 Point d'arrêt A.** Démarrer un point d'accès sur un canal 5 GHz. Un téléphone doit voir le réseau.
-3. **🚦 Point d'arrêt B.** Lire le TSF (deux lectures successives doivent avancer d'environ 1 µs par µs), puis vérifier que les IE des balises sont personnalisables (RSN IE à OUI Nintendo).
-4. **Appairage WPS** façon Nintendo, en partant de drc-hostap : afficher 4 symboles, l'utilisateur appuie sur SYNC sur le GamePad, puis mémoriser le SSID et la PSK.
-5. **Connexion WPA2** avec la PTK décalée, DHCP qui donne 192.168.1.11 → **réception des paquets input à 180 Hz** = premier vrai succès.
-6. **Sorties Windows :**
-   - manette virtuelle (ViGEmBus : archivé mais fonctionnel ; ou vJoy) ;
-   - **serveur DSU/cemuhook** pour le gyro (Cemu le gère directement) ;
-   - tactile en souris absolue ou via l'injection tactile Windows ;
-   - vibrations.
-7. **Audio vers le GamePad** (capture du son Windows → PCM 48 kHz), puis **la commande UVC/UAC périodique**.
-8. **Vidéo :**
-   - capture : Desktop Duplication ou Windows.Graphics.Capture, ou une fenêtre précise pour Cemu ;
-   - encodage H.264 au format du GamePad, en partant de la configuration drc-x264 / libdrc (x264 d'abord ; NVENC, AMF ou QSV ensuite si la découpe en tranches passe) ;
-   - écran secondaire : un pilote d'affichage virtuel IddCx open source, puis capture de cet écran ;
-   - synchronisation sur le TSF.
-9. **Micro** (périphérique audio virtuel) et **caméra** (caméra virtuelle de Windows 11 via `MFCreateVirtualCamera`).
-10. **NFC et IR** : rétro-ingénierie des commandes cmd `0x10` et `0x11`.
+0. **Identification.** Read the VID/PID, install WinUSB on the dongle with Zadig (the dongle will no longer work as normal Wi-Fi), and check that the app enumerates the dongle and its endpoints through libusb.
+1. **Chip boot.** Translate the vendor driver's USB initialization and firmware loading, then exchange a first message with the firmware (version, MAC address).
+2. **🚦 Checkpoint A.** Start an access point on a 5 GHz channel. A phone must see the network.
+3. **🚦 Checkpoint B.** Read the TSF (two successive reads must advance by about 1 µs per µs), then check that the beacon IEs are customizable (RSN IE with the Nintendo OUI).
+4. **WPS pairing**, Nintendo style, starting from drc-hostap: show 4 symbols, the user presses SYNC on the GamePad, then store the SSID and the PSK.
+5. **WPA2 connection** with the shifted PTK, DHCP handing out 192.168.1.11 → **input packets received at 180 Hz** = the first real success.
+6. **Windows outputs:**
+   - virtual controller (ViGEmBus: archived but working; or vJoy);
+   - **DSU/cemuhook server** for the gyroscope (Cemu supports it directly);
+   - touch as an absolute mouse or through Windows touch injection;
+   - rumble.
+7. **Audio to the GamePad** (Windows sound capture → 48 kHz PCM), then **the periodic UVC/UAC command**.
+8. **Video:**
+   - capture: Desktop Duplication or Windows.Graphics.Capture, or a specific window for Cemu;
+   - H.264 encoding in the GamePad's format, starting from the drc-x264 / libdrc configuration (x264 first; NVENC, AMF or QSV later if the slicing works);
+   - secondary screen: an open-source IddCx virtual display driver, then capture of that screen;
+   - synchronization on the TSF.
+9. **Microphone** (virtual audio device) and **camera** (Windows 11 virtual camera through `MFCreateVirtualCamera`).
+10. **NFC and IR**: reverse engineering of the cmd commands `0x10` and `0x11`.
 
-**Contraintes de l'utilisateur sur l'appli** (il n'impose ni langage ni outils) :
-- **Légère**, et elle doit **tourner en arrière-plan** (zone de notification) **sans coûter de performance quand le GamePad n'est pas utilisé** :
-  - tout fonctionne sur événements : transferts libusb asynchrones, sockets bloquantes ou IOCP, **aucune boucle d'attente active** ni de sondage serré ;
-  - quand le GamePad est éteint, seule la puce émet ses balises toute seule, et le CPU du PC doit rester proche de 0 % ;
-  - la capture d'écran, l'encodeur vidéo et la capture audio ne démarrent **que** quand un mode écran ou son est actif et que le GamePad est connecté, et s'arrêtent dès qu'il ne l'est plus ;
-  - pas de framework lourd (pas d'Electron ni de runtime géant). Une interface minimale suffit : icône dans la zone de notification avec un menu, et une petite fenêtre pour l'appairage et les réglages.
+**The user's constraints on the app** (he imposes neither language nor tools):
+- **Lightweight**, and it must **run in the background** (notification area) **without costing performance while the GamePad is not in use**:
+  - everything is event-driven: asynchronous libusb transfers, blocking sockets or IOCP, **no busy waiting** and no tight polling;
+  - while the GamePad is off, only the chip sends its beacons on its own, and the PC's CPU must stay close to 0 %;
+  - screen capture, the video encoder and audio capture start **only** when a screen or sound mode is active and the GamePad is connected, and stop as soon as it no longer is;
+  - no heavy framework (no Electron nor giant runtime). A minimal interface is enough: a notification area icon with a menu, and a small window for pairing and settings.
 
-**Recommandations techniques :**
-- **C/C++ avec CMake, libusb via vcpkg.** Ça permet de reprendre directement du code C : hostapd, drc-hostap, libdrc, devourer et le pilote AIC. C'est aussi ce qui donne le binaire le plus léger.
-- Un découpage clair : `driver/` (backend de la clé), `net80211/` (point d'accès, WPS, WPA2, CCMP si c'est fait en logiciel), `drc/` (services UDP), `win/` (sorties Windows), `app/` (interface et zone de notification). Une interface de backend abstraite, pour pouvoir brancher le repli Realtek (devourer) sans tout réécrire.
+**Technical recommendations:**
+- **C/C++ with CMake, libusb through vcpkg.** That allows reusing C code directly: hostapd, drc-hostap, libdrc, devourer and the AIC driver. It also gives the lightest binary.
+- A clear split: `driver/` (dongle backend), `net80211/` (access point, WPS, WPA2, CCMP if done in software), `drc/` (UDP services), `win/` (Windows outputs), `app/` (interface and notification area). An abstract backend interface, so that the Realtek fallback (devourer) can be plugged in without rewriting everything.
 
-**Licences :** le pilote AIC du fabricant et devourer sont sous GPL-2.0, hostapd sous BSD. Si on reprend du code GPL, le projet doit être sous GPL.
+**Licenses:** the vendor's AIC driver and devourer are under GPL-2.0, hostapd under BSD. If GPL code is reused, the project must be under the GPL.
 
-**Méthode de travail :** la session tourne sur le PC de l'utilisateur, où la clé sera branchée, donc elle peut exécuter et tester les étapes 0 à 3 elle-même. Pour tout ce qui touche au GamePad (appuyer sur SYNC, taper les symboles, regarder l'écran), il faut demander à l'utilisateur.
+**Way of working:** the session runs on the user's PC, where the dongle will be plugged in, so it can run and test steps 0 to 3 itself. For anything involving the GamePad (pressing SYNC, tapping the symbols, looking at the screen), the user must be asked.
 
-## 7. Repli si l'AIC8800 bloque (TSF, IE, MTU…)
+## 7. Fallback if the AIC8800 blocks (TSF, IEs, MTU…)
 
-Clés Realtek prises en charge par **devourer**, qui sait déjà faire un point d'accès, du WPA2 avec CCMP en logiciel, des balises contenant le vrai TSF, la lecture du TSF et l'ACK matériel :
-- **RTL8811CU / 8821CU** : COMFAST CF-811AC `0bda:c811`, ~5–10 €. ~28 Mbit/s mesurés en 5 GHz.
-- **RTL8822BU / 8812BU** : TP-Link Archer T3U `2357:012d`, ~15–20 €. ~50 Mbit/s.
-- RTL8821AU : Archer T2U Plus `2357:0120`.
-- RTL8812AU : CHANEVE CHW50L `0bda:8812` (la référence de fpv4win).
-- RTL8852BU : Archer TX20U Nano `35bc:0108`.
+Realtek dongles supported by **devourer**, which already does an access point, WPA2 with software CCMP, beacons carrying the real TSF, TSF reading and hardware ACK:
+- **RTL8811CU / 8821CU**: COMFAST CF-811AC `0bda:c811`, ~€5–10. ~28 Mbit/s measured at 5 GHz.
+- **RTL8822BU / 8812BU**: TP-Link Archer T3U `2357:012d`, ~€15–20. ~50 Mbit/s.
+- RTL8821AU: Archer T2U Plus `2357:0120`.
+- RTL8812AU: CHANEVE CHW50L `0bda:8812` (fpv4win's reference).
+- RTL8852BU: Archer TX20U Nano `35bc:0108`.
 
-Ce qui manque à devourer pour le GamePad : annoncer le HT (802.11n) dans les balises (aujourd'hui seuls les débits anciens sont annoncés), le RSN IE Nintendo, le décalage de la PTK, le WPS Nintendo, le DHCP et la MTU de 1800. De plus, son mode point d'accès n'a été validé que sous Linux. Pièges documentés : `DEVOURER_BCN_TU=25`, `send_packet` à appeler hors du thread de réception (sinon libusb renvoie BUSY), un BSSID unicast administré localement (`02:…`), et un comportement instable après de nombreux cycles sans coupure de l'alimentation USB.
+What devourer lacks for the GamePad: announcing HT (802.11n) in the beacons (only legacy rates are announced today), the Nintendo RSN IE, the PTK shift, Nintendo WPS, DHCP and the 1800 MTU. Moreover, its access point mode was only validated on Linux. Documented pitfalls: `DEVOURER_BCN_TU=25`, `send_packet` to be called outside the receive thread (otherwise libusb returns BUSY), a locally administered unicast BSSID (`02:…`), and unstable behaviour after many cycles without cutting the USB power.
 
-La **TX10UB (RTL8851BU)** n'est pas dans devourer. Elle est proche de la 8852BU (rtw89), donc un portage est envisageable, mais c'est un projet à part entière.
+The **TX10UB (RTL8851BU)** is not in devourer. It is close to the 8852BU (rtw89), so a port is conceivable, but it is a project of its own.
 
-## 8. Références
+## 8. References
 
-**Protocole**
-- libdrc, doc réseau : https://garyodernichts.github.io/libdrc/docs/network.html
-- libdrc, rétro-ingénierie (index) : https://garyodernichts.github.io/libdrc/docs/re/index.html
-  - Wi-Fi : `re/wifi.html`
-  - Vue d'ensemble : `re/overview.html`
-  - Vidéo : `re/sc-vstrm.html`
-  - Audio : `re/sc-astrm.html`
-  - Entrées : `re/sc-input.html`
-  - Commandes : `re/sc-cmd.html`
-  - Messages : `re/sc-msg.html`
-  - EEPROM de calibration : `re/uic-eeprom.html`
-- libdrc (source) : https://github.com/rolandoislas/libdrc, et pour le streaming : https://github.com/ywh233/libdrc-streaming
-- drc-hostap : memahaxx/drc-hostap et le fork rolandoislas/drc-hostap (README.DRC)
-- Wireshark patché pour le protocole : bitbucket memahaxx/drc-wireshark
-- Proposition de pilote HID Linux pour le GamePad (format du rapport d'entrée) : https://lore.kernel.org/lkml/20210511201604.23204-1-linkmauve@linkmauve.fr/T/
-- Discussion sur le support Wii U dans hostap : https://lists.infradead.org/pipermail/hostap/2025-January/043262.html
-- FIX94/libwiidrc : https://github.com/FIX94/libwiidrc
+**Protocol**
+- libdrc, network documentation: https://garyodernichts.github.io/libdrc/docs/network.html
+- libdrc, reverse engineering (index): https://garyodernichts.github.io/libdrc/docs/re/index.html
+  - Wi-Fi: `re/wifi.html`
+  - Overview: `re/overview.html`
+  - Video: `re/sc-vstrm.html`
+  - Audio: `re/sc-astrm.html`
+  - Input: `re/sc-input.html`
+  - Commands: `re/sc-cmd.html`
+  - Messages: `re/sc-msg.html`
+  - Calibration EEPROM: `re/uic-eeprom.html`
+- libdrc (source): https://github.com/rolandoislas/libdrc, and for streaming: https://github.com/ywh233/libdrc-streaming
+- drc-hostap: memahaxx/drc-hostap and the rolandoislas/drc-hostap fork (README.DRC)
+- Wireshark patched for the protocol: bitbucket memahaxx/drc-wireshark
+- Proposed Linux HID driver for the GamePad (input report format): https://lore.kernel.org/lkml/20210511201604.23204-1-linkmauve@linkmauve.fr/T/
+- Discussion about Wii U support in hostap: https://lists.infradead.org/pipermail/hostap/2025-January/043262.html
+- FIX94/libwiidrc: https://github.com/FIX94/libwiidrc
 
-**Projets existants**
-- **Vanilla** (Linux joue le GamePad face à une Wii U, donc l'inverse de notre cas) : https://github.com/vanilla-wiiu/vanilla. Utile pour son code `lib/` et `pipe/`, et pour sa [liste de compatibilité Wi-Fi](https://github.com/vanilla-wiiu/vanilla/wiki/Wireless-Compatibility).
-- **pc2drc** (archivé en avril 2026 ; Linux, RT5572 et noyau patché, Wii U requise pour l'appairage, artefacts x264) : https://github.com/thefloppydriver/pc2drc
+**Existing projects**
+- **Vanilla** (Linux plays the GamePad against a Wii U, the reverse of our case): https://github.com/vanilla-wiiu/vanilla. Useful for its `lib/` and `pipe/` code, and for its [Wi-Fi compatibility list](https://github.com/vanilla-wiiu/vanilla/wiki/Wireless-Compatibility).
+- **pc2drc** (archived in April 2026; Linux, RT5572 and a patched kernel, Wii U required for pairing, x264 artefacts): https://github.com/thefloppydriver/pc2drc
 
-**Pilote USB en espace utilisateur**
-- **devourer** (OpenIPC) : https://github.com/OpenIPC/devourer, avec `docs/ap-mode.md` et `docs/aggregation.md`
-- **fpv4win**, qui utilise devourer sous Windows avec Zadig : https://github.com/OpenIPC/fpv4win
+**User-space USB driver**
+- **devourer** (OpenIPC): https://github.com/OpenIPC/devourer, with `docs/ap-mode.md` and `docs/aggregation.md`
+- **fpv4win**, which uses devourer on Windows with Zadig: https://github.com/OpenIPC/fpv4win
 
 **AIC8800D80 (UGREEN AX900)**
 - https://github.com/saarp/CM762_Driver
 - https://github.com/davidcawork/ugreen-AX900-USB-WiFi6
-- Le paquet pilote Linux officiel UGREEN (contient la source et les firmwares)
+- The official UGREEN Linux driver package (contains the source and the firmware files)
 
-## 9. Questions ouvertes
-- [ ] Le VID/PID de la clé, et la confirmation que c'est bien une AIC8800D80
-- [ ] La version du firmware du GamePad (visible dans les paquets input)
-- [x] Wii U : **oui**, l'utilisateur en a une (voir le §2)
-- [x] Le langage et l'interface de l'appli : au choix, avec pour seules contraintes une appli légère, en arrière-plan et sans impact quand elle n'est pas utilisée (voir le §6)
+## 9. Open questions
+- [ ] The dongle's VID/PID, and confirmation that it is indeed an AIC8800D80
+- [ ] The GamePad's firmware version (visible in the input packets)
+- [x] Wii U: **yes**, the user has one (see §2)
+- [x] The app's language and interface: free choice, the only constraints being a lightweight app, in the background and without impact when not in use (see §6)
