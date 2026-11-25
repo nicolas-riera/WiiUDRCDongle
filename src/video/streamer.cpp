@@ -40,7 +40,7 @@ struct Knobs {
   int ashift = 0;       // µs added to the audio stamps
   int drop = 0;         // a tick without a frame every N ticks (0: never)
   int tid = 0;          // video TID (0: unchanged)
-  int kick = 1;         // reconnection after 2 s of refusals
+  int kick = 1;         // forced reconnection of a pad that takes no IDR (see the stall handling)
   int dumps = 0;        // recordings at stall start / recovery (they block the pacer while copying)
   int ext = 0;          // extended header variant (diagnostics)
   int stress = 0;       // synthetic moving picture: N px of scrolling per tick (big frames)
