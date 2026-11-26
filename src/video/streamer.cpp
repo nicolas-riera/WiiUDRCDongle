@@ -220,6 +220,7 @@ void Streamer::Run() {
   // last one of a run.
   uint64_t lastReqCount = session_.idrRequests;
   int64_t stallStart = 0, lastReq = 0;
+  int stallHeldFrames = 0;  // frames sent unchanged while the pad refused (this stall)
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
   int64_t firstTick = 0;  // the connection's first tick
   bool settled = false;  // the pad decoded 3 s without asking for an IDR since then
@@ -361,7 +362,7 @@ void Streamer::Run() {
           reqPhaseUs = reqPhases[best].second;
         }
       }
-      if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false;
+      if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false, stallHeldFrames = 0;
       lastReq = tick;
     }
     if (const uint64_t cf = session_.camFrames; cf != lastCamFrames) {
@@ -494,8 +495,9 @@ void Streamer::Run() {
       std::string path = session_.DumpRecent("stall");
       if (!path.empty()) session_.LogLine("video: recording written to " + path);
     } else if (stallStart && tick - lastReq > freq / 2) {
-      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent{}, pad vsync at +{:.2f} ms",
-                                   (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs,
+      session_.LogLine(std::format("video: pad decoding again, it asked for {} ms, {} IDRs sent, {} frames unchanged{}, "
+                                   "pad vsync at +{:.2f} ms",
+                                   (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs, stallHeldFrames,
                                    phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : "",
                                    reqPhaseUs / 1000.0));
       stallStart = 0;
@@ -793,9 +795,18 @@ void Streamer::Run() {
                            (postLeft > 0 ? knobs.postPct / 100.0 : 1.0));
       if (postLeft > 0) --postLeft;
       const uint8_t* src = current.data();
+      // While the pad refuses everything (an IDR request within 100 ms), it
+      // throws the frames between our IDRs away; full ones only filled the
+      // radio queue (8 Mbit/s of game footage at 60 % budgets, TX delays up to
+      // 113 ms), so an IDR's first chunk left late, outside the 1.8 ms window
+      // around the pad's vsync it takes: 10 s of refusals with the phase aimed
+      // right, then the forced reconnection (2026-11-26 14:02:00). They go
+      // unchanged (a few bytes), so each IDR leaves at the aimed phase.
+      const bool refusing = !idr && stallStart && tick - lastReq < freq / 10;
+      if (refusing) ++stallHeldFrames;
       int64_t t0 = QpcNow();
-      if (congested ? (encp->EncodeUnchanged(sink) || encp->Encode(src, false, sink))
-                    : encp->Encode(src, idr, sink)) {
+      if (congested || refusing ? (encp->EncodeUnchanged(sink) || encp->Encode(src, false, sink))
+                                : encp->Encode(src, idr, sink)) {
         int64_t done = QpcNow();
         if (fresh) encSumUs += (done - tick) * 1000000 / freq;
         lastEncodeUs = (done - t0) * 1000000 / freq;
