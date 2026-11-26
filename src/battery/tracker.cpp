@@ -73,11 +73,17 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
         // left on battery (off, it hardly drains).
         if (chargePct_ < 0 && lastState_ == PowerState::Battery && lastPct_ >= 0 && now - lastT_ < 12 * 3600)
           chargePct_ = lastPct_;
+        // The charger topping up a charge the pad finished: still full.
+        if (chargeDoneT_ && prev != PowerState::Battery) chargePct_ = 100;
+        else chargeDoneT_ = 0;
         chargeEst_ = chargePct_;
         chargeDrain_ = chargeMin_ = 0;
       }
     } else if (st == PowerState::Full) {
       fullSinceT_ = now;  // (a charge ending, or plugged in already full)
+      // After charging a while: the end of the charge, even if the charger
+      // tops up a minute later (the pad says charging again).
+      if (prev == PowerState::Charging && chargeT_ && now - chargeT_ >= kChargeDoneMinS) LearnCharge(now);
     } else if (st == PowerState::Battery) {
       StartBattery(now, prev);
     }
@@ -94,13 +100,18 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
 
   switch (st) {
     case PowerState::Battery:
+      // (past the unplug flaps: a finished charge no longer counts)
+      if (chargeDoneT_ && now - sessBegin_ > 120) chargeDoneT_ = 0;
       Sample(now, raw, load);
       OnBattery(now, raw, v);
       break;
     case PowerState::Full:
       v.pct = 100;
-      if (fullSinceT_ && now - fullSinceT_ >= kFullConfirmS) lastPct_ = 100;  // (not the plug-in flap)
-      LearnCharge(now);
+      if (fullSinceT_ && now - fullSinceT_ >= kFullConfirmS) {  // (not the plug-in flap)
+        lastPct_ = 100;
+        LearnCharge(fullSinceT_);
+      }
+      if (chargeDoneT_) lastPct_ = 100;
       break;
     case PowerState::Charging:
       ChargeStep(Observe(now, load));
@@ -139,7 +150,10 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev) {
   edgeLevel_ = 0;
   lastStateSoc_ = -1;
   afterCharge_ = prev == PowerState::Full || prev == PowerState::Charging;
-  const bool realFull = prev == PowerState::Full && fullSinceT_ && now - fullSinceT_ >= kFullConfirmS;
+  // (or the pad finished the charge, the charger topping up since: 22 % shown
+  // after 82 min on the charger, the pad full at 72 min, 2026-11-26)
+  const bool realFull = (prev == PowerState::Full && fullSinceT_ && now - fullSinceT_ >= kFullConfirmS) ||
+                        (afterCharge_ && chargeDoneT_);
   sessFromFull_ = realFull;  // (a confirmed full charge calibrates "100 %")
   if (afterCharge_) unplugT_ = now;
   double s0 = -1, var = 0;

@@ -23,7 +23,7 @@ double BatteryTracker::ChargerPerH() const {
 
 double BatteryTracker::ChargeNetPerH(double pct, double drainPerMin) const {
   const double avg = ChargerPerH();
-  const double fast = std::max(4.0, avg * kFullRateFactor - drainPerMin * 60);
+  const double fast = std::max(4.0, avg * kFullRateFactor - kChargeDrainShare * drainPerMin * 60);
   return pct < kTaperPct ? fast : fast * kTaperFactor;
 }
 
@@ -51,16 +51,18 @@ int BatteryTracker::MinutesToFull(int64_t) const {
   return std::max(1, (int)std::lround(h * 60));
 }
 
-// A real end of charge (full for a minute): the charger's rate, from a known
-// starting point and the drain the pad had meanwhile.
-void BatteryTracker::LearnCharge(int64_t now) {
-  if (!fullSinceT_ || now - fullSinceT_ < kFullConfirmS || !chargeT_) return;
-  const double h = (fullSinceT_ - chargeT_) / 3600.0;
+// A real end of charge (the pad full after charging, or full for a minute):
+// the charger's rate, from a known starting point and the drain the pad had
+// meanwhile. `endT`: when it said full.
+void BatteryTracker::LearnCharge(int64_t endT) {
+  if (!chargeT_) return;
+  chargeDoneT_ = endT;  // (unplugged from now on: 100 %, whatever top-ups follow)
+  const double h = (endT - chargeT_) / 3600.0;
   if (chargePct_ >= 0 && chargePct_ < kTaperPct && h > 10 / 60.0 && h < 12) {
     const double d = chargeMin_ > 0 ? chargeDrain_ / chargeMin_ * 60 : 0;  // % per hour drawn
-    // (80 - c) / f + 20 / (0.4 f) = h, f = 1.3 g - d: the charger's g.
+    // (80 - c) / f + 20 / (0.4 f) = h, f = 1.3 g - s d: the charger's g.
     const double fast = (kTaperPct - chargePct_ + (100 - kTaperPct) / kTaperFactor) / h;
-    const double rate = (fast + d) / kFullRateFactor;
+    const double rate = (fast + kChargeDrainShare * d) / kFullRateFactor;
     learned_.chargePctPerH = learned_.chargePctPerH ? (learned_.chargePctPerH + rate) / 2 : rate;
     ++learned_.chargeSessions;
   }

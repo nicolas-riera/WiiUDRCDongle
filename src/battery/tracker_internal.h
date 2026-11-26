@@ -39,6 +39,15 @@ constexpr double kTaperPct = 80;         // charging slows down above this
 constexpr double kTaperFactor = 0.4;     // charge rate above kTaperPct relative to below
 // Fast-phase rate / whole-charge average: 0 -> 100 takes 80/r1 + 20/(0.4 r1) = 130/r1 hours.
 constexpr double kFullRateFactor = 1.3;
+// Share of the pad's drain that slows a charge down (the adapter powers most
+// of the pad itself). All of it was taken off: in a game (~150 %/h drawn by
+// the worn battery) the estimate rose 18 % in 82 min, while the pad finished
+// charging 4 % -> full in 72 min (~1.7x a charge at rest, 2026-11-26).
+constexpr double kChargeDrainShare = 0.5;
+// "Full" after charging this long is the end of the charge (the pad's
+// plug-in flap comes right after a battery state), even if the charger then
+// tops up (the pad says charging again after ~50 s).
+constexpr int kChargeDoneMinS = 600;
 
 inline int64_t Now() { return (int64_t)time(nullptr); }
 

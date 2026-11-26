@@ -157,6 +157,7 @@ class BatteryTracker {
   double lastSoc_ = -1, lastVar_ = 0;  // persisted for restarts
   int64_t unplugT_ = 0;       // last unplug after a charge (the voltage relaxes for ~20 min)
   int64_t fullSinceT_ = 0;    // "full" reported since (it flaps at plug-in)
+  int64_t chargeDoneT_ = 0;   // the pad finished a charge then (top-ups since: still full when unplugged)
 
   // The load: long-term usual (persisted), recent (this session), and the
   // samples gathered for the next filter step.
