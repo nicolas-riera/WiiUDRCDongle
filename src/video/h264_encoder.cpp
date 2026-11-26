@@ -308,6 +308,40 @@ struct H264Encoder::Impl {
     return n;
   }
 
+  // Diagnostics (DRC_RECON=file): x264's reconstruction of every frame, i.e.
+  // what the pad's picture must be, as raw 854x480 I420, to compare
+  // bit for bit with a reference decoder's output of the same stream.
+  FILE* recon = nullptr;
+  std::vector<uint8_t> lastRecon;  // (a reused all-skip frame repeats it)
+  void RepeatRecon() {
+    if (recon) fwrite(lastRecon.data(), 1, lastRecon.size(), recon);
+  }
+  void WriteRecon(const x264_picture_t& p) {
+    const auto& im = p.img;
+    auto& f = lastRecon;
+    f.clear();
+    for (int y = 0; y < kHeight; ++y) {
+      const uint8_t* r = im.plane[0] + (size_t)y * im.i_stride[0];
+      f.insert(f.end(), r, r + kWidth);
+    }
+    std::vector<uint8_t> u(kWidth / 2), v(kWidth / 2);
+    std::vector<uint8_t> us, vs;
+    for (int y = 0; y < kHeight / 2; ++y) {
+      if ((im.i_csp & X264_CSP_MASK) == X264_CSP_NV12) {
+        const uint8_t* r = im.plane[1] + (size_t)y * im.i_stride[1];
+        for (int x = 0; x < kWidth / 2; ++x) u[x] = r[2 * x], v[x] = r[2 * x + 1];
+      } else {
+        memcpy(u.data(), im.plane[1] + (size_t)y * im.i_stride[1], kWidth / 2);
+        memcpy(v.data(), im.plane[2] + (size_t)y * im.i_stride[2], kWidth / 2);
+      }
+      us.insert(us.end(), u.begin(), u.end());
+      vs.insert(vs.end(), v.begin(), v.end());
+    }
+    f.insert(f.end(), us.begin(), us.end());
+    f.insert(f.end(), vs.begin(), vs.end());
+    fwrite(f.data(), 1, f.size(), recon);
+  }
+
   bool RunX264(const uint8_t* i420, bool idr, size_t& bytes) {
     x264_picture_t in;
     x264_picture_init(&in);
@@ -342,6 +376,7 @@ struct H264Encoder::Impl {
     x264_drc_mb_bits_cb = nullptr;
     x264_drc_cb_opaque = nullptr;
     if (r < 0 || bad || parts.empty()) return false;
+    if (recon) WriteRecon(pic);
     // Everything is final now: the slice NALs returned by x264 point into its
     // (possibly reallocated) buffer, and the first one starts the CABAC data.
     const uint8_t* base = nullptr;
@@ -425,6 +460,13 @@ H264Encoder::H264Encoder(const char* preset, const EncoderTuning& t) : impl_(std
     int my = GetEnvironmentVariableA("DRC_MVY", v, sizeof(v)) ? atoi(v) : 48;
     SetMvBounds(-mx, mx, -my, my);
   }
+  {
+    wchar_t rp[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"DRC_RECON", rp, MAX_PATH)) {
+      impl_->recon = _wfopen(rp, L"wb");
+      p.b_full_recon = 1;
+    }
+  }
   x264_param_apply_profile(&p, "main");
   impl_->enc = x264_encoder_open(&p);
   if (impl_->enc) x264_encoder_parameters(impl_->enc, &impl_->base);
@@ -433,6 +475,7 @@ H264Encoder::H264Encoder(const char* preset, const EncoderTuning& t) : impl_(std
 
 H264Encoder::~H264Encoder() {
   if (impl_->enc) x264_encoder_close(impl_->enc);
+  if (impl_->recon) fclose(impl_->recon);
 }
 
 void H264Encoder::IntraRefresh() { impl_->forceAll = true; }
@@ -490,6 +533,7 @@ bool H264Encoder::EncodeUnchanged(const ChunkSink& sink) {
       m.st.bytes += m.bufs[i].size();
     }
     m.st.reused = true;
+    m.RepeatRecon();
     return true;
   }
   m.granted.fill(0);
@@ -543,6 +587,7 @@ bool H264Encoder::Encode(const uint8_t* i420, bool idr, const ChunkSink& sink) {
       }
       m.sink = nullptr;
       m.st.reused = true;
+      m.RepeatRecon();
       return true;
     }
     m.cLeft.fill(0);

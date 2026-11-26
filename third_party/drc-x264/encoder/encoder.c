@@ -192,7 +192,15 @@ static void x264_slice_header_init( x264_t *h, x264_slice_header_t *sh,
 
     int deblock_thresh = i_qp + 2 * X264_MIN(param->i_deblocking_filter_alphac0, param->i_deblocking_filter_beta);
     /* If effective qp <= 15, deblocking would have no effect anyway */
-    if( param->b_deblocking_filter && (h->mb.b_variable_qp || 15 < deblock_thresh ) )
+    /* DRH mode: the GamePad's fixed slice header always has the deblocking
+     * filter on. x264 used to turn it off for a frame whose (rate control)
+     * QP was 15 or less, unaware that the application sets each macroblock's
+     * QP; its reference then missed the filtering the pad does, and the
+     * difference (a few levels at macroblock edges between a fine and a
+     * coarse QP) stayed and spread in the pad's picture. */
+    if( param->b_drh_mode )
+        sh->i_disable_deblocking_filter_idc = 0;
+    else if( param->b_deblocking_filter && (h->mb.b_variable_qp || 15 < deblock_thresh ) )
         sh->i_disable_deblocking_filter_idc = param->b_sliced_threads ? 2 : 0;
     else
         sh->i_disable_deblocking_filter_idc = 1;
@@ -2828,6 +2836,15 @@ cont:
 
         /* save cache */
         x264_macroblock_cache_save( h );
+        /* DRC diagnostics: DRC_MBTRACE=<frame> prints that frame's macroblocks. */
+        {
+            static int trace = -2;
+            if( trace == -2 ) { const char *s = getenv( "DRC_MBTRACE" ); trace = s ? atoi( s ) : -1; }
+            if( trace >= 0 && h->fenc->i_frame == trace )
+                fprintf( stderr, "mb %d %d type %d qp %d cbp %03x mv %d,%d\n", i_mb_x, i_mb_y, h->mb.i_type,
+                         h->mb.qp[mb_xy], h->mb.cbp[mb_xy], h->mb.cache.mv[0][x264_scan8[0]][0],
+                         h->mb.cache.mv[0][x264_scan8[0]][1] );
+        }
 
         /* WiiUDRCDongle: in DRH mode chunks are handed out while the slice is
          * being written, so a VBV row re-encode (which rewinds the bitstream)

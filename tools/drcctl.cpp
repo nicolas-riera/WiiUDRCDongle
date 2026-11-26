@@ -926,7 +926,9 @@ static int CmdEncodeTest(const std::wstring& outPath, const std::string& preset)
 // ---------------------------------------------------------------- encode-file
 // Encodes a raw 854x480 I420 file with the GamePad encoder (first frame IDR,
 // then an IDR every `idrEvery` frames if > 0) and prints per-frame sizes and
-// rate-control state, plus a pad-style Annex B stream for ffmpeg.
+// rate-control state, plus a pad-style Annex B stream for ffmpeg. With
+// DRC_RECON=file the encoder also writes its reconstruction: an ffmpeg decode
+// of the stream must match it bit for bit, or the pad's picture drifts.
 static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath, int idrEvery) {
   FILE* in = _wfopen(inPath.c_str(), L"rb");
   FILE* out = _wfopen(outPath.c_str(), L"wb");
@@ -971,8 +973,7 @@ static int CmdEncodeFile(const std::wstring& inPath, const std::wstring& outPath
       frameNum = (frameNum + 1) & 0xFF;
     }
     uint8_t hdr[4] = {0x25, 0xb8, 0x04, 0xff};
-    if (!idr) hdr[0] = 0x21, hdr[1] = (uint8_t)(0xe0 | (frameNum >> 3)), hdr[2] = (uint8_t)(0x03 | (frameNum << 5)), hdr[3] = 0xff;
-    fwrite(start, 4, 1, out);
+    if (!idr) hdr[0] = 0x21, hdr[1] = (uint8_t)(0xe0 | (frameNum >> 3)), hdr[2] = (uint8_t)(0x03 | (frameNum << 5)), hdr[3] = 0xff;    fwrite(start, 4, 1, out);
     fwrite(hdr, 4, 1, out);
     std::vector<uint8_t> raw, esc;
     for (auto& ch : c) raw.insert(raw.end(), ch.begin(), ch.end());
