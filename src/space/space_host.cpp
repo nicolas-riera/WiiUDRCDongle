@@ -4,12 +4,14 @@
 
 namespace space {
 
-Host::Host(Logger log) : log_(std::move(log)), cap_(log_) {
+Host::Host(Logger log, std::filesystem::path stateFile)
+    : statePath_(std::move(stateFile)), log_(std::move(log)), cap_(log_) {
   wchar_t self[MAX_PATH];
   GetModuleFileNameW(nullptr, self, MAX_PATH);
   std::wstring built = fs::path(self).parent_path().wstring() + L"\\space_hook.dll";
   dll_ = StageDll(built);
   wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  RestoreState();
   watch_ = std::thread(&Host::Watch, this);
 }
 
@@ -38,6 +40,7 @@ Host::~Host() {
     steam_->v.Close();
     if (steam_->h) CloseHandle(steam_->h);
   }
+  if (!statePath_.empty()) DeleteFileW(statePath_.c_str());  // (everything closed: nothing to take back)
   CloseHandle(wake_);
 }
 

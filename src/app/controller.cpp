@@ -343,7 +343,7 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (space_) space_->CloseAll(false);
   };
   shell_ = std::make_unique<pad::Shell>(std::move(h));
-  space_ = std::make_unique<space::Host>([this](const std::string& s) { Log(s); });
+  space_ = std::make_unique<space::Host>([this](const std::string& s) { Log(s); }, Settings::Dir() / L"space-apps.txt");
   spaceAudio_ = std::make_unique<space::AppAudio>([this](const std::string& s) { Log(s); });
   space_->onChanged = [this] { Post(kMsgSpace); };
   catalogThread_ = std::thread([this] {

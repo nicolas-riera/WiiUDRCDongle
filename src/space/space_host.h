@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -42,7 +43,9 @@ class Host {
  public:
   using Logger = std::function<void(const std::string&)>;
   using OnFrame = std::function<void(std::vector<uint8_t>&& i420)>;
-  explicit Host(Logger log);
+  // `stateFile`: where the open apps are kept, so that the next run takes
+  // back the programs this one leaves open (ended, crashed).
+  explicit Host(Logger log, std::filesystem::path stateFile = {});
   ~Host();  // closes everything
 
   // Starts a Start menu item for the pad; its id (> 0), or 0 with `err` set
@@ -145,6 +148,13 @@ class Host {
   SharedView* ShownView();               // (mu_ held) the shown window's program
   bool ShownIsBigPicture();              // (mu_ held)
   void Watch();
+  // The open apps in stateFile (space_host_state.cpp).
+  std::string StateText() const;  // (mu_ held)
+  void SaveState();
+  void RestoreState();
+  std::filesystem::path statePath_;
+  std::string savedState_;
+  bool restored_ = false;  // apps of the last run taken back (told once the watch runs)
   HWND BestWindow(const App& app, std::vector<HWND>* popups) const;
   void Log(const std::string& s) const {
     if (log_) log_(s);

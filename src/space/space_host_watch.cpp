@@ -394,6 +394,11 @@ void Host::Watch() {
           for (auto& p : a->procs)
             if (p->v.sh) p->v.sh->focusHwnd = (uint64_t)(uintptr_t)focus;
     }
+    if (restored_) {  // (the apps of the last run: the pad's list)
+      restored_ = false;
+      changed = true;
+    }
+    SaveState();
     if (changed && onChanged) onChanged();
   }
 }

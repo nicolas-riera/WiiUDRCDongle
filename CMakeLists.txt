@@ -139,6 +139,7 @@ add_executable(WiiUDRCDongle WIN32
   src/space/space_host.cpp
   src/space/space_host_launch.cpp
   src/space/space_host_watch.cpp
+  src/space/space_host_state.cpp
   src/space/space_host_input.cpp
   src/space/app_audio.cpp
   src/space/app_volume.cpp
