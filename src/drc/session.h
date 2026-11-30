@@ -4,6 +4,7 @@
 // input 50022, cmd 50023/50123, msg 50010 (pad -> console).
 #include "core/event_loop.h"
 #include "drc/input.h"
+#include "drc/stick_cal.h"
 #include "net/ip.h"
 
 #include <windows.h>
@@ -54,6 +55,8 @@ class Session {
 
   // ---- events (input/mic/camera: radio RX thread; others: loop thread)
   std::function<void(const InputState&)> onInput;
+  // Learned from the readings (set its file before Start).
+  StickCalibration sticks;
   std::function<void()> onIdrRequest;
   std::function<void(const int16_t* pcm, size_t samples, int rate, bool mono)> onMic;
   std::function<void(const Bytes& annexB, bool idr)> onCameraFrame;

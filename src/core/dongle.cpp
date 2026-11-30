@@ -246,6 +246,7 @@ bool Dongle::Open(const std::filesystem::path& fwDir) {
   video_ = std::make_unique<video::Streamer>(*session_);
   session_->onIdrRequest = [this] { video_->RequestIdr(); };
   session_->onDeviceInfo = [this](const drc::DeviceInfo& d) { SaveWake(d); };
+  session_->sticks.SetFile(StoreDir() / L"sticks.txt", [this](const std::string& s) { Log(s); });
 
   ip_->onLease = [this](const net::MacAddr& mac, net::Ipv4 ip) {
     loop_.Post([this, mac, ip] {

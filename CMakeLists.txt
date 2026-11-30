@@ -31,6 +31,7 @@ add_library(dongle STATIC
   src/net/ap.cpp
   src/net/ip.cpp
   src/drc/input.cpp
+  src/drc/stick_cal.cpp
   src/drc/session.cpp
   src/drc/session_cmd.cpp
   src/drc/session_audio.cpp
@@ -208,3 +209,7 @@ target_include_directories(space_proto PRIVATE src)
 target_link_libraries(space_proto PRIVATE d3d11 dxgi dwmapi windowsapp shell32)
 add_dependencies(space_proto space_hook)
 add_dependencies(WiiUDRCDongle space_hook)  # (built next to the exe)
+
+# Stick calibration checks (no hardware).
+add_executable(stick_test tests/stick_test.cpp src/drc/stick_cal.cpp)
+target_include_directories(stick_test PRIVATE src)

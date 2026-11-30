@@ -120,6 +120,7 @@ void Session::OnInputPacket(const uint8_t* p, size_t n) {
   InputState s;
   if (!ParseInput(p, n, device_.touch, s)) return;
   lastInputTick_ = NowMs();
+  sticks.Apply(s, lastInputTick_);
   lastInput_ = s;
   if (onInput) onInput(s);
 }
