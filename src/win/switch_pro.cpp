@@ -87,8 +87,7 @@ void SwitchPro::InitSpi() {
   Pack12(st + 6, 1536, 1536);  //       min below centre
   Pack12(st + 9, 2048, 2048);  // right: centre
   Pack12(st + 12, 1536, 1536); //        min below centre
-  Pack12(st + 15, 1536, 1536); //        max above centre
-  spi_[0x604e] = 0xff;
+  Pack12(st + 15, 1536, 1536); //        max above centre (ends at 0x604E: the block is 18 bytes)
   // 0x6050: colours (body, buttons, left grip, right grip) — a black GamePad.
   const uint8_t colours[12] = {0x2d, 0x2d, 0x2d, 0xe6, 0xe6, 0xe6, 0x2d, 0x2d, 0x2d, 0x2d, 0x2d, 0x2d};
   memcpy(&spi_[0x6050], colours, 12);
