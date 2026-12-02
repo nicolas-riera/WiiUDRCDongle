@@ -381,6 +381,37 @@ int Screenshots(const std::wstring& dir) {
   shell.OnButtons(drc::BTN_A, drc::BTN_A);
   shell.SaveSnapshot(dir + L"/pad-battery-reset.png");
   shell.OnButtons(drc::BTN_B, drc::BTN_B);
+  shell.DebugSetMode(pad::Mode::Settings);
+  for (int i = 0; i < 40; ++i) ::Sleep(16), shell.DebugFocus(34);  // (scrolls to the joysticks)
+  shell.SaveSnapshot(dir + L"/pad-settings-sticks.png");
+  shell.OnButtons(drc::BTN_A, drc::BTN_A);
+  {
+    pad::Sticks st;
+    st.raw[0] = 2048, st.raw[1] = 2050, st.raw[2] = 2010, st.raw[3] = 1950;
+    for (int i = 0; i <= 64; ++i) {  // a turn along the edge, ending pushed up-right
+      const float a = i * 6.2832f / 64 + 0.8f;
+      st.v[0] = std::cos(a), st.v[1] = std::sin(a);
+      shell.OnSticks(st);
+    }
+    st.v[0] = 0.35f, st.v[1] = 0.42f;
+    st.click[0] = true;
+    shell.OnSticks(st);
+    ::Sleep(300);
+    shell.Tick();
+    shell.SaveSnapshot(dir + L"/pad-stick-test.png");
+    shell.OnButtons(drc::BTN_LEFT, drc::BTN_LEFT);
+    shell.OnButtons(drc::BTN_A, drc::BTN_A);  // calibrate: the first step
+    st.v[0] = st.v[1] = 0;
+    st.click[0] = false;
+    for (int i = 0; i < 30; ++i) ::Sleep(30), shell.OnSticks(st);
+    shell.Tick();
+    shell.SaveSnapshot(dir + L"/pad-stick-cal-centre.png");
+    for (int i = 0; i < 30; ++i) ::Sleep(30), shell.OnSticks(st);
+    shell.Tick();
+    shell.SaveSnapshot(dir + L"/pad-stick-cal-up.png");
+    shell.OnButtons(drc::BTN_B, drc::BTN_B);  // (cancels)
+    shell.OnButtons(drc::BTN_B, drc::BTN_B);  // (closes)
+  }
   ps.charging = true;
   ps.batteryPct = -1;
   ps.chargeMinutes = 72;

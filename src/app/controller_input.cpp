@@ -138,13 +138,29 @@ void Controller::OnInput(const drc::InputState& s) {
           if (v > on || (v > off && (prevStick_ & pos))) stick |= pos;
           if (v < -on || (v < -off && (prevStick_ & neg))) stick |= neg;
         };
-        axis(s.lx, drc::BTN_LEFT, drc::BTN_RIGHT);
-        axis(s.ly, drc::BTN_DOWN, drc::BTN_UP);
-        // The raw stick too (the battery graph scrolls in proportion).
-        if (std::abs(s.lx - stickX_) > 0.03f || std::abs(s.ly - stickY_) > 0.03f) {
-          stickX_ = s.lx;
-          stickY_ = s.ly;
-          if (!stickPosted_.exchange(true)) PostMessageW(hwnd_, kMsgStick, 0, 0);
+        // (not while a joystick test shows them: they are what is tested)
+        const bool stickTest = shell_ && shell_->stickTestShown;
+        if (!stickTest) {
+          axis(s.lx, drc::BTN_LEFT, drc::BTN_RIGHT);
+          axis(s.ly, drc::BTN_DOWN, drc::BTN_UP);
+        }
+        // The sticks themselves too (the battery graph scrolls in proportion;
+        // the joystick test draws them, every reading).
+        {
+          const float v[4] = {s.lx, s.ly, s.rx, s.ry};
+          const bool click[2] = {(held & drc::BTN_L3) != 0, (held & drc::BTN_R3) != 0};
+          std::lock_guard sl(stickMutex_);
+          bool changed = click[0] != sticks_.click[0] || click[1] != sticks_.click[1];
+          for (int i = 0; i < 4; ++i) {
+            changed = changed || std::abs(v[i] - sticks_.v[i]) > (stickTest ? 0.002f : 0.03f) ||
+                      (stickTest && s.rawSticks[i] != sticks_.raw[i]);
+          }
+          if (changed) {
+            for (int i = 0; i < 4; ++i) sticks_.v[i] = v[i], sticks_.raw[i] = s.rawSticks[i];
+            sticks_.click[0] = click[0];
+            sticks_.click[1] = click[1];
+            if (!stickPosted_.exchange(true)) PostMessageW(hwnd_, kMsgStick, 0, 0);
+          }
         }
         prevStick_ = stick;
         uint32_t nav = (held & ~kDirs) | ((held | stick) & kDirs);

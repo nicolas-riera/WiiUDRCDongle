@@ -283,7 +283,8 @@ class Controller {
   std::atomic<int> padMode_{0};  // pad::Mode, read from the RX thread
   std::atomic<uint8_t> batteryLevel_{1}, power_{0}, batteryRaw_{0};
   uint32_t prevStick_ = 0, prevNav_ = 0;
-  std::atomic<float> stickX_{0}, stickY_{0};
+  std::mutex stickMutex_;
+  pad::Sticks sticks_;  // latest (stickMutex_), posted to the shell when they change
   std::atomic<bool> stickPosted_{false};
   ULONGLONG repeatAt_ = 0;
   std::unique_ptr<BatteryTracker> battery_;

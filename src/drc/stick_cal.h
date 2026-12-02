@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 
 #include "drc/input.h"
@@ -19,6 +20,7 @@ namespace drc {
 class StickCalibration {
  public:
   using Logger = std::function<void(const std::string&)>;
+  StickCalibration();
   ~StickCalibration();  // saves what is not saved yet
 
   // Loads what was learned before; saves there as it learns.
@@ -26,6 +28,18 @@ class StickCalibration {
   // Sets lx, ly, rx, ry from the raw readings, learning from them.
   // (One thread: the radio's.)
   void Apply(InputState& s, int64_t nowMs);
+
+  // Calibrated by hand (the pad's joystick test): the rest point, the
+  // furthest each way (raw units: x left, x right, y down, y up), and how
+  // far a push along the edge reaches in 16 directions (from the right,
+  // counter-clockwise) against those. Taken at the next reading (any thread).
+  struct Manual {
+    int stick = 0;  // 0 left, 1 right
+    double center[2] = {};
+    double travel[4] = {};
+    float gate[16] = {};
+  };
+  void SetManual(const Manual& m);
 
   std::string Serialize() const;
   void Parse(const std::string& text);
@@ -50,6 +64,13 @@ class StickCalibration {
 
   Axis axes_[4];
   Still still_[2];
+  // Per stick: the edge's reach in 16 directions (1: round, as far as straight
+  // ahead), the push scaled by it so that the edge is full everywhere.
+  float gate_[2][16];
+  float Gate(int stick, double angle) const;
+  std::mutex manualMutex_;
+  bool manualPending_ = false;
+  Manual manual_;
   std::filesystem::path file_;
   Logger log_;
   bool dirty_ = false;

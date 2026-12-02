@@ -60,6 +60,7 @@ add_library(ui STATIC
   src/pad/shell_status.cpp
   src/pad/shell_items.cpp
   src/pad/shell_graph.cpp
+  src/pad/shell_sticks.cpp
   src/pad/shell_input.cpp
   src/pad/shell_activate.cpp
   src/pad/shell_popups.cpp

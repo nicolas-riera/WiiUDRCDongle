@@ -88,8 +88,28 @@ struct BatteryInfo {
   int fastSessions = 0;    // last 7 days: sessions draining far faster than their load explains
 };
 
+// The sticks as the pad sends them: the values games get (-1..1, up = +;
+// lx, ly, rx, ry), the raw readings (0..4095, same order) and the clicks.
+struct Sticks {
+  float v[4] = {};
+  uint16_t raw[4] = {};
+  bool click[2] = {};
+};
+// A stick calibrated by hand (settings, joystick test): its rest point, how
+// far it goes each way (raw units: x left, x right, y down, y up) and, for
+// 16 directions from the right going counter-clockwise, how far a full push
+// along the edge reaches against those (1: as far as straight ahead).
+struct StickCal {
+  int stick = 0;  // 0 left, 1 right
+  double center[2] = {};
+  double travel[4] = {};
+  float gate[16] = {};
+};
+
 class Shell {
  public:
+  // True while a joystick test is shown: the sticks do not move the cursor.
+  std::atomic<bool> stickTestShown{false};
   // True while the duplicated PC screen is what the pad shows (no popup over
   // it): captured frames may go to the pad only then (read by other threads).
   std::atomic<bool> screenShown{false};
@@ -158,6 +178,8 @@ class Shell {
     // screen: the PC; an app of the Second espace: that app). `ch`: the
     // character typed (0: a key without one: Backspace, arrows).
     std::function<void(UINT vk, bool down, wchar_t ch)> typeKey;
+    // A stick calibrated by hand (joystick test): used from now on.
+    std::function<void(const StickCal&)> stickCalibrated;
   };
 
   explicit Shell(Host host);
@@ -217,9 +239,9 @@ class Shell {
   // Input edges (not every report): buttons newly pressed, buttons held.
   void OnButtons(uint32_t pressed, uint32_t held);
   void OnTouch(bool down, float x, float y);  // x, y in 0..1
-  // Left stick (-1..1, right / up positive), polled: pans the zoomed battery
-  // graph proportionally to the tilt (ignored elsewhere).
-  void OnStick(float x, float y);
+  // The sticks moved: the right one pans the zoomed battery graph in
+  // proportion to its tilt; the joystick test shows them (and calibrates).
+  void OnSticks(const Sticks& s);
 
   // Combination capture popup (settings window "Modifier").
   void ShowCapture(bool on);
@@ -439,7 +461,41 @@ class Shell {
   int64_t titleT_ = 0;
   bool titleFading_ = false;
   uint64_t thumbSeq_ = 0;
-  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || KbVisible(); }
+  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || stickTest_ || KbVisible(); }
+  // Joystick test (shell_sticks.cpp): the stick drawn in its gate (at rest,
+  // moving, pushed to the edge), and a guided calibration: let go, push
+  // each way, turn along the edge.
+  int stickTest_ = 0;  // 0: closed, 1: left stick, 2: right stick
+  Sticks sticks_;
+  struct StickTrail {
+    float x, y;
+    int64_t t;
+  };
+  std::vector<StickTrail> stickTrail_;
+  float stickReach_[64] = {};  // furthest reached in each direction since opened (the gate traced)
+  enum class CalStep { Off, Center, Up, Right, Down, Left, Circle, Done };
+  struct StickCalRun {
+    CalStep step = CalStep::Off;
+    int64_t stepAt = 0;
+    // Centre: still since, its readings' range and sum.
+    int64_t stillSince = 0;
+    int minR[2] = {}, maxR[2] = {};
+    double sum[2] = {};
+    int n = 0;
+    double center[2] = {};
+    double travel[4] = {};  // left, right, down, up
+    double push = 0;        // this direction: furthest so far
+    int64_t farSince = 0;   // pushed past the threshold since
+    // Circle: angle turned, directions reached, furthest each way.
+    double lastAngle = 0, turned = 0;
+    bool angleValid = false;
+    float sector[16] = {};
+  } cal_;
+  void OpenStickTest(int stick);
+  void StickCalStart();
+  void StickCalStep();  // each new reading while calibrating
+  void StickCalNext(CalStep s);
+  void DrawStickTest(ui::Canvas& c);
   // On-screen keyboard (shell_keyboard.cpp, shell_keyboard_draw.cpp): over
   // the live screen, at the bottom (or the top), sliding in and out.
   struct Keyboard {

@@ -81,6 +81,9 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
   }
   SetSpaceWaiting(0);
   Mode start = startMode_ == Mode::Menu || available_[(int)startMode_] ? startMode_ : Mode::Menu;
+  // A pad just turned on starts on the first tile, not where the last
+  // connection left the cursor (often the Settings button).
+  if (fresh) focus_ = kTileController;
   SetMode(fresh ? start : resume);
   // PC locked: straight to sleep; unlocking wakes it unless it was to sleep anyway.
   if (pcLocked_) {
@@ -146,6 +149,9 @@ void Shell::Sleep() {
     BeginPopupClose();
     if (powerMenu_) focus_ = powerReturnFocus_;
     graph_ = false;
+    stickTest_ = 0;
+    stickTestShown = false;
+    cal_ = {};
     confirm_.reset();
     powerMenu_ = false;
     capture_ = false;
@@ -174,6 +180,9 @@ void Shell::Sleep() {
   popOut_.Reset();
   popOutAt_ = 0;
   graph_ = false;
+  stickTest_ = 0;
+  stickTestShown = false;
+  cal_ = {};
   confirm_.reset();
   powerMenu_ = false;
   asleep_ = true;
@@ -305,6 +314,9 @@ void Shell::GoHome() {
   if (capture_) return;
   if (WakeScreen()) return;
   graph_ = false;
+  stickTest_ = 0;
+  stickTestShown = false;
+  cal_ = {};
   confirm_.reset();
   powerMenu_ = false;
   // In the home menu over a running mode, the combination closes it again
@@ -703,7 +715,7 @@ void Shell::DrawScene(Canvas& c) {
       DrawLiveScreen(c);
     }
     if (KbVisible()) DrawKeyboard(c);
-    const bool popup = capture_ || powerMenu_ || confirm_ || graph_;  // (the keyboard leaves the bar away)
+    const bool popup = capture_ || powerMenu_ || confirm_ || graph_ || stickTest_;  // (the keyboard leaves the bar away)
     if (popup || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
   } else {
     // Behind the menus: what runs (the duplicated screen, live), else the
@@ -745,6 +757,7 @@ void Shell::DrawScene(Canvas& c) {
   }
   if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
   if (graph_) DrawBatteryGraph(c);
+  if (stickTest_) DrawStickTest(c);
   if (powerMenu_) DrawPowerMenu(c);
   if (confirm_) DrawConfirm(c);
   if (capture_) DrawCapture(c);

@@ -26,6 +26,7 @@ constexpr float kBarH = 40;
 enum Id {
   kTileController = 0, kTileDuplicate, kTileExtend, kTileSpace, kSettings,
   kBright1 = 10, kBack = 20, kSounds = 30, kAod = 32,
+  kStickTestL = 34, kStickTestR, kStickCal, kStickClose,  // joystick test (settings) and its popup
   kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo, kConfirmAlt = 46,
   kGraphZoomOut = 47, kGraphZoomIn = 48,
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
@@ -79,7 +80,7 @@ inline D2D1_RECT_F ScreenCard(int i, int n) {
 constexpr float kListTop = 96, kListBottom = 390, kRowH = 70, kRowPitch = 78;
 constexpr float kListRight = kW - 50, kCtlRight = kListRight - 24;  // card edge, controls edge
 constexpr D2D1_RECT_F kBarTrack{kW - 38, kListTop + 24, kW - 18, kListBottom - 24};
-constexpr int kRows = 8;
+constexpr int kRows = 9;
 constexpr float kMaxScroll = kRows * kRowPitch - (kRowPitch - kRowH) - (kListBottom - kListTop);
 
 // Battery graph: plot area and zoom buttons (top right of the card).
@@ -87,6 +88,13 @@ constexpr D2D1_RECT_F kGraphPlot{94, 108, kW - 58, 318};
 constexpr D2D1_RECT_F kGraphMinus{kW - 54 - 44 - 70 - 44, 62, kW - 54 - 44 - 70, 96};
 constexpr D2D1_RECT_F kGraphLabel{kW - 54 - 44 - 70, 62, kW - 54 - 44, 96};
 constexpr D2D1_RECT_F kGraphPlus{kW - 54 - 44, 62, kW - 54, 96};
+
+// Joystick test: the stick in its gate on the left, readings on the right.
+constexpr D2D1_RECT_F kStickCard{30, 52, kW - 30, 468};
+constexpr D2D1_POINT_2F kStickCentre{206, 268};
+constexpr float kStickGateR = 150;
+constexpr D2D1_RECT_F kStickCalBtn{kW - 54 - 180 - 12 - 180, 410, kW - 54 - 180 - 12, 456};
+constexpr D2D1_RECT_F kStickCloseBtn{kW - 54 - 180, 410, kW - 54, 456};
 
 // Power menu, anchored near the POWER button (bottom right of the pad).
 constexpr float kPwrRowH = 42, kPwrW = 300;
@@ -112,6 +120,7 @@ inline int SettingsRow(int id) {
   if (id >= kOff0 && id < kOff0 + 5) return 5;
   if (id >= kStart0 && id < kStart0 + 5) return 6;
   if (id == kBattGraph || id == kBattReset) return 7;
+  if (id == kStickTestL || id == kStickTestR) return 8;
   return kRows;
 }
 

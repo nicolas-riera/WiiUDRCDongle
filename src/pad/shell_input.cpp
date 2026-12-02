@@ -69,7 +69,7 @@ void Shell::OnTouch(bool down, float x, float y) {
   int hit = -1;
   for (auto& it : Items())
     if (In(it.r, px, py)) hit = it.id;
-  if (down && !touchDown_ && !graph_ && !confirm_ && In(batteryHit_, px, py) && status_.batteryMinutes >= 0 &&
+  if (down && !touchDown_ && !graph_ && !stickTest_ && !confirm_ && In(batteryHit_, px, py) && status_.batteryMinutes >= 0 &&
       !status_.charging && !status_.batteryFull) {
     // Battery: time left <-> percentage (3 s), touch only.
     touchDown_ = true;
@@ -189,7 +189,7 @@ void Shell::OnTouch(bool down, float x, float y) {
       return;
     }
   }
-  const bool settingsList = mode_ == Mode::Settings && !graph_ && !confirm_ && !powerMenu_;
+  const bool settingsList = mode_ == Mode::Settings && !graph_ && !stickTest_ && !confirm_ && !powerMenu_;
   if (down && !touchDown_) {  // finger down
     dragX_ = px;
     dragY_ = py;

@@ -37,6 +37,9 @@ void Shell::DrawSettings(Canvas& c) {
                            ? L"Autonomie complète : environ " + Dur(graphInfo_.fullMinutes)
                            : L"Apprentissage de l'autonomie en cours";
   c.Text(learn, {44, r.top + 38, 360, r.top + 62}, 13, pal::kTextDim);
+  r = row(8);
+  c.Text(L"Joysticks", {44, r.top + 8, 300, r.top + 38}, 19, pal::kText);
+  c.Text(L"Tester et étalonner", {44, r.top + 38, 300, r.top + 62}, 13, pal::kTextDim);
 
   auto toggle = [&](const Item& it, bool on) {
     DrawFocus(c, it, 22);
@@ -101,6 +104,10 @@ void Shell::DrawSettings(Canvas& c) {
       DrawFocus(c, it, 26);
       GlossButton(c, it.r, 24, it.id == pressed_);
       c.Text(it.id == kBattGraph ? L"Courbe" : L"Réinitialiser", it.r, 17, pal::kText, Align::Center);
+    } else if (it.id == kStickTestL || it.id == kStickTestR) {
+      DrawFocus(c, it, 26);
+      GlossButton(c, it.r, 24, it.id == pressed_);
+      c.Text(it.id == kStickTestL ? L"Gauche" : L"Droit", it.r, 17, pal::kText, Align::Center);
     }
   }
   rt_->PopAxisAlignedClip();

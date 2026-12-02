@@ -12,6 +12,9 @@ void Shell::ShowPowerMenu() {
   lastActivity_ = NowMs();
   confirm_.reset();
   graph_ = false;
+  stickTest_ = 0;
+  stickTestShown = false;
+  cal_ = {};
   if (!powerMenu_) powerReturnFocus_ = focus_, PopupOpened(), powerAt_ = popupAt_;
   powerMenu_ = true;
   focus_ = kPwrPadOff;
@@ -114,7 +117,7 @@ void Shell::Dim(Canvas& c, float alpha) {
 // into a layer that fades out over the live screen (Draw).
 void Shell::BeginPopupClose(bool topOnly) {
   if (!Popup() || !rt_ || !connected_) return;
-  topOnly = topOnly && powerMenu_ && (confirm_ || graph_);
+  topOnly = topOnly && powerMenu_ && (confirm_ || graph_ || stickTest_);
   ComPtr<ID2D1BitmapRenderTarget> brt;
   if (FAILED(rt_->CreateCompatibleRenderTarget(brt.GetAddressOf()))) return;
   brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -129,6 +132,7 @@ void Shell::BeginPopupClose(bool topOnly) {
   {
     Canvas c(brt.Get());
     if (graph_) DrawBatteryGraph(c);
+    if (stickTest_) DrawStickTest(c);
     if (powerMenu_ && !topOnly) DrawPowerMenu(c);
     if (confirm_) DrawConfirm(c);
     if (capture_) DrawCapture(c);

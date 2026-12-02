@@ -22,6 +22,11 @@ std::vector<Shell::Item> Shell::Items() const {
     for (int i = 0; i < 6; ++i) v.push_back({PowerRow(i), kPwrIds[i]});
     return v;
   }
+  if (stickTest_) {
+    v.push_back({kStickCalBtn, kStickCal});
+    v.push_back({kStickCloseBtn, kStickClose});
+    return v;
+  }
   if (graph_) {
     v.push_back({kGraphMinus, kGraphZoomOut});
     v.push_back({kGraphPlus, kGraphZoomIn});
@@ -101,23 +106,22 @@ void Shell::MoveFocus(int dx, int dy) {
     int i = 0;
     while (i < 5 && kPwrIds[i] != f) ++i;
     if (dy) f = kPwrIds[std::clamp(i + dy, 0, 5)];
+  } else if (stickTest_) {
+    if (dx) f = dx < 0 ? kStickCal : kStickClose;
   } else if (graph_) {
+    // The D-pad and the left stick go between the three buttons (- and +
+    // at the top, Close below); the right stick slides the graph (OnSticks).
     const bool onZoom = f == kGraphZoomOut || f == kGraphZoomIn;
     if (onZoom) graphZoomFocus_ = f;
     if (dy > 0) {
       f = kGraphClose;
     } else if (dy < 0) {
       f = graphZoomFocus_ == kGraphZoomOut ? kGraphZoomOut : kGraphZoomIn;
-    } else if (dx && graphLevel_ > 0) {
-      // Zoomed: left / right slide the window (towards older / newer).
-      float step = graphSpanTgt_ * 0.25f, before = graphBackTgt_;
-      GraphPan(dx < 0 ? step : -step);
-      if (graphBackTgt_ != before) host_.sound(Sfx::Cursor);
-      Render();
-      return;
     } else if (dx && onZoom) {
       f = dx < 0 ? kGraphZoomOut : kGraphZoomIn;
       graphZoomFocus_ = f;
+    } else if (dx < 0) {  // Close (bottom right): left goes up to the zoom
+      f = graphZoomFocus_ == kGraphZoomOut ? kGraphZoomOut : kGraphZoomIn;
     }
   } else if (mode_ == Mode::Menu) {
     std::vector<int> tiles, run;
@@ -138,7 +142,7 @@ void Shell::MoveFocus(int dx, int dy) {
   } else if (mode_ == Mode::Settings) {
     if (dy) {
       int row = std::clamp(SettingsRow(f) + dy, 0, kRows);
-      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, 0, 0, kBattGraph, kBack};
+      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, 0, 0, kBattGraph, kStickTestL, kBack};
       f = row == 0   ? kBright1 + brightness_ - 1
           : row == 4 ? kSleep0 + ChoiceIndex(kSleepChoices, autoSleepMin_)
           : row == 5 ? kOff0 + ChoiceIndex(kOffChoices, autoOffMin_)
@@ -146,6 +150,8 @@ void Shell::MoveFocus(int dx, int dy) {
                      : kRowFirst[row];
     } else if (f == kBattGraph || f == kBattReset) {
       f = dx < 0 ? kBattGraph : kBattReset;
+    } else if (f == kStickTestL || f == kStickTestR) {
+      f = dx < 0 ? kStickTestL : kStickTestR;
     } else if ((f >= kSleep0 && f < kSleep0 + 5) || (f >= kOff0 && f < kOff0 + 5)) {
       // The choice follows the cursor.
       int base = f >= kOff0 ? kOff0 : kSleep0, i = std::clamp(f - base + dx, 0, 4);
@@ -206,6 +212,9 @@ std::vector<Shell::Item> Shell::SettingsItems() const {
   y = rowTop(7);
   v.push_back({{kCtlRight - 170 - 12 - 130, y + 11, kCtlRight - 170 - 12, y + 59}, kBattGraph});
   v.push_back({{kCtlRight - 170, y + 11, kCtlRight, y + 59}, kBattReset});
+  y = rowTop(8);
+  v.push_back({{kCtlRight - 150 - 12 - 150, y + 11, kCtlRight - 150 - 12, y + 59}, kStickTestL});
+  v.push_back({{kCtlRight - 150, y + 11, kCtlRight, y + 59}, kStickTestR});
   return v;
 }
 

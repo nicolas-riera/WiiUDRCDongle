@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <format>
 #include <fstream>
+#include <numbers>
 #include <sstream>
 
 namespace drc {
@@ -31,6 +32,26 @@ constexpr int64_t kSaveEveryMs = 5000;
 const char* kStickName[2] = {"left", "right"};
 }  // namespace
 
+StickCalibration::StickCalibration() {
+  for (auto& g : gate_) std::fill(std::begin(g), std::end(g), 1.f);
+}
+
+// The edge's reach that way, between the two nearest of the 16 directions.
+float StickCalibration::Gate(int k, double angle) const {
+  constexpr double kStep = 2 * std::numbers::pi / 16;
+  double f = angle / kStep;
+  f -= std::floor(f / 16) * 16;  // 0..16
+  const int i = (int)f % 16, j = (i + 1) % 16;
+  const double t = f - std::floor(f);
+  return (float)(gate_[k][i] * (1 - t) + gate_[k][j] * t);
+}
+
+void StickCalibration::SetManual(const Manual& m) {
+  std::lock_guard l(manualMutex_);
+  manual_ = m;
+  manualPending_ = true;
+}
+
 // Full deflection that way (d: the reading's offset from the centre).
 double StickCalibration::Travel(const Axis& a, double d) {
   const double t = d > 0 ? a.hi : a.lo;
@@ -51,6 +72,14 @@ std::string StickCalibration::Serialize() const {
   for (int i = 0; i < 4; ++i)
     o += std::format("axis{}={:.1f} {:.0f} {:.0f}\n", i, axes_[i].known ? axes_[i].center : 0.0, axes_[i].lo,
                      axes_[i].hi);
+  for (int k = 0; k < 2; ++k) {
+    bool round = true;
+    for (float g : gate_[k]) round = round && g == 1.f;
+    if (round) continue;
+    o += std::format("gate{}=", k);
+    for (int j = 0; j < 16; ++j) o += std::format("{}{:.3f}", j ? " " : "", gate_[k][j]);
+    o += '\n';
+  }
   return o;
 }
 
@@ -60,6 +89,18 @@ void StickCalibration::Parse(const std::string& text) {
   while (std::getline(in, line)) {
     int i;
     double c, lo, hi;
+    if (line.rfind("gate", 0) == 0) {
+      float g[16];
+      int k;
+      std::istringstream gs(line.substr(4));
+      char eq = 0;
+      if (!(gs >> k >> eq) || eq != '=' || k < 0 || k > 1) continue;
+      int n = 0;
+      while (n < 16 && gs >> g[n]) ++n;
+      if (n == 16)
+        for (int j = 0; j < 16; ++j) gate_[k][j] = std::clamp(g[j], 0.7f, 1.3f);
+      continue;
+    }
     if (sscanf(line.c_str(), "axis%d=%lf %lf %lf", &i, &c, &lo, &hi) != 4 || i < 0 || i >= 4) continue;
     Axis& a = axes_[i];
     if (c > 0 && std::abs(c - kNominal) < kNearNominal) a.center = c, a.known = true;
@@ -125,6 +166,30 @@ void StickCalibration::Save(int64_t nowMs) {
 }
 
 void StickCalibration::Apply(InputState& s, int64_t nowMs) {
+  {
+    std::lock_guard l(manualMutex_);
+    if (manualPending_) {
+      manualPending_ = false;
+      const Manual& m = manual_;
+      const int k = std::clamp(m.stick, 0, 1);
+      for (int j = 0; j < 2; ++j) {
+        Axis& a = axes_[2 * k + j];
+        a.center = m.center[j];
+        a.known = true;
+        a.lo = std::clamp(m.travel[2 * j] * kTravelUse, 0.0, kMaxTravel);
+        a.hi = std::clamp(m.travel[2 * j + 1] * kTravelUse, 0.0, kMaxTravel);
+      }
+      for (int j = 0; j < 16; ++j) gate_[k][j] = std::clamp(m.gate[j], 0.7f, 1.3f);
+      still_[k] = {};
+      dirty_ = true;
+      savedMs_ = nowMs - kSaveEveryMs;  // (saved at once)
+      if (log_)
+        log_(std::format("GamePad: {} stick calibrated by hand: centre {:.0f}, {:.0f}; travel x {:.0f}/{:.0f}, "
+                         "y {:.0f}/{:.0f}",
+                         kStickName[k], m.center[0], m.center[1], m.travel[0], m.travel[1], m.travel[2],
+                         m.travel[3]));
+    }
+  }
   for (int i = 0; i < 4; ++i) {
     Axis& a = axes_[i];
     const int raw = s.rawSticks[i];
@@ -173,9 +238,11 @@ void StickCalibration::Apply(InputState& s, int64_t nowMs) {
       f[j] = d / Travel(a, d);
       known = known && a.known;
     }
-    const double m = std::hypot(f[0], f[1]);
+    // The edge reached a little short of (or past) straight ahead in some
+    // directions: scaled so that the edge is full all around.
+    const double r = std::hypot(f[0], f[1]), m = r / Gate(k, std::atan2(f[1], f[0]));
     const double dz = known ? kDeadZone : kDeadZoneUnknown;
-    const double g = m <= dz ? 0 : std::min(1.0, (m - dz) / (1 - dz)) / m;
+    const double g = m <= dz ? 0 : std::min(1.0, (m - dz) / (1 - dz)) / r;
     *out[2 * k] = (float)(f[0] * g);
     *out[2 * k + 1] = (float)(f[1] * g);
   }

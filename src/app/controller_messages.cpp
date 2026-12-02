@@ -109,8 +109,15 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       ApplyPcAudioRoute();
       break;
     case kMsgStick:
+    {
       stickPosted_ = false;
-      if (shell_) shell_->OnStick(stickX_, stickY_);
+      pad::Sticks st;
+      {
+        std::lock_guard sl(stickMutex_);
+        st = sticks_;
+      }
+      if (shell_) shell_->OnSticks(st);
+    }
       break;
     case kMsgAnimFrame:
       animPosted_ = false;

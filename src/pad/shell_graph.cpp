@@ -49,14 +49,6 @@ void Shell::GraphPan(float seconds) {
   graphVel_ = 0;
 }
 
-void Shell::OnStick(float x, float y) {
-  (void)y;
-  float s = graph_ && !confirm_ ? x : 0;
-  s = std::abs(s) < 0.15f ? 0 : (s - (s > 0 ? 0.15f : -0.15f)) / 0.85f;  // dead zone
-  graphStick_ = std::clamp(s, -1.f, 1.f);
-  if (graphStick_ != 0) lastActivity_ = NowMs();
-}
-
 void Shell::StepGraph(float dt) {
   if (!graph_) return;
   const float total = GraphTotal();

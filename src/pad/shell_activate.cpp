@@ -151,6 +151,19 @@ void Shell::Activate(int id) {
     ResetGraphView();
     PopupOpened();
     focus_ = kGraphClose;
+  } else if (id == kStickTestL || id == kStickTestR) {
+    OpenStickTest(id == kStickTestL ? 1 : 2);
+  } else if (id == kStickCal) {
+    if (cal_.step == CalStep::Off || cal_.step == CalStep::Done) {
+      host_.sound(Sfx::Decide);
+      StickCalStart();
+    } else {  // (calibrating, the button cancels)
+      Back();
+      return;
+    }
+  } else if (id == kStickClose) {
+    Back();
+    return;
   } else if (id == kGraphZoomOut || id == kGraphZoomIn) {
     graphZoomFocus_ = id;
     GraphZoom(id == kGraphZoomIn ? 1 : -1);
@@ -264,10 +277,20 @@ void Shell::Activate(int id) {
 }
 
 void Shell::Back() {
+  if (stickTest_ && cal_.step != CalStep::Off && cal_.step != CalStep::Done && !confirm_ && !powerMenu_) {
+    // Calibrating: B stops it (nothing changes), the test stays open.
+    cal_ = {};
+    host_.sound(Sfx::Cancel);
+    Render();
+    return;
+  }
   if (Popup()) BeginPopupClose(/*topOnly=*/true);
-  if (confirm_ || graph_) {
+  if (confirm_ || graph_ || stickTest_) {
     confirm_.reset();
     graph_ = false;
+    stickTest_ = 0;
+    stickTestShown = false;
+    cal_ = {};
     ResetGraphView();
     focus_ = overlayFocus_;
     host_.sound(Sfx::Cancel);

@@ -338,6 +338,15 @@ void Controller::Start(const ui::WiiAssets& assets) {
     if (space_) space_->Close(id);
   };
   h.typeKey = [this](UINT vk, bool down, wchar_t ch) { TypeKey(vk, down, ch); };
+  h.stickCalibrated = [this](const pad::StickCal& c) {
+    if (!dongle_ || emuPad_) return;
+    drc::StickCalibration::Manual m;
+    m.stick = c.stick;
+    std::copy(std::begin(c.center), std::end(c.center), m.center);
+    std::copy(std::begin(c.travel), std::end(c.travel), m.travel);
+    std::copy(std::begin(c.gate), std::end(c.gate), m.gate);
+    dongle_->session().sticks.SetManual(m);
+  };
   h.spaceCloseAll = [this] {
     Log("space: closing all its apps");
     if (space_) space_->CloseAll(false);
