@@ -576,6 +576,17 @@ class Shell {
   // Overlays.
   bool graph_ = false;
   int winPick_ = 0;  // the app whose window picker is open
+  // Another window of the shown app coming (picked, or opened / closed by
+  // it): the picture before it (zoomBg_) is held until the new one has
+  // drawn, then the new one grows out of its card (picked) or fades in.
+  int64_t winHoldAt_ = 0, winHoldSwitchedAt_ = 0;
+  int winHoldApp_ = 0;
+  uint64_t winHoldWin_ = 0, winHoldSeq_ = 0;
+  bool winHoldZoom_ = false;
+  D2D1_RECT_F winHoldFrom_{};
+  std::map<int, uint64_t> spaceShownWins_;  // each app's window shown, as last told
+  void HoldForWindow(int app, uint64_t win, const D2D1_RECT_F* from);
+  void StepWindowHold();
   std::map<uint64_t, ui::ComPtr<ID2D1Bitmap>> winThumbs_;
   int64_t winThumbAt_ = 0;
   BatteryInfo graphInfo_;

@@ -251,7 +251,7 @@ bool Shell::SpaceRevealing() const { return spaceRevealAt_ && NowMs() - spaceRev
 
 bool Shell::OverlayAnimating() const {
   int64_t now = NowMs();
-  if (SpaceRevealing()) return true;
+  if (SpaceRevealing() || winHoldAt_) return true;
   auto busy = [&](const Indicator& i) {
     return i.at && (i.on ? now - i.at < kIndGrowMs + kIndHoldMs + kIndShrinkMs : now - i.at < kIndFadeMs);
   };
@@ -507,6 +507,7 @@ void Shell::Render() {
     return;
   }
   SpaceRevealIfReady();
+  StepWindowHold();
   if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) coveredScreen_ = true;
   if (transPending_) {
     transPending_ = false;
@@ -708,6 +709,8 @@ void Shell::DrawScene(Canvas& c) {
       rt_->PopLayer();
       rt_->SetTransform(D2D1::IdentityMatrix());
       curSeen_ = false;
+    } else if (winHoldAt_ && zoomBg_) {  // (the window before, until the next one has drawn)
+      c.Bitmap(zoomBg_.Get(), {0, 0, kW, kH});
     } else if (SpaceRevealing() && zoomBg_) {  // the launch screen (or a closed app) fading into the app
       // (the app comes in from blurred to sharp)
       float e = EaseOut((NowMs() - spaceRevealAt_) / (float)kRevealMs);

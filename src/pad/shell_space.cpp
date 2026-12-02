@@ -200,6 +200,17 @@ void Shell::SpaceChanged() {
   }
   spaceRunsMinimized_.clear();
   for (auto& r : spaceRuns_) spaceRunsMinimized_.push_back({r.id, r.minimized});
+  // The shown app's window changed by itself (one opened, the one shown
+  // closed): the one before fades into it.
+  for (auto& r : spaceRuns_) {
+    auto it = spaceShownWins_.find(r.id);
+    const uint64_t before = it == spaceShownWins_.end() ? 0 : it->second;
+    if (r.id == spaceApp_ && SpaceShowing() && before && r.shownWin && r.shownWin != before && !winHoldAt_ &&
+        !Popup() && SnapshotLive(zoomBg_))
+      HoldForWindow(r.id, r.shownWin, nullptr);
+  }
+  spaceShownWins_.clear();
+  for (auto& r : spaceRuns_) spaceShownWins_[r.id] = r.shownWin;
   if (spaceApp_) {
     SpaceRun* r = find(spaceApp_);
     // Between two of its windows (a question closed, its main window coming):

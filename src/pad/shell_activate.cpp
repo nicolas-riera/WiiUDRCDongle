@@ -66,12 +66,17 @@ void Shell::Activate(int id) {
     const int i = id - kWin0, app = winPick_;
     if (!r || i >= (int)r->windows.size()) return;
     const uint64_t win = r->windows[i].id;
+    const D2D1_RECT_F card = WinCard(i, std::min<int>((int)r->windows.size(), 6));
+    const bool same = win == r->shownWin && app == spaceApp_;
+    host_.sound(same ? Sfx::HomeClose : Sfx::DecideApp);
+    Snapshot(zoomBg_);  // (the picker as last drawn)
     winPick_ = 0;
     winThumbs_.clear();
     focus_ = overlayFocus_;
     if (host_.spaceChooseWindow) host_.spaceChooseWindow(app, win);
-    Render();
-    SpaceSwitchTo(app);
+    SpaceShowApp(app, card, true);
+    // Its picture grows out of its card once the window has drawn.
+    HoldForWindow(app, win, &card);
   } else if (id == kWinClose) {
     Back();
   } else if (id == kRunChange && running_ == Mode::Space) {

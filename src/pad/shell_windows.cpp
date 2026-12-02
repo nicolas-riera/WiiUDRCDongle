@@ -106,4 +106,53 @@ void Shell::DrawWindowPicker(Canvas& c) {
   PopPopupAnim();
 }
 
+void Shell::HoldForWindow(int app, uint64_t win, const D2D1_RECT_F* from) {
+  if (!zoomBg_) return;
+  spaceRevealAt_ = 0;
+  zoomAt_ = 0;
+  winHoldAt_ = NowMs();
+  winHoldSwitchedAt_ = 0;
+  winHoldApp_ = app;
+  winHoldWin_ = win;
+  winHoldZoom_ = from != nullptr;
+  if (from) winHoldFrom_ = *from;
+  coveredScreen_ = true;
+  Render();
+}
+
+void Shell::StepWindowHold() {
+  if (!winHoldAt_) return;
+  const int64_t now = NowMs();
+  const SpaceRun* r = nullptr;
+  for (auto& x : spaceRuns_)
+    if (x.id == winHoldApp_) r = &x;
+  if (!r || mode_ != Mode::Space || spaceApp_ != winHoldApp_ || spacePicking_) {
+    winHoldAt_ = 0;  // (gone, or left meanwhile)
+    return;
+  }
+  // The host shows it now: frames from then on are its own (a few ms for
+  // the capture to start over: one more).
+  bool fresh = false;
+  if (r->shownWin == winHoldWin_ && host_.lastScreen) {
+    std::vector<uint8_t> f;
+    uint64_t seq = winHoldSeq_;
+    if (!winHoldSwitchedAt_) {
+      winHoldSwitchedAt_ = now;
+      seq = 0;
+      host_.lastScreen(f, seq);
+      winHoldSeq_ = seq;
+    } else if (host_.lastScreen(f, seq) && now - winHoldSwitchedAt_ > 120) {
+      fresh = true;
+    }
+  }
+  if (!fresh && now - winHoldAt_ < 1500) return;
+  winHoldAt_ = 0;
+  if (winHoldZoom_) {  // (zoomBg_: the picker)
+    zoomFrom_ = winHoldFrom_;
+    zoomAt_ = now;
+  } else {
+    spaceRevealAt_ = now;
+  }
+}
+
 }  // namespace pad
