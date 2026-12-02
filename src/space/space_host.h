@@ -137,7 +137,15 @@ class Host {
     long minimized = 0;  // times it minimized itself (confirmed)
     bool elevation = false;  // a program of it asked to start as administrator
     ULONGLONG noWindowSince = 0;  // Big Picture: without a window since
+    // Its programs' folder (a game's): what an external launcher starts from
+    // there afterwards is its, too (UNO: its exe asks Ubisoft Connect, which
+    // starts the game, then quits).
+    std::wstring dir;
+    ULONGLONG launcherSince = 0;  // all its programs gone without a window since
+    ULONGLONG launcherScanAt = 0;
+    std::vector<DWORD> launcherTried;  // (could not be joined: not again)
   };
+  bool FollowLauncher(App& a, ULONGLONG now);  // (mu_ held) a program from its folder joined
   static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)
   Shared Defaults() const;
   bool StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
@@ -188,6 +196,7 @@ class Host {
   // injecting the module, waiting for it can take seconds.
   std::vector<std::thread> launches_;
   void LaunchNow(int id, CatalogItem item);
+  bool StartPackaged(App& app, const CatalogItem& item, std::wstring* err);
   std::atomic<bool> stop_{false};
   HANDLE wake_ = nullptr;
   // Input state.

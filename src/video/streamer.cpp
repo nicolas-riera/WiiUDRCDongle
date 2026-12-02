@@ -38,6 +38,7 @@ struct Knobs {
   int postPct = 100;
   int resets = 0;       // stream resets while the pad keeps asking (they kept it from decoding: off)
   int restore = 0;      // send phase walked back to 0 after a stall (made the stalls come back: off)
+  int waitlink = 1;     // no video until the radio aggregates (see linkHold)
   int vfmtq = 0;        // send the video format packet in ticks without a frame
   int gap = -1;         // frames after an IDR during which requests count as answered (-1: default)
   int shift = 0;        // µs added to the video stamps
@@ -76,6 +77,7 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "postPct") k.postPct = v;
     else if (s == "resets") k.resets = v;
     else if (s == "restore") k.restore = v;
+    else if (s == "waitlink") k.waitlink = v;
     else if (s == "vfmtq") k.vfmtq = v;
     else if (s == "gap") k.gap = v;
     else if (s == "shift") k.shift = v;
@@ -229,7 +231,6 @@ void Streamer::Run() {
   int64_t stallStart = 0, lastReq = 0;
   int stallHeldFrames = 0;  // frames sent unchanged while the pad refused (this stall)
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
-  bool stuckReset = false;  // this stall: the stream was started over once (before any reconnection)
   int64_t firstTick = 0;  // the connection's first tick
   bool settled = false;  // the pad decoded 3 s without asking for an IDR since then
   bool stayedOn = false;  // it joined within seconds of the access point starting: it was on already
@@ -238,6 +239,15 @@ void Streamer::Run() {
   int64_t phaseUs = 0, lastPhaseStep = 0, phaseRestoreAt = 0;
   bool sweeping = false;  // the send phase moves (stall)
   int linkReadyFrame = 0;  // the radio aggregates (picture shown from then)
+  // No video before the radio aggregates (~5 s after the association, the
+  // firmware's own timer). A pad refusing frames when the aggregation
+  // started stayed stuck until a forced reconnection and its connection
+  // error, a whole phase sweep and a stream restart refused (12:41:59,
+  // 13:06:50, 13:23:20, 2026-12-02: each time a stall began before the
+  // aggregation and ran through it), while a stall begun after it ended
+  // within 0.5 s (every reconnection's). The pad just turned on shows its
+  // own screen ~2 s longer.
+  bool linkHold = true;
   int64_t reqPhaseUs = 0;  // the pad's vsync in our period (from its IDR requests)
   // Its requests of the last 1.5 s (tick, phase): they go out at its vsyncs
   // but reach us late, more or less, when the 5 GHz band is busy (a phone
@@ -378,7 +388,7 @@ void Streamer::Run() {
           reqPhaseUs = reqPhases[best].second;
         }
       }
-      if (!stallStart) stallStart = tick, stallIdrs = idrs, stallDumped = false, stallHeldFrames = 0;
+      if (!stallStart && !linkHold) stallStart = tick, stallIdrs = idrs, stallDumped = false, stallHeldFrames = 0;
       lastReq = tick;
     }
     if (const uint64_t cf = session_.camFrames; cf != lastCamFrames) {
@@ -504,22 +514,6 @@ void Streamer::Run() {
     // 2026-11-24 23:49 and 23:58): at once, whatever the radio (its queue is
     // long until the link aggregates); not again within a minute. A pad just
     // turned on takes ~2 s to decode: never then (00:55 the next day).
-    // Stuck right after connecting (a whole sweep of the phase around its
-    // vsync refused, 2026-12-02 12:41:59, 13:06:50; it only ended with the
-    // reconnection and the pad's connection error): first, once, start the
-    // stream over as at a connection (new encoder, sequence from 0 with the
-    // init flag, the other TID, a second without video). Mid-session that
-    // never helped; whether it does here, the log will tell.
-    if (stallStart && !stuckReset && frameNo <= 1200 && tick - stallStart > freq * 4 && sweepStep >= 8) {
-      stuckReset = true;
-      encp = std::make_unique<H264Encoder>();
-      session_.ResetVideoStream();
-      ++streamResets;
-      pauseTicks = 60;
-      idr_ = true;
-      session_.LogLine(std::format("video: pad stuck since connecting: video stream started over (TID {})",
-                                   session_.VideoTid()));
-    }
     if (session_.TxDelayUs() >= 3000) radioBusyAt = tick;
     const bool kickEarly = frameNo <= 1200;
     if (!firstTick) firstTick = tick, stayedOn = GetTickCount64() - createdMs_ < 4000;
@@ -535,7 +529,6 @@ void Streamer::Run() {
       session_.LogLine("video: the pad takes no IDR, making it reconnect");
       session_.KickPad();
       stallStart = 0;
-      stuckReset = false;
     }
     if (knobs.dumps && stallStart && !stallDumped && tick - stallStart > freq) {
       stallDumped = true;  // (the 6 s before and the first second of the run)
@@ -547,10 +540,8 @@ void Streamer::Run() {
                                    (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs, stallHeldFrames,
                                    phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : "",
                                    reqPhaseUs / 1000.0));
-      if (stuckReset) session_.LogLine("video: the stream started over brought the pad back");
       stallStart = 0;
       earlyKicks = 0;
-      stuckReset = false;
       sweeping = false;
       if (phaseUs) phaseRestoreAt = tick + freq * 3;
       if (knobs.dumps) {
@@ -765,6 +756,19 @@ void Streamer::Run() {
         idrChunkBytes = kIdrBytes0;
       }
       ++sinceIdr;
+      if (linkHold) {
+        if (!knobs.waitlink || session_.LinkAggregating() || frameNo >= 480) {
+          linkHold = false;
+          idr_ = true;
+          if (knobs.waitlink)
+            session_.LogLine(std::format("video: starts after {:.1f} s (radio {})", frameNo / 59.94,
+                                         session_.LinkAggregating() ? "aggregating" : "not aggregating yet"));
+        } else {
+          if (idr) idr_ = true;
+          ++frameNo;
+          goto wait;
+        }
+      }
       if (pauseTicks > 0) {
         --pauseTicks;
         if (knobs.vfmtq) session_.SendVideoFormat(vts, vfmtDue);

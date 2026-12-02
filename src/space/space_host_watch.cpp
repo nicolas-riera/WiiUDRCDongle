@@ -3,6 +3,74 @@
 
 namespace space {
 
+namespace {
+// The folder a program's game lives in: its exe's, up to the folder right
+// under a library (steamapps\common\X, Program Files\X...); empty for
+// a program of Windows or a store's own (nothing to follow there).
+std::wstring GameDir(const std::wstring& exe) {
+  std::wstring dir = std::filesystem::path(exe).parent_path().wstring(), l = Lower(dir);
+  for (const wchar_t* k : {L"\\windows\\", L"\\steam\\steam.exe", L"\\common files\\"})
+    if (l.find(k) != std::wstring::npos) return {};
+  if (l.ends_with(L"\\steam") || l.ends_with(L"\\windows") || std::count(l.begin(), l.end(), L'\\') < 2) return {};
+  static const std::wstring kRoots[] = {L"\\steamapps\\common\\", L"\\program files\\", L"\\program files (x86)\\",
+                                        L"\\epic games\\", L"\\ubisoft game launcher\\games\\", L"\\ea games\\"};
+  for (auto& r : kRoots)
+    if (size_t at = l.rfind(r); at != std::wstring::npos) {
+      const size_t from = at + r.size(), to = l.find(L'\\', from);
+      return to == std::wstring::npos ? dir : dir.substr(0, to);
+    }
+  return dir;
+}
+}  // namespace
+
+// (mu_ held) A program started from the app's folder since it started, not
+// ours yet: joined as one of its own (its windows go to the pad).
+bool Host::FollowLauncher(App& a, ULONGLONG now) {
+  if (now - a.launcherScanAt < 500) return false;
+  a.launcherScanAt = now;
+  const std::wstring dir = Lower(a.dir) + L"\\";
+  FILETIME ftNow;
+  GetSystemTimeAsFileTime(&ftNow);
+  const uint64_t since = (((uint64_t)ftNow.dwHighDateTime << 32) | ftNow.dwLowDateTime) - (now - a.started + 2000) * 10000;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return false;
+  bool joined = false;
+  PROCESSENTRY32W pe{sizeof pe};
+  for (BOOL ok = Process32FirstW(snap, &pe); ok && !joined; ok = Process32NextW(snap, &pe)) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+    if (!h) continue;
+    FILETIME c, e, k, u;
+    const bool fresh = GetProcessTimes(h, &c, &e, &k, &u) &&
+                       (((uint64_t)c.dwHighDateTime << 32) | c.dwLowDateTime) >= since;
+    const std::wstring path = fresh ? ImagePath(h) : L"";
+    CloseHandle(h);
+    if (path.empty() || Lower(path).rfind(dir, 0) != 0) continue;
+    bool ours = false;
+    for (auto& g : apps_)
+      for (auto& p : g->procs) ours = ours || p->pid == pe.th32ProcessID;
+    if (ours || std::find(a.launcherTried.begin(), a.launcherTried.end(), pe.th32ProcessID) != a.launcherTried.end())
+      continue;
+    a.launcherTried.push_back(pe.th32ProcessID);
+    Shared init = Defaults();
+    init.mode = Mode::Full;
+    init.adoptChildren = 1;
+    std::wstring err;
+    if (AttachProc(a, pe.th32ProcessID, init, &err)) {
+      a.procs.back()->claim = false;  // (the app's own: closed with it)
+      a.procs.back()->exe = path;
+      Log(std::format("space: {} started by its launcher: {} (pid {}) taken to the pad", Narrow(a.name), Narrow(path),
+                      pe.th32ProcessID));
+      joined = true;
+    } else {
+      Log(std::format("space: {} (pid {}) of {} could not be joined: {}", Narrow(path), pe.th32ProcessID,
+                      Narrow(a.name), Narrow(err)));
+    }
+  }
+  CloseHandle(snap);
+  if (joined) a.launcherSince = 0;
+  return joined;
+}
+
 void Host::Watch() {
   SetThreadDescription(GetCurrentThread(), L"space-watch");
   while (!stop_) {
@@ -254,8 +322,31 @@ void Host::Watch() {
             TerminateProcess(p.h, 0);
             ++pi;
           }
+        // Its programs' folder, for what a launcher starts from it later.
+        if (a.dir.empty() && !a.bigPicture)
+          for (auto& p : a.procs) {
+            if (p->exe.empty() && p->h) p->exe = ImagePath(p->h);
+            if (!p->exe.empty()) {
+              a.dir = GameDir(p->exe);
+              break;
+            }
+          }
+        // All gone without a window, soon after starting: an external launcher
+        // may be starting it (Ubisoft Connect, EA app...): for a minute, a
+        // program started from its folder is taken to the pad.
+        if (a.procs.empty() && !a.sawWindow && !a.closing && !a.starting && a.error.empty() && !a.dir.empty() &&
+            now - a.started < 60000) {
+          if (!a.launcherSince) {
+            a.launcherSince = now;
+            Log("space: " + Narrow(a.name) + " left without a window: watching " + Narrow(a.dir) +
+                " for what its launcher starts");
+          }
+          if (FollowLauncher(a, now)) changed = true;
+        }
+        const bool launcherWait = a.launcherSince && a.procs.empty() && !a.sawWindow && now - a.launcherSince < 60000;
         // Big Picture / a Steam game: waiting for Steam meanwhile.
-        bool waiting = (a.bigPicture || a.steamGame) && !a.sawWindow && !a.closing && now - a.started < 90000;
+        bool waiting = ((a.bigPicture || a.steamGame) && !a.sawWindow && !a.closing && now - a.started < 90000) ||
+                       launcherWait;
         bool ended = !a.error.empty() || (a.procs.empty() && !waiting && !a.starting);
         if (ended && a.error.empty() && !a.sawWindow && !a.closing)
           a.error = a.elevation    ? L"Cette appli demande les droits administrateur : elle ne peut pas encore "

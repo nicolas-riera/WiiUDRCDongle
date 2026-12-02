@@ -1,7 +1,58 @@
 // Second espace host: starting programs, joining running ones, Big Picture.
 #include "space/space_host_internal.h"
 
+#include <shobjidl.h>
+#include <wrl/client.h>
+
+#include <set>
+
 namespace space {
+
+namespace {
+std::set<DWORD> AllPids() {
+  std::set<DWORD> s;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return s;
+  PROCESSENTRY32W pe{sizeof pe};
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) s.insert(pe.th32ProcessID);
+  CloseHandle(snap);
+  return s;
+}
+}  // namespace
+
+// A packaged app (Microsoft Store) cannot be created suspended: started by
+// the shell's activation, then joined at once as a program of ours (its
+// windows already shown are taken to the pad: cloaked off the PC within
+// moments). Running on the PC already, it is left there.
+bool Host::StartPackaged(App& app, const CatalogItem& item, std::wstring* err) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const std::set<DWORD> before = AllPids();
+  Microsoft::WRL::ComPtr<IApplicationActivationManager> m;
+  DWORD pid = 0;
+  HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&m));
+  if (SUCCEEDED(hr)) hr = m->ActivateApplication(item.aumid.c_str(), nullptr, AO_NOERRORUI, &pid);
+  CoUninitialize();
+  if (FAILED(hr) || !pid) {
+    Log(std::format("space: activating {} failed (0x{:08x})", Narrow(item.aumid), (uint32_t)hr));
+    if (err) *err = L"L'appli n'a pas pu être lancée.";
+    return false;
+  }
+  if (before.count(pid)) {
+    Log(std::format("space: {} already runs on the PC (pid {})", Narrow(item.aumid), pid));
+    if (err) *err = item.name + L" est déjà ouvert sur le PC : ferme-le sur le PC pour l'ouvrir sur le GamePad.";
+    return false;
+  }
+  Shared init = Defaults();
+  init.mode = Mode::Full;
+  init.adoptChildren = 1;
+  if (!AttachProc(app, pid, init, err)) {
+    if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid)) TerminateProcess(h, 1), CloseHandle(h);
+    return false;
+  }
+  app.procs.back()->claim = false;  // (ours: closed with the app, not handed back)
+  Log(std::format("space: started {} (pid {})", Narrow(item.aumid), pid));
+  return true;
+}
 
 bool Host::StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
                      std::wstring* err) {
@@ -137,7 +188,7 @@ int Host::Launch(const CatalogItem& item, std::wstring* err) {
     SetEvent(wake_);
     return id;
   }
-  std::vector<DWORD> running = RunningInstances(item.target);
+  std::vector<DWORD> running = item.aumid.empty() ? RunningInstances(item.target) : std::vector<DWORD>{};
   std::lock_guard l(mu_);
   for (auto& a : apps_)
     for (auto& p : a->procs)
@@ -169,7 +220,7 @@ int Host::Launch(const CatalogItem& item, std::wstring* err) {
 void Host::LaunchNow(int id, CatalogItem item) {
   SetThreadDescription(GetCurrentThread(), L"space-launch");
   App work;
-  std::vector<DWORD> running = RunningInstances(item.target);
+  std::vector<DWORD> running = item.aumid.empty() ? RunningInstances(item.target) : std::vector<DWORD>{};
   std::wstring err;
   bool stale = false;  // (a running instance holds an earlier build's module)
   for (DWORD pid : running) {
@@ -182,7 +233,8 @@ void Host::LaunchNow(int id, CatalogItem item) {
   }
   // (started anyway it would only hand its command line to the instance
   // that cannot be joined)
-  const bool started = !stale && StartProc(work, item.target, item.args, item.dir, &err);
+  const bool started = !item.aumid.empty() ? StartPackaged(work, item, &err)
+                       : !stale && StartProc(work, item.target, item.args, item.dir, &err);
   std::lock_guard l(mu_);
   App* app = nullptr;
   for (auto& a : apps_)

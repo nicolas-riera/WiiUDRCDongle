@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <propsys.h>
+#include <propvarutil.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "propsys.lib")
 
 namespace space {
 
@@ -88,6 +91,63 @@ bool ReadUrl(const fs::path& url, CatalogItem& it) {
   return false;
 }
 
+// A packaged app's entry (its manifest's Application element) runs as a
+// desktop program: full trust (Win32 packaged by the Store), not a UWP
+// app (whose window ApplicationFrameHost owns).
+bool FullTrust(const std::wstring& installPath, const std::wstring& appId) {
+  std::ifstream f(fs::path(installPath) / L"AppxManifest.xml", std::ios::binary);
+  if (!f) return false;
+  std::string xml((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  const std::string id(appId.begin(), appId.end());  // (ids are ASCII)
+  for (size_t p = 0; (p = xml.find("<Application ", p)) != std::string::npos; ++p) {
+    const size_t end = xml.find('>', p);
+    if (end == std::string::npos) break;
+    const std::string tag = xml.substr(p, end - p);
+    if (tag.find("Id=\"" + id + "\"") == std::string::npos) continue;
+    return tag.find("Windows.FullTrustApplication") != std::string::npos ||
+           tag.find("packagedClassicApp") != std::string::npos || tag.find("win32App") != std::string::npos;
+  }
+  return false;
+}
+
+std::wstring ItemProp(IShellItem2* it, const wchar_t* canonical) {
+  PROPERTYKEY k;
+  if (FAILED(PSGetPropertyKeyFromName(canonical, &k))) return {};
+  PWSTR s = nullptr;
+  if (FAILED(it->GetString(k, &s)) || !s) return {};
+  std::wstring r = s;
+  CoTaskMemFree(s);
+  return r;
+}
+
+// The Start menu's packaged apps (shell:AppsFolder), those not already there
+// by a shortcut of the same name.
+void AddPackagedApps(std::vector<CatalogItem>& out, std::set<std::wstring>& names) {
+  ComPtr<IShellItem> folder;
+  if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))) return;
+  ComPtr<IEnumShellItems> en;
+  if (FAILED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&en)))) return;
+  for (ComPtr<IShellItem> it; en->Next(1, it.ReleaseAndGetAddressOf(), nullptr) == S_OK;) {
+    ComPtr<IShellItem2> it2;
+    if (FAILED(it.As(&it2))) continue;
+    const std::wstring aumid = ItemProp(it2.Get(), L"System.AppUserModel.ID");
+    const size_t bang = aumid.find(L'!');
+    if (bang == std::wstring::npos) continue;  // (a desktop program: its shortcut is in the list)
+    PWSTR name = nullptr;
+    if (FAILED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) || !name) continue;
+    CatalogItem c;
+    c.name = name;
+    CoTaskMemFree(name);
+    if (names.count(Lower(c.name)) || Junk(c.name, L"")) continue;
+    const std::wstring path = ItemProp(it2.Get(), L"System.AppUserModel.PackageInstallPath");
+    if (path.empty() || !FullTrust(path, aumid.substr(bang + 1))) continue;
+    c.aumid = aumid;
+    c.link = L"shell:AppsFolder\\" + aumid;
+    names.insert(Lower(c.name));
+    out.push_back(std::move(c));
+  }
+}
+
 }  // namespace
 
 std::vector<CatalogItem> LoadStartMenu() {
@@ -117,6 +177,11 @@ std::vector<CatalogItem> LoadStartMenu() {
       if (!seen.insert(Lower(c.folder) + L"|" + Lower(c.name)).second) continue;
       out.push_back(std::move(c));
     }
+  }
+  {
+    std::set<std::wstring> names;
+    for (auto& c : out) names.insert(Lower(c.name));
+    AddPackagedApps(out, names);
   }
   auto key = [](const CatalogItem& c) { return Lower(c.folder.empty() ? c.name : c.folder); };
   std::sort(out.begin(), out.end(), [&](const CatalogItem& a, const CatalogItem& b) {

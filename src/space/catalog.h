@@ -14,9 +14,12 @@ struct CatalogItem {
   std::wstring link;    // the shortcut file (its icon)
   std::wstring target, args, dir;  // program, arguments, working directory
   std::wstring url;     // steam://rungameid/... (Steam games)
+  std::wstring aumid;   // a packaged app (Microsoft Store: Minecraft Launcher...): started by its AppUserModelID
 };
 
 // Sorted by folder, then name (folders first, as the Start menu's list).
+// With the packaged apps (Microsoft Store) that run as desktop programs (a
+// UWP app's window belongs to another process: it could not be shown).
 std::vector<CatalogItem> LoadStartMenu();
 
 // Shell icon of a file (the shortcut: its own icon), `size` x `size`
