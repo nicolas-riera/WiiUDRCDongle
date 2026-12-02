@@ -73,7 +73,9 @@ bool ReadLink(const fs::path& lnk, CatalogItem& it) {
     if (!fs::exists(t, ec)) return false;
     it.target = t;
   }
-  if (it.dir.empty()) it.dir = fs::path(it.target).parent_path().wstring();
+  // (no folder, or not one: VRChat Creator Companion's shortcut names its
+  // exe; Explorer starts it from the exe's folder, so do we)
+  if (it.dir.empty() || !fs::is_directory(it.dir, ec)) it.dir = fs::path(it.target).parent_path().wstring();
   return true;
 }
 

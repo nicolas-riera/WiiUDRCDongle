@@ -6,6 +6,7 @@
 // passes the pad's input to it. Their windows never show on the PC.
 #include <windows.h>
 
+#include <map>
 #include <set>
 
 #include <atomic>
@@ -145,7 +146,10 @@ class Host {
     ULONGLONG launcherScanAt = 0;
     std::vector<DWORD> launcherTried;  // (could not be joined: not again)
   };
-  bool FollowLauncher(App& a, ULONGLONG now);  // (mu_ held) a program from its folder joined
+  bool FollowLauncher(App& a, ULONGLONG now);
+  void FitPopups(HWND main, const std::vector<HWND>& pops);  // (watch thread) dialogs into the pad's picture
+  std::map<HWND, int> fitted_;
+  HWND BigDialog(HWND main, const std::vector<HWND>& pops) const;  // shown instead of `main` (too big for it)  // (watch thread) dialogs moved, times  // (mu_ held) a program from its folder joined
   static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)
   Shared Defaults() const;
   bool StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,

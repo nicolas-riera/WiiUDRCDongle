@@ -9,6 +9,12 @@ void Host::Touch(bool down, float x, float y) {
   std::lock_guard l(mu_);
   SharedView* v = ShownView();
   if (!v) return;
+  // A dialog shown instead of the main window: its point, in the main
+  // window's client coordinates (the program finds the dialog there).
+  if (HWND t = cap_.target(), m = (HWND)(uintptr_t)v->sh->mainHwnd; t && m && t != m) {
+    ClientToScreen(t, &pt);
+    ScreenToClient(m, &pt);
+  }
   if (down && !touchDown_) {
     if (!in) return;
     touchDown_ = true;
