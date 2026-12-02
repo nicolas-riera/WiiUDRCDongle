@@ -146,7 +146,7 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       break;
     }
     case kMsgVpad:
-      status_.vpadPlugged = vpad_ && vpad_->plugged();
+      status_.vpadPlugged = Vpad() && Vpad()->plugged();
       Changed();
       break;
     case kMsgUsbIp:
@@ -241,6 +241,8 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
           else if (c == "y") shell_->OnButtons(drc::BTN_Y, 0);
           else if (c == "plus") shell_->OnButtons(drc::BTN_PLUS, 0);
           else if (c == "kbd") shell_->ToggleKeyboard();  // the keyboard combination
+          else if (c == "mode") shell_->DebugSetMode((pad::Mode)(int)num());  // mode N (pad::Mode)
+          else if (c == "focus") shell_->DebugFocus((int)num());            // focus ID (pad/shell_internal.h)
           else if (c == "tap") {
             float x = num() / video::kWidth, y = num() / video::kHeight;
             shell_->OnTouch(true, x, y);

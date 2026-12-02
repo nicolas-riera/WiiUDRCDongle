@@ -144,6 +144,12 @@ void Shell::SpaceChanged() {
     SpaceRun* r = find(spaceWaiting_);
     if (!r) {
       SetSpaceWaiting(0);
+    } else if (spaceWaitReturn_ && !r->window && NowMs() - spaceWaitAt_ > 120000) {
+      // (no window for 2 minutes: the list; it keeps running, its chip below)
+      SetSpaceWaiting(0);
+      BeginTransition();
+      focus_ = kSpaceTile0;
+      Toast(r->name + L" n'a pas de fenêtre ouverte");
     } else if (r->window && (!r->splash || NowMs() - spaceWaitAt_ > 15000)) {
       // (a splash: the launch screen stays until the real window, 15 s at most)
       int id = spaceWaiting_;
@@ -223,7 +229,20 @@ void Shell::SpaceChanged() {
       if (!other)
         for (auto& o : spaceRuns_)
           if (o.window) other = &o;
-      if (mode_ == Mode::Space && !spacePicking_ && other) {  // another app open: it comes in
+      if (mode_ == Mode::Space && !spacePicking_ && r) {
+        // Still running (between two windows, a launcher starting its game):
+        // the launch screen until its next window (its last picture fading
+        // into it).
+        SpaceLoad();
+        if (SnapshotLive(snap_)) {
+          transPending_ = false;
+          transAt_ = NowMs();
+          transMs_ = 420;
+          transForward_ = false;
+          coveredScreen_ = false;
+        }
+        SpaceWaitWindow(*r);
+      } else if (mode_ == Mode::Space && !spacePicking_ && other) {  // another app open: it comes in
         SnapshotLive(zoomBg_);
         SpaceShowApp(other->id, {}, true);
         if (!name.empty()) Toast(name + L" s'est fermée");
@@ -398,9 +417,9 @@ void Shell::SpaceActivate(int id) {
     int i = id - kSpaceRun0;
     if (i >= (int)spaceRuns_.size()) return;
     const SpaceRun r = spaceRuns_[i];
-    if (!r.window) {
-      host_.sound(Sfx::Error);
-      Toast(r.name + L" n'a pas de fenêtre ouverte");
+    if (!r.window) {  // (starting, or between two windows: shown once it has one)
+      host_.sound(Sfx::DecideApp);
+      SpaceWaitWindow(r);
       return;
     }
     SpaceSwitchTo(r.id);

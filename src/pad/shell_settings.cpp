@@ -40,6 +40,9 @@ void Shell::DrawSettings(Canvas& c) {
   r = row(8);
   c.Text(L"Joysticks", {44, r.top + 8, 300, r.top + 38}, 19, pal::kText);
   c.Text(L"Tester et étalonner", {44, r.top + 38, 300, r.top + 62}, 13, pal::kTextDim);
+  r = row(9);
+  c.Text(L"Manette virtuelle", {44, r.top + 8, 330, r.top + 38}, 19, pal::kText);
+  c.Text(L"Ce que les jeux du PC voient", {44, r.top + 38, 330, r.top + 62}, 13, pal::kTextDim);
 
   auto toggle = [&](const Item& it, bool on) {
     DrawFocus(c, it, 22);
@@ -104,6 +107,17 @@ void Shell::DrawSettings(Canvas& c) {
       DrawFocus(c, it, 26);
       GlossButton(c, it.r, 24, it.id == pressed_);
       c.Text(it.id == kBattGraph ? L"Courbe" : L"Réinitialiser", it.r, 17, pal::kText, Align::Center);
+    } else if (it.id == kVpadPro || it.id == kVpadX360) {
+      const bool sel = (it.id == kVpadX360) == (vpadKind_ != 0);
+      DrawFocus(c, it, 14);
+      if (sel) {
+        c.VGradient(it.r, pal::Rgb(0x3cc8f4), pal::Rgb(0x0092d2), 10);
+        c.Stroke(it.r, pal::kAccentDark, 1, 10);
+      } else {
+        GlossButton(c, it.r, 10, it.id == pressed_);
+      }
+      c.Text(it.id == kVpadPro ? L"Switch Pro" : L"Xbox 360", it.r, 16, sel ? pal::kWhite : pal::kText, Align::Center,
+             sel);
     } else if (it.id == kStickTestL || it.id == kStickTestR) {
       DrawFocus(c, it, 26);
       GlossButton(c, it.r, 24, it.id == pressed_);

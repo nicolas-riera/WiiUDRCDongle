@@ -67,6 +67,23 @@ void Shell::SpaceRevealIfReady() {
   SpaceShowApp(id, spaceWaitFrom_, true);
 }
 
+// An open app between two of its windows (Minecraft Launcher: its splash
+// closed, its main window still coming): the launch screen, with its icon in
+// the middle, until it has one again (then it shows by itself).
+void Shell::SpaceWaitWindow(const SpaceRun& r) {
+  if (spaceWaiting_ == r.id) return;
+  constexpr float kSize = 112;
+  spaceWaitFrom_ = {kW / 2 - kSize / 2, kH / 2 - kSize / 2 - 30, kW / 2 + kSize / 2, kH / 2 + kSize / 2 - 30};
+  spaceWaitIconFrom_ = spaceWaitFrom_;
+  spaceWaitName_ = r.name;
+  spaceWaitIcon_ = r.icon;
+  spaceWaitBP_ = r.bigPicture;
+  spacePicking_ = true;
+  SetSpaceWaiting(r.id);
+  spaceWaitReturn_ = true;
+  Render();
+}
+
 bool Shell::SpaceOverApp() const { return running_ == Mode::Space && spaceApp_ != 0; }
 
 void Shell::SetSpaceWaiting(int run) {
@@ -74,6 +91,7 @@ void Shell::SetSpaceWaiting(int run) {
   spaceReadyAt_ = 0;
   const bool was = spaceWaiting_ != 0;
   spaceWaiting_ = run;
+  if (!run) spaceWaitReturn_ = false;
   if (run) {
     if (!was) spaceWaitAt_ = NowMs();
     focus_ = kBack;  // (the only thing left: cancel)
@@ -121,7 +139,7 @@ void Shell::DrawSpaceLaunch(Canvas& c) {
     spaceWaitSound_ = true;
     host_.sound(Sfx::Waiting);
   }
-  c.Text(L"Ⓑ Annuler", {0, kH - 44, kW, kH - 14}, 16, overApp ? pal::Rgb(0xffffff, 0.85f * e) : pal::Rgb(0x5a6470, e),
+  c.Text(spaceWaitReturn_ ? L"Ⓑ Liste des applis" : L"Ⓑ Annuler", {0, kH - 44, kW, kH - 14}, 16, overApp ? pal::Rgb(0xffffff, 0.85f * e) : pal::Rgb(0x5a6470, e),
          Align::Center);
 }
 

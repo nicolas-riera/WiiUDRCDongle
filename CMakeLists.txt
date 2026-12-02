@@ -74,6 +74,7 @@ add_library(ui STATIC
   src/win/usbip_server.cpp
   src/win/usbip_client.cpp
   src/win/switch_pro.cpp
+  src/win/x360_pad.cpp
 )
 target_include_directories(ui PUBLIC src)
 target_link_libraries(ui PUBLIC dongle d2d1 dwrite windowscodecs ws2_32 urlmon)

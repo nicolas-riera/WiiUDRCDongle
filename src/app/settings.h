@@ -14,6 +14,7 @@ struct Settings {
   std::wstring cemuDir;         // where to find the Wii U font/sounds (empty = auto)
   bool sounds = true;
   bool sensorBar = false;       // GamePad IR emitter
+  int virtualPad = 0;           // the PC's controller for the pad: 0 Switch Pro, 1 Xbox 360
   int startMode = 0;            // pad::Mode shown on a fresh connection (0 = menu)
   bool aod = true;              // GamePad sleep shows the clock (always-on display)
   int autoSleepMin = 3;         // home menu idle (no mode open) -> sleep; 0 = never

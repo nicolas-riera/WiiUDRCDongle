@@ -146,16 +146,19 @@ void Shell::MoveFocus(int dx, int dy) {
   } else if (mode_ == Mode::Settings) {
     if (dy) {
       int row = std::clamp(SettingsRow(f) + dy, 0, kRows);
-      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, 0, 0, kBattGraph, kStickTestL, kBack};
+      static const int kRowFirst[] = {0, kSounds, kSensorBar, kAod, 0, 0, 0, kBattGraph, kStickTestL, 0, kBack};
       f = row == 0   ? kBright1 + brightness_ - 1
           : row == 4 ? kSleep0 + ChoiceIndex(kSleepChoices, autoSleepMin_)
           : row == 5 ? kOff0 + ChoiceIndex(kOffChoices, autoOffMin_)
           : row == 6 ? kStart0 + (int)startMode_
+          : row == 9 ? (vpadKind_ ? kVpadX360 : kVpadPro)
                      : kRowFirst[row];
     } else if (f == kBattGraph || f == kBattReset) {
       f = dx < 0 ? kBattGraph : kBattReset;
     } else if (f == kStickTestL || f == kStickTestR) {
       f = dx < 0 ? kStickTestL : kStickTestR;
+    } else if (f == kVpadPro || f == kVpadX360) {
+      f = dx < 0 ? kVpadPro : kVpadX360;
     } else if ((f >= kSleep0 && f < kSleep0 + 5) || (f >= kOff0 && f < kOff0 + 5)) {
       // The choice follows the cursor.
       int base = f >= kOff0 ? kOff0 : kSleep0, i = std::clamp(f - base + dx, 0, 4);
@@ -219,6 +222,9 @@ std::vector<Shell::Item> Shell::SettingsItems() const {
   y = rowTop(8);
   v.push_back({{kCtlRight - 150 - 12 - 150, y + 11, kCtlRight - 150 - 12, y + 59}, kStickTestL});
   v.push_back({{kCtlRight - 150, y + 11, kCtlRight, y + 59}, kStickTestR});
+  y = rowTop(9);
+  v.push_back({{kCtlRight - 150 - 12 - 150, y + 13, kCtlRight - 150 - 12, y + 57}, kVpadPro});
+  v.push_back({{kCtlRight - 150, y + 13, kCtlRight, y + 57}, kVpadX360});
   return v;
 }
 

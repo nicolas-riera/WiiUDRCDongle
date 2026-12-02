@@ -9,6 +9,11 @@
 #include "pad/shell.h"
 #include "win/screen_capture.h"
 #include "win/switch_pro.h"
+#include "win/x360_pad.h"
+
+#include <setupapi.h>
+#include <xinput.h>
+#pragma comment(lib, "xinput.lib")
 #include "video/convert.h"
 #include "ui/wiisound.h"
 #include <algorithm>
@@ -382,6 +387,8 @@ int Screenshots(const std::wstring& dir) {
   shell.SaveSnapshot(dir + L"/pad-battery-reset.png");
   shell.OnButtons(drc::BTN_B, drc::BTN_B);
   shell.DebugSetMode(pad::Mode::Settings);
+  for (int i = 0; i < 40; ++i) ::Sleep(16), shell.DebugFocus(57);  // (scrolls to the virtual controller)
+  shell.SaveSnapshot(dir + L"/pad-settings-vpad.png");
   for (int i = 0; i < 40; ++i) ::Sleep(16), shell.DebugFocus(34);  // (scrolls to the joysticks)
   shell.SaveSnapshot(dir + L"/pad-settings-sticks.png");
   shell.OnButtons(drc::BTN_A, drc::BTN_A);
@@ -612,6 +619,83 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     pro.Unplug();
     if (f) fclose(f);
     return ok ? 0 : 1;
+  }
+  if (args.find(L"--test-x360") != std::wstring::npos) {
+    // Debug: plug the emulated Xbox 360 controller at rest (no button), see
+    // whether XInput finds it, log to vpad-test.log.
+    std::error_code ec;
+    std::filesystem::create_directories(app::Settings::Dir(), ec);
+    FILE* f = _wfopen((app::Settings::Dir() / L"vpad-test.log").c_str(), L"wb");
+    win::X360Pad pad;
+    pad.trace = [&](const std::string& t) {
+      if (f) fwprintf(f, L"  %S\n", t.c_str()), fflush(f);
+    };
+    pad.Update(drc::InputState{}, 0);
+    std::wstring err;
+    bool ok = pad.Plug(&err);
+    if (f) fwprintf(f, L"plug=%d err=%s\n", (int)ok, err.c_str());
+    bool seen = false;
+    for (int i = 0; i < 40 && ok && !seen; ++i) {
+      Sleep(250);
+      for (DWORD u = 0; u < 4; ++u) {
+        XINPUT_CAPABILITIES c{};
+        XINPUT_STATE st{};
+        if (XInputGetCapabilities(u, 0, &c) == ERROR_SUCCESS && XInputGetState(u, &st) == ERROR_SUCCESS && f) {
+          fwprintf(f, L"t=%d ms user %lu: type %u sub %u, buttons %04x lx %d ly %d packet %lu\n", i * 250, u, c.Type,
+                   c.SubType, st.Gamepad.wButtons, st.Gamepad.sThumbLX, st.Gamepad.sThumbLY, st.dwPacketNumber);
+          seen = true;
+        }
+      }
+    }
+    // Its reports reach XInput: a stick moved by 0.4 % (inside every game's
+    // dead zone: nothing happens anywhere).
+    drc::InputState tiny{};
+    tiny.lx = 0.004f;
+    pad.Update(tiny, 0);
+    int got = 0;
+    for (int i = 0; i < 20 && seen && !got; ++i) {
+      Sleep(100);
+      for (DWORD u = 0; u < 4 && !got; ++u) {
+        XINPUT_STATE st{};
+        if (XInputGetState(u, &st) == ERROR_SUCCESS && st.Gamepad.sThumbLX) got = st.Gamepad.sThumbLX;
+        if (i == 19 && f) fwprintf(f, L"user %lu: packet %lu lx %d\n", u, st.dwPacketNumber, st.Gamepad.sThumbLX);
+      }
+    }
+    if (f) fwprintf(f, L"report lx=%d (want 131)\n", got);
+    // (XInput gives a process without the focus a neutral state: the
+    // driver's own, read straight from its devices)
+    {
+      static const GUID kXusb = {0xec87f1e3, 0xc13b, 0x4100, {0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb}};
+      HDEVINFO set = SetupDiGetClassDevsW(&kXusb, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+      SP_DEVICE_INTERFACE_DATA di{sizeof di};
+      for (DWORD k = 0; set != INVALID_HANDLE_VALUE && SetupDiEnumDeviceInterfaces(set, nullptr, &kXusb, k, &di); ++k) {
+        BYTE buf[1024];
+        auto* det = (SP_DEVICE_INTERFACE_DETAIL_DATA_W*)buf;
+        det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &di, det, sizeof buf, nullptr, nullptr)) continue;
+        HANDLE h = CreateFileW(det->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f) fwprintf(f, L"xusb %lu: %s open=%d\n", k, det->DevicePath, h != INVALID_HANDLE_VALUE);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        for (BYTE idx = 0; idx < 4; ++idx) {
+          BYTE in[3] = {0x01, 0x01, idx}, out[29] = {};
+          DWORD n = 0;
+          if (DeviceIoControl(h, 0x8000E00C, in, sizeof in, out, sizeof out, &n, nullptr) && f) {
+            fwprintf(f, L"  user %u:", idx);
+            for (DWORD b = 0; b < n; ++b) fwprintf(f, L" %02x", out[b]);
+            fwprintf(f, L"\n");
+          }
+        }
+        CloseHandle(h);
+      }
+      if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set);
+    }
+    pad.Update(drc::InputState{}, 0);
+    Sleep(200);
+    if (f) fwprintf(f, L"seen=%d plugged=%d\n", (int)seen, (int)pad.plugged());
+    pad.Unplug();
+    if (f) fclose(f);
+    return seen ? 0 : 1;
   }
   if (auto p = args.find(L"--stream-sim "); p != std::wstring::npos) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

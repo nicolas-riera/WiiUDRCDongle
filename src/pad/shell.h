@@ -145,6 +145,7 @@ class Shell {
     std::function<void()> resetBattery;
     std::function<void(PowerAction)> powerAction;
     std::function<void(bool on)> saveSensorBar;
+    std::function<void(int kind)> saveVirtualPad;  // 0 Switch Pro, 1 Xbox 360
     std::function<void(Mode m)> saveStartMode;
     std::function<void(int minutes)> saveAutoSleep, saveAutoOff;  // 0 = never
     std::function<void(bool on)> saveAod;
@@ -222,6 +223,7 @@ class Shell {
   void SetBrightness(int level);           // stored setting 1..5
   void SetSounds(bool on) { sounds_ = on; }
   void SetSensorBar(bool on) { sensorBar_ = on; }
+  void SetVirtualPadKind(int kind) { vpadKind_ = kind; }
   void SetStartMode(Mode m) { startMode_ = m; }  // screen shown on a fresh connection
   void SetComboText(const std::wstring& s);
   void SetModeAvailable(Mode m, bool available);
@@ -343,6 +345,7 @@ class Shell {
   D2D1_RECT_F spaceWaitFrom_{};
   std::wstring spaceWaitIcon_;     // (the app starting: its icon file; Big Picture: empty)
   bool spaceWaitBP_ = false;
+  bool spaceWaitReturn_ = false;  // waiting for an open app's next window (Back: the list, it keeps running)
   D2D1_RECT_F spaceWaitIconFrom_{};  // its icon on the tile (the launch screen grows it from there)
   bool spaceWaitSound_ = false;    // the waiting tick playing
   int64_t spaceRevealAt_ = 0;      // the launch screen / a closed app's picture fading into an app
@@ -643,6 +646,7 @@ class Shell {
   std::vector<ui::ComPtr<ID2D1Bitmap>> waitFrames_;
   void DrawWaitRing(ui::Canvas& c, D2D1_POINT_2F center, float diameter, float opacity = 1.f);
   void SetSpaceWaiting(int run);  // (0: none) with the ticking sound
+  void SpaceWaitWindow(const SpaceRun& r);  // an open app without a window: the launch screen until it has one
   bool SnapshotLive(ui::ComPtr<ID2D1Bitmap>& into);  // the picture last sent to the pad
   std::unique_ptr<ui::FloatBackground> bg_;
   ui::ComPtr<ID2D1Bitmap> bgBitmap_;
@@ -687,6 +691,7 @@ class Shell {
   int64_t animStepLast_ = 0;
   void DrawCursor(ui::Canvas& c);
   bool sensorBar_ = false;
+  int vpadKind_ = 0;  // the PC's controller for the pad: 0 Switch Pro, 1 Xbox 360
   Mode startMode_ = Mode::Menu;
   // Settings list scrolling (D-pad keeps the focus visible, the finger drags).
   float scroll_ = 0, scrollTarget_ = 0, scrollVel_ = 0;  // px, px/s (momentum)

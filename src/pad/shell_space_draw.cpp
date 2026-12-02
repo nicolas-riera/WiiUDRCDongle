@@ -123,7 +123,7 @@ void Shell::DrawSpace(Canvas& c) {
     if (it.id == kBack) {
       if (!spaceWaiting_) DrawFocus(c, it, 32);  // (under the launch screen: B cancels, nothing to point at)
       GlossButton(c, it.r, 28, it.id == pressed_);
-      c.Text(spaceWaiting_ ? L"Ⓑ Annuler" : L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
+      c.Text(spaceWaiting_ && !spaceWaitReturn_ ? L"Ⓑ Annuler" : L"Ⓑ Retour", it.r, 19, pal::kText, Align::Center);
     }
   if (!spaceWaiting_) DrawSpaceChips(c);
   if (spaceWaiting_) DrawSpaceLaunch(c);

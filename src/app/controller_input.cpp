@@ -224,16 +224,16 @@ void Controller::OnInput(const drc::InputState& s) {
       }();
       // Big Picture: the virtual controller once plugged, its keyboard
       // controls until then.
-      const bool vpadOn = vpadWanted_ && vpad_ && vpad_->plugged();
+      const bool vpadOn = vpadWanted_ && Vpad() && Vpad()->plugged();
       bool toShown = false;
       if (space_) space_->SetPadFocus(spaceActive_ && padIn && !(shell_ && shell_->sleeping));
       if (spaceActive_ && space_) {
         toShown = space_->ControllerToShown();
         space_->Pad(sIn, padIn && !latchedMask, !vpadOn, vpadOn && toShown);
       }
-      if (vpad_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
+      if (pro_ && !gyroCalSet_ && dongle_ && dongle_->session().device().valid) {
         const auto& d = dongle_->session().device();
-        vpad_->SetGyroCalibration(d.gyroZero, d.gyroRot);
+        pro_->SetGyroCalibration(d.gyroZero, d.gyroRot);
         gyroCalSet_ = true;
         Log(std::format("gyroscope calibration: zero {} {} {}, one turn a second {} {} {}", d.gyroZero[0], d.gyroZero[1],
                         d.gyroZero[2], d.gyroRot[0], d.gyroRot[1], d.gyroRot[2]));
@@ -284,7 +284,7 @@ void Controller::OnInput(const drc::InputState& s) {
           }
         }
       }
-      if (vpadWanted_ && vpad_) {
+      if (win::VirtualPad* vp = vpadWanted_ ? Vpad() : nullptr) {
         // (Second espace: the shown app's, once Steam cannot drive the PC's
         // mouse with it: see space::Host::ControllerToShown)
         if (!(shell_ && shell_->padInput) || (spaceActive_ && !toShown)) {
@@ -293,9 +293,9 @@ void Controller::OnInput(const drc::InputState& s) {
           drc::InputState n = s;
           n.buttons = 0;
           n.lx = n.ly = n.rx = n.ry = 0;
-          vpad_->Update(n, 0);
+          vp->Update(n, 0);
         } else {
-          vpad_->Update(sIn, latchedMask);
+          vp->Update(sIn, latchedMask);
         }
       }
       prevHeld_ = held;

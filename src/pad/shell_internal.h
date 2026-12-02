@@ -30,6 +30,7 @@ enum Id {
   kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo, kConfirmAlt = 46,
   kGraphZoomOut = 47, kGraphZoomIn = 48,
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
+  kVpadPro = 56, kVpadX360 = 57,  // the PC's controller for the pad (settings)
   kSensorBar = 31, kStart0 = 60,  // kStart0 + (int)Mode, Menu..Space
   kSleep0 = 100, kOff0 = 110,     // automatic sleep / turn off choices (+ index)
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
@@ -80,7 +81,7 @@ inline D2D1_RECT_F ScreenCard(int i, int n) {
 constexpr float kListTop = 96, kListBottom = 390, kRowH = 70, kRowPitch = 78;
 constexpr float kListRight = kW - 50, kCtlRight = kListRight - 24;  // card edge, controls edge
 constexpr D2D1_RECT_F kBarTrack{kW - 38, kListTop + 24, kW - 18, kListBottom - 24};
-constexpr int kRows = 9;
+constexpr int kRows = 10;
 constexpr float kMaxScroll = kRows * kRowPitch - (kRowPitch - kRowH) - (kListBottom - kListTop);
 
 // Battery graph: plot area and zoom buttons (top right of the card).
@@ -122,6 +123,7 @@ inline int SettingsRow(int id) {
   if (id >= kStart0 && id < kStart0 + 5) return 6;
   if (id == kBattGraph || id == kBattReset) return 7;
   if (id == kStickTestL || id == kStickTestR) return 8;
+  if (id == kVpadPro || id == kVpadX360) return 9;
   return kRows;
 }
 

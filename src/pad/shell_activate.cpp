@@ -151,6 +151,15 @@ void Shell::Activate(int id) {
     ResetGraphView();
     PopupOpened();
     focus_ = kGraphClose;
+  } else if (id == kVpadPro || id == kVpadX360) {
+    const int kind = id == kVpadX360 ? 1 : 0;
+    if (kind != vpadKind_) {
+      vpadKind_ = kind;
+      host_.sound(Sfx::Slider);
+      if (host_.saveVirtualPad) host_.saveVirtualPad(kind);
+      Toast(kind ? L"Les jeux du PC voient maintenant une manette Xbox 360"
+                 : L"Les jeux du PC voient maintenant une manette Switch Pro");
+    }
   } else if (id == kStickTestL || id == kStickTestR) {
     OpenStickTest(id == kStickTestL ? 1 : 2);
   } else if (id == kStickCal) {
@@ -314,8 +323,8 @@ void Shell::Back() {
     return;
   }
   if (mode_ == Mode::Menu || mode_ == Mode::Controller) return;
-  if (mode_ == Mode::Space && spaceWaiting_) {  // starting: cancelled
-    if (host_.spaceClose) host_.spaceClose(spaceWaiting_);
+  if (mode_ == Mode::Space && spaceWaiting_) {  // starting: cancelled (an open app's window awaited: the list)
+    if (host_.spaceClose && !spaceWaitReturn_) host_.spaceClose(spaceWaiting_);
     // (its capture had started: the app behind the list is captured again)
     if (spaceReadyAt_ && host_.spaceShow) host_.spaceShow(spaceApp_);
     SetSpaceWaiting(0);

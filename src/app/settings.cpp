@@ -31,6 +31,7 @@ void Settings::Load() {
   homeCombo = (uint32_t)GetInt(L"homeCombo", 0);
   sounds = GetInt(L"sounds", 1) != 0;
   sensorBar = GetInt(L"sensorBar", 0) != 0;
+  virtualPad = std::clamp(GetInt(L"virtualPad", 0), 0, 1);
   startMode = std::clamp(GetInt(L"startMode", 0), 0, 4);
   aod = GetInt(L"aod", 1) != 0;
   autoSleepMin = std::clamp(GetInt(L"autoSleepMin", 3), 0, 24 * 60);
@@ -51,6 +52,7 @@ void Settings::Save() const {
   PutStr(L"homeCombo", std::to_wstring(homeCombo));
   PutStr(L"sounds", sounds ? L"1" : L"0");
   PutStr(L"sensorBar", sensorBar ? L"1" : L"0");
+  PutStr(L"virtualPad", std::to_wstring(virtualPad));
   PutStr(L"startMode", std::to_wstring(startMode));
   PutStr(L"aod", aod ? L"1" : L"0");
   PutStr(L"autoSleepMin", std::to_wstring(autoSleepMin));

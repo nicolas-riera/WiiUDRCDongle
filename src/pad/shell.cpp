@@ -380,6 +380,7 @@ void Shell::Tick() {
   if (!connected_) return;
   int64_t now = NowMs();
   if (spaceLostAt_ && now - spaceLostAt_ >= 3000) SpaceChanged();  // (no window came back)
+  if (spaceWaitReturn_ && spaceWaiting_ && now - spaceWaitAt_ > 120000) SpaceChanged();  // (still none)
   bool dirty = animating_, toastGone = false;
   if (!toast_.empty() && now >= toastUntil_) {
     toast_.clear();

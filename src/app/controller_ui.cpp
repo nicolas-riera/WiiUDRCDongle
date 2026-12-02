@@ -217,16 +217,24 @@ void Controller::SetVirtualPad(bool on) {
       if (want) {
         // Second espace: Steam joined before Steam sees the controller.
         if (spaceActive_ && space_) space_->PrepareController();
-        if (vpadReplug_.exchange(false) && vpad_->plugged()) {
-          vpad_->Unplug();
+        // (the other kind, chosen meanwhile: unplugged first)
+        win::VirtualPad* vp = Vpad();
+        win::VirtualPad* other = vp == pro_.get() ? static_cast<win::VirtualPad*>(x360_.get()) : pro_.get();
+        if (other->plugged()) {
+          other->Unplug();
+          Log("manette virtuelle débranchée (l'autre type est choisi)");
+        }
+        if (vpadReplug_.exchange(false) && vp->plugged()) {
+          vp->Unplug();
           Log("manette virtuelle débranchée (pour Steam)");
         }
-        if (!vpad_->plugged()) {
-          if (!vpad_->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
-          else Log("manette virtuelle branchée");
+        if (!vp->plugged()) {
+          if (!vp->Plug(&err)) Log("manette virtuelle : " + usb::Narrow(err));
+          else Log(vp == x360_.get() ? "manette virtuelle branchée (Xbox 360)" : "manette virtuelle branchée (Switch Pro)");
         }
       } else {
-        vpad_->Unplug();
+        pro_->Unplug();
+        x360_->Unplug();
       }
       status_.vpadError = err;
       Post(kMsgVpad);

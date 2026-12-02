@@ -12,6 +12,7 @@
 #include "win/audio_loopback.h"
 #include "win/screen_capture.h"
 #include "win/switch_pro.h"
+#include "win/x360_pad.h"
 #include "win/touch_inject.h"
 #include "win/usbip_client.h"
 #include "win/camera_host.h"
@@ -198,7 +199,13 @@ class Controller {
   std::mutex openedMutex_;
 
   std::unique_ptr<pad::Shell> shell_;
-  std::unique_ptr<win::SwitchPro> vpad_;
+  // The virtual controller: both made once, the one of the setting plugged.
+  std::unique_ptr<win::SwitchPro> pro_;
+  std::unique_ptr<win::X360Pad> x360_;
+  std::atomic<int> vpadKind_{0};  // 0 Switch Pro, 1 Xbox 360 (Settings::virtualPad)
+  win::VirtualPad* Vpad() const {
+    return vpadKind_ ? static_cast<win::VirtualPad*>(x360_.get()) : static_cast<win::VirtualPad*>(pro_.get());
+  }
   // Wii U menu sounds: loaded while a GamePad is connected only. The audio
   // threads pull under soundMutex_.
   std::filesystem::path soundsPath_;

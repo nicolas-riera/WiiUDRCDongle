@@ -138,6 +138,13 @@ void Controller::Start(const ui::WiiAssets& assets) {
     settings_.Save();
     if (dongle_ && dongle_->session().active()) dongle_->session().SetSensorBar(on);
   };
+  h.saveVirtualPad = [this](int kind) {
+    settings_.virtualPad = kind;
+    settings_.Save();
+    vpadKind_ = kind;
+    Log(kind ? "manette virtuelle : Xbox 360 choisie" : "manette virtuelle : Switch Pro choisie");
+    if (vpadWanted_) SetVirtualPad(true);  // (the other one unplugged, this one plugged)
+  };
   h.saveStartMode = [this](pad::Mode m) {
     settings_.startMode = (int)m;
     settings_.Save();
@@ -386,17 +393,21 @@ void Controller::Start(const ui::WiiAssets& assets) {
   // Created once: the GamePad audio thread reads it.
   pcAudio_ = std::make_unique<win::AudioLoopback>([this](const std::string& s) { Log(s); });
   win::AudioLoopback::RestoreLeftMuted([this](const std::string& s) { Log(s); });
-  vpad_ = std::make_unique<win::SwitchPro>();
-  vpad_->onRumble = [this](bool on) {
-    rumble_ = on;
-    if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
-  };
+  pro_ = std::make_unique<win::SwitchPro>();
+  x360_ = std::make_unique<win::X360Pad>();
+  vpadKind_ = settings_.virtualPad;
+  for (win::VirtualPad* vp : {static_cast<win::VirtualPad*>(pro_.get()), static_cast<win::VirtualPad*>(x360_.get())})
+    vp->onRumble = [this](bool on) {
+      rumble_ = on;
+      if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
+    };
   RefreshUsbIp();
   soundsPath_ = assets.menuSounds;  // (loaded when a pad connects)
   homeSoundPaths_ = assets.homeSounds;
   shell_->SetBrightness(settings_.brightness);
   shell_->SetSounds(settings_.sounds);
   shell_->SetSensorBar(settings_.sensorBar);
+  shell_->SetVirtualPadKind(settings_.virtualPad);
   shell_->SetStartMode((pad::Mode)settings_.startMode);
   shell_->SetAod(settings_.aod);
   shell_->SetAutoSleep(settings_.autoSleepMin);
@@ -472,7 +483,8 @@ void Controller::Shutdown() {
   SetThumbsLive(false);
   vpadWanted_ = false;
   if (vpadThread_.joinable()) vpadThread_.join();
-  if (vpad_) vpad_->Unplug();
+  if (pro_) pro_->Unplug();
+  if (x360_) x360_->Unplug();
   if (cmNotify_) {
     CM_Unregister_Notification(cmNotify_);
     cmNotify_ = nullptr;
