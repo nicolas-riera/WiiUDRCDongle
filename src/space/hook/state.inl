@@ -46,9 +46,27 @@ thread_local std::vector<Creating> t_creating;
 // The message this thread handles is for a pad window (WH_GETMESSAGE).
 thread_local bool t_padCtx = false;
 thread_local bool t_ourKillFocus = false;  // a WM_KILLFOCUS of the pad's virtual focus (let through)
+// GetMessageExtraInfo for the message this thread handles: a pad touch's
+// mouse message is marked as touch's, as Windows marks them (0: the real one).
+thread_local LPARAM t_padExtra = 0;
+int g_buttons = 0;  // MK_* held (the pad's)
 
 constexpr DWORD kTaskbarBits = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
 DWORD RealExStyle(DWORD wanted) { return (wanted & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW; }
+
+// Tracing (diagnostics): SPACE_LOG names the file; or, for programs started
+// by another (Steam's games), %APPDATA%\WiiUDRCDongle\space-trace.on present
+// when the module loads: space-trace.log beside it.
+const std::string& TraceFile() {
+  static const std::string path = [] {
+    if (const char* lf = getenv("SPACE_LOG")) return std::string(lf);
+    char dir[MAX_PATH];
+    if (!GetEnvironmentVariableA("APPDATA", dir, MAX_PATH)) return std::string();
+    const std::string base = std::string(dir) + "\\WiiUDRCDongle\\space-trace.";
+    return GetFileAttributesA((base + "on").c_str()) != INVALID_FILE_ATTRIBUTES ? base + "log" : std::string();
+  }();
+  return path;
+}
 
 void HookLog(const char* fmt, ...) {
   space::Shared* sh = g_sh;
@@ -57,8 +75,8 @@ void HookLog(const char* fmt, ...) {
   va_start(a, fmt);
   vsnprintf(buf, sizeof buf, fmt, a);
   va_end(a);
-  if (const char* lf = getenv("SPACE_LOG")) {
-    if (FILE* f = fopen(lf, "a")) {
+  if (const std::string& lf = TraceFile(); !lf.empty()) {
+    if (FILE* f = fopen(lf.c_str(), "a")) {
       fprintf(f, "%lu [%lu] %s\n", GetTickCount(), GetCurrentProcessId(), buf);
       fclose(f);
     }
@@ -69,6 +87,6 @@ void HookLog(const char* fmt, ...) {
   InterlockedIncrement(&sh->logSeq);
 }
 bool Tracing() {
-  static int on = getenv("SPACE_LOG") ? 1 : 0;
+  static int on = TraceFile().empty() ? 0 : 1;
   return on;
 }

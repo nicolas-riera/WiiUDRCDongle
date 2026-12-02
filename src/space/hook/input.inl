@@ -158,7 +158,6 @@ BOOL WINAPI HkTranslateMessage(const MSG* m) {
   return TRUE;
 }
 
-int g_buttons = 0;  // MK_* held
 LRESULT g_ncDown = 0;  // a caption button / the title bar / a border pressed (played on release)
 HWND g_ncDownWnd = nullptr;
 
@@ -220,10 +219,10 @@ void Dispatch(const space::InputEvent& e) {
       // The finger on a window that reads pointers: it has the touch until lifted.
       if (e.type == space::InputType::MouseMove && PadPointerMove(s)) break;
       if (e.type == space::InputType::MouseUp && e.button == 0 && g_ptrTarget) {
-        SetKey(VK_LBUTTON, false);
-        g_buttons &= ~MK_LBUTTON;
+        // (its mouse messages, if any, come from its DefWindowProc: touch.inl)
+        const bool readsOnly = PadPointerReadsOnly(g_ptrTarget);
         PadPointerUp(s);
-        if (!g_buttons) PadPointerLeft();
+        if (readsOnly) PadPointerLeft();
         break;
       }
       HWND target = g_vcapture && IsWindow(g_vcapture) ? g_vcapture : ChildAt(TopAt(s, main), s);
@@ -234,6 +233,8 @@ void Dispatch(const space::InputEvent& e) {
         GetClassNameW(target, cls, 64);
         HookLog("trace: mouse %d at %ld,%ld -> %p %ls %ld,%ld", (int)e.type, (long)e.x, (long)e.y, (void*)target, cls, c.x, c.y);
       }
+      // (a finger has no hover: a window that takes the touch gets none)
+      if (e.type == space::InputType::MouseMove && !g_buttons && PadPointerWindow(target)) break;
       static const UINT downMsg[3] = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN};
       static const UINT upMsg[3] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP};
       static const int mk[3] = {MK_LBUTTON, MK_RBUTTON, MK_MBUTTON};
@@ -254,6 +255,9 @@ void Dispatch(const space::InputEvent& e) {
         if (nc) PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
         else PostMessageW(target, WM_MOUSEMOVE, g_buttons, lp);
       } else if (e.type == space::InputType::MouseDown) {
+        // The finger on the client area: a touch (touch.inl), or the mouse
+        // messages for a window that takes no pointer messages.
+        if (!nc && b == 0 && PadPointerDown(target, s)) break;
         SetKey(vkb[b], true);
         g_buttons |= mk[b];
         // Caption buttons, the title bar, the borders: Windows would track the
@@ -272,7 +276,7 @@ void Dispatch(const space::InputEvent& e) {
         if (nc) {
           PostMessageW(target, WM_NCMOUSEMOVE, hit, slp);
           PostMessageW(target, downMsg[b] - WM_LBUTTONDOWN + WM_NCLBUTTONDOWN, hit, slp);
-        } else if (!(b == 0 && PadPointerDown(target, s))) {
+        } else {
           PostMessageW(target, WM_MOUSEMOVE, g_buttons & ~mk[b], lp);
           PostMessageW(target, downMsg[b], g_buttons, lp);
         }

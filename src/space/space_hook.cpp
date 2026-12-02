@@ -31,6 +31,7 @@
 #include <MinHook.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdio>
 #include <cwctype>
@@ -53,6 +54,7 @@ namespace {
 #include "space/hook/children.inl"
 #include "space/hook/pointer.inl"
 #include "space/hook/input.inl"
+#include "space/hook/touch.inl"
 #include "space/hook/hid_mute.inl"
 #include "space/hook/worker.inl"
 }  // namespace

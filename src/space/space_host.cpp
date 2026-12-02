@@ -89,10 +89,15 @@ std::vector<AppView> Host::Apps() const {
       GetWindowTextW(h, t, 256);  // (another process's: its stored title, no message sent)
       view.windows.push_back({h, t});
     }
-    for (auto& p : a->procs)
-      if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
-          std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())
-        view.more.push_back(p->exe);
+    // What else it started (a game from Big Picture, a launcher's game): not
+    // its own programs, whose icon is the app's already (its shortcut's).
+    const std::wstring own = a->dir.empty() ? L"" : Lower(a->dir) + L"\\";
+    for (auto& p : a->procs) {
+      if (p->exe.empty() || !p->v.sh || !p->v.sh->mainHwnd) continue;
+      const std::wstring exe = Lower(p->exe);
+      if (exe == Lower(a->icon) || (!own.empty() && exe.rfind(own, 0) == 0)) continue;
+      if (std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end()) view.more.push_back(p->exe);
+    }
     if (a->window && !a->bigPicture && !a->steamGame) {
       // A splash (Google Earth's): no caption, not resizable, smaller than
       // most of the screen. (The launch screen stays until the program's

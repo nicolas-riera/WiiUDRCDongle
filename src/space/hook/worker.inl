@@ -187,6 +187,7 @@ void InstallHooks() {
   Hook(L"user32", "ChangeDisplaySettingsA", (void*)HkCdsA, &oCdsA);
   Hook(L"user32", "RegisterRawInputDevices", (void*)HkRegisterRawInputDevices, &oRegisterRawInputDevices);
   HookPointerFunctions();
+  HookTouchFunctions();
   Hook(L"user32", "TranslateMessage", (void*)HkTranslateMessage, &oTranslateMessage);
   HookVirtualPadReads();
   MH_EnableHook(MH_ALL_HOOKS);

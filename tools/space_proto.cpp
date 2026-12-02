@@ -184,6 +184,48 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(300);
     return 0;
   }
+  if (argc == 6 && !wcscmp(argv[1], L"--hold")) {  // --hold PID X Y MS: a finger kept still (moves resent, as the pad's)
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    const int x = _wtoi(argv[3]), y = _wtoi(argv[4]), ms = _wtoi(argv[5]);
+    v.Send({space::InputType::MouseMove, x, y});
+    v.Send({space::InputType::MouseDown, x, y});
+    for (int t = 0; t < ms; t += 16) {
+      Sleep(16);
+      v.Send({space::InputType::MouseMove, x, y});
+    }
+    v.Send({space::InputType::MouseUp, x, y});
+    Sleep(300);
+    return 0;
+  }
+  if (argc == 5 && !wcscmp(argv[1], L"--dtap")) {  // --dtap PID X Y: a double tap
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    const int x = _wtoi(argv[3]), y = _wtoi(argv[4]);
+    for (int k = 0; k < 2; ++k) {
+      v.Send({space::InputType::MouseMove, x + k, y});
+      v.Send({space::InputType::MouseDown, x + k, y});
+      Sleep(60);
+      v.Send({space::InputType::MouseUp, x + k, y});
+      Sleep(90);
+    }
+    Sleep(300);
+    return 0;
+  }
+  if (argc == 7 && !wcscmp(argv[1], L"--flick")) {  // --flick PID X1 Y1 X2 Y2: a quick drag (100 ms), lifted moving
+    space::SharedView v;
+    if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;
+    const int x1 = _wtoi(argv[3]), y1 = _wtoi(argv[4]), x2 = _wtoi(argv[5]), y2 = _wtoi(argv[6]);
+    v.Send({space::InputType::MouseMove, x1, y1});
+    v.Send({space::InputType::MouseDown, x1, y1});
+    for (int k = 1; k <= 6; ++k) {
+      Sleep(16);
+      v.Send({space::InputType::MouseMove, x1 + (x2 - x1) * k / 6, y1 + (y2 - y1) * k / 6});
+    }
+    v.Send({space::InputType::MouseUp, x2, y2});
+    Sleep(1500);
+    return 0;
+  }
   if (argc == 4 && !wcscmp(argv[1], L"--type")) {  // --type PID TEXT: keys for a hooked program
     space::SharedView v;
     if (!space::OpenShared(_wtoi(argv[2]), &v)) return 1;

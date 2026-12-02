@@ -14,7 +14,12 @@ HANDLE const kPadPointerDevice = (HANDLE)(uintptr_t)0x5AD0;
 POINTER_TOUCH_INFO g_ptr{};           // the next message's data
 std::atomic<bool> g_ptrQueried{false};  // the window asked about it
 std::atomic<bool> g_ptrDefault{false};  // ... or gave it to DefWindowProc
-std::map<HWND, bool> g_ptrWindows;    // window -> reads pointers (found on its first touch)
+// What a window does with them (found on its first touch): reads them only
+// (Chrome), or hands them to DefWindowProc (as Windows' then: touch input,
+// mouse messages; it may have read them first: Unity), or neither (a dialog's
+// DefDlgProc: the mouse messages, from the input thread).
+enum class PtrUse { Mouse, Reads, Default };
+std::map<HWND, PtrUse> g_ptrWindows;
 HWND g_ptrTarget = nullptr;           // the window being touched (it has the pointer until lifted)
 UINT32 g_ptrFrame = 0;
 
@@ -69,6 +74,8 @@ struct QueuedPointer {
   WPARAM w;
   LPARAM l;
   POINTER_TOUCH_INFO info;
+  LPARAM extra = 0;    // what GetMessageExtraInfo answers while it is handled (touch's mouse messages)
+  TOUCHINPUT touch{};  // WM_TOUCH: its one contact
 };
 std::map<LPARAM, QueuedPointer> g_ptrQueue;  // (under g_mu) by sequence number
 LPARAM g_ptrSeq = 0;
@@ -76,7 +83,21 @@ HANDLE g_ptrMarked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 std::atomic<LPARAM> g_ptrMarkedSeq{0};  // the last marker the window handled
 thread_local POINTER_TOUCH_INFO t_ptr{};
 thread_local bool t_ptrSet = false;
+thread_local TOUCHINPUT t_touch{};  // the WM_TOUCH being handled
 const POINTER_TOUCH_INFO& CurPtr() { return t_ptrSet ? t_ptr : g_ptr; }
+
+// Windows' own controls (the list box, dialogs...: their class procedure is
+// user32's, through ntdll) hand pointer messages to DefWindowProc inside
+// user32, never through its export: their touch is played as they take it.
+bool DefaultInsideUser32(HWND h) {
+  static const HMODULE user32 = GetModuleHandleW(L"user32.dll"), ntdll = GetModuleHandleW(L"ntdll.dll");
+  const auto proc = (LPCWSTR)GetClassLongPtrW(h, GCLP_WNDPROC);
+  HMODULE m = nullptr;
+  return proc &&
+         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, proc, &m) &&
+         (m == user32 || m == ntdll);
+}
+void PromotePadPointer(HWND h, UINT msg);  // (touch.inl)
 
 // (WH_GETMESSAGE, the window's thread)
 void TakePadPointer(MSG* m) {
@@ -99,9 +120,32 @@ void TakePadPointer(MSG* m) {
   }
   t_ptr = q.info;
   t_ptrSet = true;
+  t_touch = q.touch;
+  t_padExtra = q.extra;
+  // The buttons as they are while it is handled (GetKeyState).
+  switch (q.msg) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: SetKey(VK_LBUTTON, true); g_buttons |= MK_LBUTTON; break;
+    case WM_LBUTTONUP: SetKey(VK_LBUTTON, false); g_buttons &= ~MK_LBUTTON; break;
+    case WM_RBUTTONDOWN: SetKey(VK_RBUTTON, true); g_buttons |= MK_RBUTTON; break;
+    case WM_RBUTTONUP: SetKey(VK_RBUTTON, false); g_buttons &= ~MK_RBUTTON; break;
+  }
+  if (q.msg == WM_TOUCH) {
+    // (Windows does not dispatch a WM_TOUCH it did not make: its window
+    // procedure gets it as the message is taken, in its place)
+    const bool wide = IsWindowUnicode(m->hwnd) != FALSE;
+    const auto proc = (WNDPROC)(wide ? GetWindowLongPtrW(m->hwnd, GWLP_WNDPROC) : GetWindowLongPtrA(m->hwnd, GWLP_WNDPROC));
+    m->message = WM_NULL;
+    if (proc) wide ? CallWindowProcW(proc, m->hwnd, WM_TOUCH, q.w, q.l) : CallWindowProcA(proc, m->hwnd, WM_TOUCH, q.w, q.l);
+    t_padExtra = 0;
+    return;
+  }
   m->message = q.msg;
   m->wParam = q.w;
   m->lParam = q.l;
+  if (q.msg >= WM_POINTERUPDATE && q.msg <= WM_POINTERUP && DefaultInsideUser32(m->hwnd)) {
+    g_ptrDefault = true;
+    PromotePadPointer(m->hwnd, q.msg);
+  }
 }
 
 LPARAM QueuePadPointer(HWND target, UINT msg, LPARAM l) {
@@ -126,6 +170,21 @@ LPARAM QueuePadPointer(HWND target, UINT msg, LPARAM l) {
 }
 void SendPadPointer(HWND target, UINT msg, POINT s) { QueuePadPointer(target, msg, MAKELPARAM(s.x, s.y)); }
 
+// What Windows makes of the touch for a window (its mouse messages, WM_TOUCH):
+// queued the same way, in order with the rest.
+void QueuePadMessage(HWND target, UINT msg, WPARAM w, LPARAM l, LPARAM extra, const TOUCHINPUT* touch = nullptr) {
+  LPARAM seq;
+  {
+    std::lock_guard lk(g_mu);
+    if (g_ptrQueue.size() > 512) g_ptrQueue.clear();
+    seq = ++g_ptrSeq;
+    QueuedPointer& q = g_ptrQueue[seq];
+    q = {msg, w, l, {}, extra};
+    if (touch) q.touch = *touch;
+  }
+  PostMessageW(target, g_pointerMsg, 0x5350, seq);
+}
+
 // Waits until the window has handled what was queued for it (300 ms at
 // most: the pad's input thread waits meanwhile). A late marker of an earlier
 // wait does not count for this one.
@@ -142,44 +201,53 @@ bool PadPointerHandled(HWND target) {
 
 constexpr POINTER_FLAGS kInContact = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
 
-// The finger down on `target`: true if the window reads pointers (it has
-// the touch: no mouse message), false for the mouse messages.
+// The finger down on `target`: true if the window takes pointer messages
+// (it has the touch until lifted; what it hands to DefWindowProc becomes
+// Windows' touch input and mouse messages there, see touch.inl), false for
+// the mouse messages from here.
 bool PadPointerDown(HWND hit, POINT s) {
   if (g_ptrWindows.size() > 256) g_ptrWindows.clear();
   HWND target = hit;
   auto it = g_ptrWindows.find(target);
-  if (it != g_ptrWindows.end() && !it->second) return false;
+  if (it != g_ptrWindows.end() && it->second == PtrUse::Mouse) return false;
   SetPadPointer(target, s, POINTER_FLAG_NEW | kInContact, POINTER_CHANGE_NONE);
   SendPadPointer(target, WM_POINTERENTER, s);
   g_ptrQueried = false;
   g_ptrDefault = false;
   SetPadPointer(target, s, POINTER_FLAG_DOWN | kInContact, POINTER_CHANGE_FIRSTBUTTON_DOWN);
   SendPadPointer(target, WM_POINTERDOWN, s);
-  if (it == g_ptrWindows.end() && !PadPointerHandled(target)) {  // (busy: found out next time)
-    // The contact is closed at once (it comes after the down, whenever the
-    // window gets to it): never a finger left on the window, touching later
-    // on its own. This touch goes as the mouse.
-    if (Tracing()) HookLog("trace: window %p busy: pointers not found out", (void*)target);
-    SetPadPointer(target, s, POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP);
-    SendPadPointer(target, WM_POINTERUP, s);
-    SetPadPointer(target, s, POINTER_FLAG_NONE, POINTER_CHANGE_NONE);
-    SendPadPointer(target, WM_POINTERLEAVE, s);
-    g_ptrTarget = nullptr;
-    return false;
-  }
-  const bool reads = it != g_ptrWindows.end() || (g_ptrQueried && !g_ptrDefault);
-  if (it == g_ptrWindows.end()) {
-    g_ptrWindows[target] = reads;
-    if (Tracing())
-      HookLog("trace: window %p %s pointers (asked %d, default %d)", (void*)target, reads ? "reads" : "does not read",
-              (int)g_ptrQueried, (int)g_ptrDefault);
-  }
-  if (!reads) {  // (it never saw a touch: no leave)
-    g_ptrTarget = nullptr;
-    return false;
-  }
   g_ptrTarget = target;
-  return true;
+  if (it != g_ptrWindows.end()) return true;
+  if (!PadPointerHandled(target)) {  // (busy: found out next time; it gets them when it can)
+    if (Tracing()) HookLog("trace: window %p busy: pointers not found out", (void*)target);
+    return true;
+  }
+  const PtrUse use = g_ptrDefault ? PtrUse::Default : g_ptrQueried ? PtrUse::Reads : PtrUse::Mouse;
+  g_ptrWindows[target] = use;
+  if (Tracing())
+    HookLog("trace: window %p: pointers %s (asked %d, default %d)", (void*)target,
+            use == PtrUse::Reads ? "read" : use == PtrUse::Default ? "to DefWindowProc" : "ignored",
+            (int)g_ptrQueried, (int)g_ptrDefault);
+  if (use != PtrUse::Mouse) return true;
+  // It never handled them: the contact is closed, the mouse messages instead.
+  SetPadPointer(target, s, POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP);
+  SendPadPointer(target, WM_POINTERUP, s);
+  SetPadPointer(target, s, POINTER_FLAG_NONE, POINTER_CHANGE_NONE);
+  SendPadPointer(target, WM_POINTERLEAVE, s);
+  g_ptrTarget = nullptr;
+  return false;
+}
+
+// The window takes the touch (pointer messages), as found on an earlier touch.
+bool PadPointerWindow(HWND h) {
+  auto it = g_ptrWindows.find(h);
+  return it != g_ptrWindows.end() && it->second != PtrUse::Mouse;
+}
+
+// The window being touched reads the pointer only (Chrome): no mouse messages.
+bool PadPointerReadsOnly(HWND h) {
+  auto it = g_ptrWindows.find(h);
+  return it != g_ptrWindows.end() && it->second == PtrUse::Reads;
 }
 
 bool PadPointerMove(POINT s) {
@@ -380,19 +448,19 @@ BOOL WINAPI HkGetPointerDevices(UINT32* count, POINTER_DEVICE_INFO* devs) {
   return TRUE;
 }
 
-// A pointer message of the pad's that reached DefWindowProc: the window
-// does not read pointers (it gets the mouse messages instead).
+// A pointer message of the pad's that reached DefWindowProc: Windows' own
+// handling of it, played (touch.inl): WM_TOUCH, the mouse messages.
 bool PadPointerMessage(UINT m, WPARAM w) {
   return m >= WM_POINTERUPDATE && m <= WM_POINTERLEAVE && GET_POINTERID_WPARAM(w) == kPadPointerId;
 }
 using DefWindowProcFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
 DefWindowProcFn oDefWindowProcW, oDefWindowProcA;
 LRESULT WINAPI HkDefWindowProcW(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (PadPointerMessage(m, w)) return g_ptrDefault = true, 0;
+  if (PadPointerMessage(m, w)) return g_ptrDefault = true, PromotePadPointer(h, m), 0;
   return oDefWindowProcW(h, m, w, l);
 }
 LRESULT WINAPI HkDefWindowProcA(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (PadPointerMessage(m, w)) return g_ptrDefault = true, 0;
+  if (PadPointerMessage(m, w)) return g_ptrDefault = true, PromotePadPointer(h, m), 0;
   return oDefWindowProcA(h, m, w, l);
 }
 

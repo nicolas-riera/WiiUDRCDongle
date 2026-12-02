@@ -68,7 +68,7 @@ void Shell::DrawMenu(Canvas& c) {
       // The apps open, side by side (and what they started: a game from Big Picture).
       std::vector<std::wstring> icons;
       for (auto& run : spaceRuns_) {
-        icons.push_back(run.icon);
+        if (std::find(icons.begin(), icons.end(), run.icon) == icons.end()) icons.push_back(run.icon);
         for (auto& m : run.more)
           if (std::find(icons.begin(), icons.end(), m) == icons.end()) icons.push_back(m);
       }

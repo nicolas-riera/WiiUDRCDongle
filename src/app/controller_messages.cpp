@@ -247,6 +247,30 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
             float x = num() / video::kWidth, y = num() / video::kHeight;
             shell_->OnTouch(true, x, y);
             shell_->OnTouch(false, x, y);
+          } else if (c == "dtap") {  // dtap X Y: a double tap (80 ms apart)
+            float x = num() / video::kWidth, y = num() / video::kHeight;
+            for (int i = 0; i < 2; ++i) {
+              shell_->OnTouch(true, x, y);
+              Sleep(60);
+              shell_->OnTouch(false, x, y);
+              if (!i) Sleep(80);
+            }
+          } else if (c == "hold") {  // hold X Y MS: a finger kept still
+            float x = num() / video::kWidth, y = num() / video::kHeight;
+            int ms = (int)num();
+            shell_->OnTouch(true, x, y);
+            Sleep(std::clamp(ms, 0, 3000));
+            shell_->OnTouch(false, x, y);
+          } else if (c == "swipe") {  // swipe X1 Y1 X2 Y2: a finger dragged over 300 ms
+            float x1 = num() / video::kWidth, y1 = num() / video::kHeight;
+            float x2 = num() / video::kWidth, y2 = num() / video::kHeight;
+            shell_->OnTouch(true, x1, y1);
+            for (int i = 1; i <= 18; ++i) {
+              Sleep(16);
+              shell_->OnTouch(true, x1 + (x2 - x1) * i / 18, y1 + (y2 - y1) * i / 18);
+            }
+            Sleep(16);
+            shell_->OnTouch(false, x2, y2);
           } else if (c == "uvc" && diagShell_.size() >= 2 && dongle_) {  // uvc INDEX HEXVALUE
             int idx = atoi(diagShell_[0].c_str()), val = (int)strtol(diagShell_[1].c_str(), nullptr, 16);
             diagShell_.erase(diagShell_.begin(), diagShell_.begin() + 2);

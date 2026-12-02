@@ -177,6 +177,7 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM w, LPARAM l) {
   if (code == HC_ACTION && w == PM_REMOVE) {
     MSG* m = (MSG*)l;
     t_padCtx = m->hwnd && IsPad(m->hwnd);
+    t_padExtra = 0;  // (set again for the pad's touch messages)
     if (m->message == g_shownMsg && g_shownMsg && m->wParam == 0x5350) {
       PadShownNow(m->hwnd);
       m->message = WM_NULL;  // (ours: not for the program)
