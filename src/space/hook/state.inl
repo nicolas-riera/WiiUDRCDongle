@@ -32,6 +32,7 @@ struct Managed {
 std::vector<Managed> g_wins;
 HWND g_main = nullptr;
 std::set<HWND> g_pcShown;     // the program's visible top-level windows on the PC
+std::set<HWND> g_hosts;       // (g_mu) another program's pad windows holding ours (WebView2's page in the app's window)
 ULONGLONG g_foreignAt = 0;    // last WM_COPYDATA from another process (a launch forwarded from the PC)
 
 // Creation in progress on this thread (top-level windows, innermost last).

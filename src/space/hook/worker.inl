@@ -9,8 +9,15 @@
 void Reconcile() {
   space::Shared* sh = g_sh;
   if (!sh) return;
-  std::vector<HWND> shown, adopt;
+  std::vector<HWND> shown, adopt, contained;
   bool changed = false;
+  {
+    std::lock_guard l(g_mu);
+    for (auto& w : g_wins)
+      if (IsWindow(w.h) && !IsTopLevel(w.h)) contained.push_back(w.h);
+  }
+  // Put in another window behind our back (from another process).
+  for (HWND h : contained) LeftForParent(h, GetAncestor(h, GA_PARENT));
   {
     std::lock_guard l(g_mu);
     for (auto& w : g_wins) {

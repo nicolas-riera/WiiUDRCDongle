@@ -138,6 +138,7 @@ HWND Host::BestWindow(const App& app, std::vector<HWND>* popups) const {
     if (!p->v.sh || p->released) continue;
     HWND h = (HWND)(uintptr_t)p->v.sh->mainHwnd;
     if (!h || !IsWindow(h) || !IsWindowVisible(h)) continue;
+    if (GetAncestor(h, GA_ROOT) != h) continue;  // (inside another window: WebView2's page, not capturable alone)
     if (!best || p->started >= best->started) best = p.get();
   }
   if (!best) return nullptr;

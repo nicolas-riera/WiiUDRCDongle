@@ -163,6 +163,7 @@ BOOL WINAPI HkShowWindowAsync(HWND h, int cmd) {
 // window top-level, then puts it in its frame): no longer a window of its own.
 // Uncloaked (a cloaked child hides all it contains: OneNote's page stayed
 // blank) and its own extended style given back.
+void LeftForParent(HWND child, HWND parent);
 using NtSetParentFn = HWND(NTAPI*)(HWND, HWND);
 NtSetParentFn oNtSetParent;
 HWND NTAPI HkNtSetParent(HWND child, HWND parent) {
@@ -175,12 +176,35 @@ HWND NTAPI HkNtSetParent(HWND child, HWND parent) {
   }
   HWND r = oNtSetParent(child, parent);
   if (!r || !g_sh || !parent || parent == GetDesktopWindow() || parent == HWND_MESSAGE) return r;
+  LeftForParent(child, parent);
+  return r;
+}
+
+// A pad window put in another window (by this program, or by another one:
+// WebView2's page, created by its browser process, goes into the app's
+// window from the app's process): no longer a window of its own.
+void LeftForParent(HWND child, HWND parent) {
   DWORD ex;
   HWND next = nullptr;
+  bool place = false;
+  RECT placed{};
   {
     std::lock_guard l(g_mu);
     auto it = std::find_if(g_wins.begin(), g_wins.end(), [&](auto& w) { return w.h == child; });
-    if (it == g_wins.end()) return r;
+    if (it == g_wins.end()) return;
+    // In another program's window: that one is on the pad too (cloaked
+    // there): never reported hidden to us (Chromium stops drawing a page
+    // whose window it believes hidden: the app showed white).
+    DWORD pid = 0;
+    HWND root = GetAncestor(parent, GA_ROOT);
+    GetWindowThreadProcessId(root, &pid);
+    if (root && pid != GetCurrentProcessId()) g_hosts.insert(root);
+    // Put there by another program: the pad's geometry it got meanwhile
+    // (parked: 40 px into its holder, WebView2's page cut off) undone: its
+    // holder's whole client area, as WebView2's page is (what it believes
+    // of its place is the PC's, not its holder's).
+    // (moved below, out of the lock: its thread may be waiting for it)
+    if (pid != GetCurrentProcessId()) place = GetClientRect(parent, &placed) != FALSE;
     ex = it->origKnown ? it->origEx : ((DWORD)GetWindowLongW(child, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW);
     g_wins.erase(it);
     if (g_main == child) g_main = nullptr;
@@ -189,15 +213,35 @@ HWND NTAPI HkNtSetParent(HWND child, HWND parent) {
       next = g_main;
     }
   }
+  if (place) {
+    ++t_internal;
+    oSetWindowPos(child, nullptr, placed.left, placed.top, placed.right - placed.left, placed.bottom - placed.top,
+                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    --t_internal;
+    HookLog("hook: window %p given back its place %ld,%ld %ldx%ld in %p", (void*)child, placed.left, placed.top,
+            placed.right - placed.left, placed.bottom - placed.top, (void*)parent);
+  }
   BOOL off = FALSE;
   DwmSetWindowAttribute(child, DWMWA_CLOAK, &off, sizeof off);
   ++t_internal;
+  // Already a child (put there by another program): DWM uncloaks top-level
+  // windows only, and a cloaked child hides all it holds (WebView2's page
+  // stayed white). Top-level for a moment (still cloaked: never seen), to
+  // be uncloaked, then put back.
+  DWORD cloaked = 0;
+  if (SUCCEEDED(oDwmGetWindowAttribute(child, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && (cloaked & 1)) {
+    HWND holder = GetAncestor(child, GA_PARENT);
+    if (holder && holder != GetDesktopWindow() && oNtSetParent(child, nullptr)) {
+      DwmSetWindowAttribute(child, DWMWA_CLOAK, &off, sizeof off);
+      oNtSetParent(child, holder);
+      HookLog("hook: window %p uncloaked out of %p for a moment", (void*)child, (void*)holder);
+    }
+  }
   oNtSetWindowLongPtr(child, GWL_EXSTYLE, (LONG_PTR)ex, FALSE);
   --t_internal;
   HookLog("hook: window %p put in %p: no longer a pad window", (void*)child, (void*)parent);
   if (next) PostMessageW(next, g_shownMsg, 0x5350, 0);  // (its geometry, activation)
   PublishWindows();
-  return r;
 }
 
 HWND NTAPI HkNtCreateWindowEx(DWORD exStyle, void* cls, void* clsVer, void* name, DWORD style, int x, int y, int w,

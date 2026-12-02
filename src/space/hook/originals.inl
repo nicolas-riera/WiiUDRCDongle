@@ -17,6 +17,7 @@ decltype(&SetWindowPlacement) oSetWindowPlacement;
 decltype(&GetWindowPlacement) oGetWindowPlacement;
 decltype(&SetForegroundWindow) oNtSetForegroundWindow;
 decltype(&GetWindowRect) oGetWindowRect;
+decltype(&DwmGetWindowAttribute) oDwmGetWindowAttribute;
 decltype(&IsZoomed) oIsZoomed;
 decltype(&IsIconic) oIsIconic;
 decltype(&GetForegroundWindow) oGetForegroundWindow;
@@ -40,6 +41,12 @@ bool IsPad(HWND h) {  // a pad window of ours, or a child of one
   if (!h) return false;
   std::lock_guard l(g_mu);
   return Find(h) || Find(GetAncestor(h, GA_ROOT));
+}
+bool IsHost(HWND h) {  // another program's pad window holding one of ours
+  if (!h) return false;
+  std::lock_guard l(g_mu);
+  if (g_hosts.count(h) && !IsWindow(h)) g_hosts.erase(h);
+  return g_hosts.count(h) != 0;
 }
 
 // The program's view is the pad's: the message being handled is for a pad

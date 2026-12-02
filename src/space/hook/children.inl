@@ -247,13 +247,12 @@ BOOL WINAPI HkShellExecuteExW(SHELLEXECUTEINFOW* i) {
 // occlusion tracker walks the windows in z-order, and a pad window sits at the
 // bottom, under the PC's). For the program, its pad windows are not cloaked
 // and come first in that order.
-decltype(&DwmGetWindowAttribute) oDwmGetWindowAttribute;
 HRESULT WINAPI HkDwmGetWindowAttribute(HWND h, DWORD attr, PVOID pv, DWORD cb) {
   HRESULT hr = oDwmGetWindowAttribute(h, attr, pv, cb);
   // (a child of a pad window too: DWM reports it cloaked by inheritance, and
   // OneNote's page, Office's controls asked about their own child window)
   if (SUCCEEDED(hr) && attr == DWMWA_CLOAKED && pv && cb >= sizeof(DWORD) && g_sh && *(DWORD*)pv &&
-      (IsPad(h) || IsPad(GetAncestor(h, GA_ROOT))))
+      (IsPad(h) || IsPad(GetAncestor(h, GA_ROOT)) || IsHost(GetAncestor(h, GA_ROOT))))
     *(DWORD*)pv = 0;
   return hr;
 }
@@ -264,7 +263,7 @@ BOOL WINAPI HkEnumWindows(WNDENUMPROC proc, LPARAM lp) {
   oEnumWindows([](HWND h, LPARAM p) -> BOOL { ((std::vector<HWND>*)p)->push_back(h); return TRUE; }, (LPARAM)&all);
   {
     std::lock_guard l(g_mu);
-    std::stable_partition(all.begin(), all.end(), [](HWND h) { return Find(h) != nullptr; });
+    std::stable_partition(all.begin(), all.end(), [](HWND h) { return Find(h) != nullptr || g_hosts.count(h); });
   }
   for (HWND h : all)
     if (!proc(h, lp)) break;
