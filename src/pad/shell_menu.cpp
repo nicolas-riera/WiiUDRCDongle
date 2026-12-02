@@ -84,6 +84,7 @@ void Shell::DrawMenu(Canvas& c) {
       }
     } else {
       std::wstring detail = running_ == Mode::Duplicate ? (dupName_.empty() ? L"Écran du PC" : dupName_)
+                            : vpad_ && vpadKind_      ? L"Manette Xbox 360 branchée sur le PC"
                             : vpad_                   ? L"Manette Switch Pro branchée sur le PC"
                                                       : L"Manette virtuelle indisponible";
       c.Text(Ellipsize(c, detail, right - tx, 14), {tx, r.top + 48, right, r.top + 70}, 14, pal::kTextDim);

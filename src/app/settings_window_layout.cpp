@@ -254,9 +254,10 @@ void SettingsWindow::CardUsbIp(Canvas& c, D2D1_RECT_F r) {
   c.Text(L"Manette virtuelle (USB/IP)", {x0, y + 12, x1, y + 42}, 19, pal::kText, Align::Left, true);
   std::wstring u1 = s.usbipInstalled ? L"usbip-win2 " + s.usbipVersion + L" installé"
                                      : L"usbip-win2 n'est pas installé : il est nécessaire au mode manette.";
+  const std::wstring kind = ctl_.settings().virtualPad ? L"Manette Xbox 360" : L"Switch Pro Controller";
   std::wstring u2 = !s.vpadError.empty() ? L"Erreur : " + s.vpadError
-                    : s.vpadPlugged      ? L"Switch Pro Controller branchée (mode manette actif)"
-                                         : L"Switch Pro Controller branchée seulement en mode manette";
+                    : s.vpadPlugged      ? kind + L" branchée (mode manette actif)"
+                                         : kind + L" branchée seulement en mode manette";
   c.Text(u1, {x0, y + 44, x1 - 170, y + 68}, 14, s.usbipInstalled ? pal::kText : pal::kRed);
   c.Text(u2, {x0, y + 68, x1 - 170, y + 94}, 13, pal::kTextDim);
   buttons_.push_back({{x1 - 150, y + 40, x1, y + 76}, kUsbIp, s.usbipInstalled ? L"Réinstaller" : L"Installer", true,
