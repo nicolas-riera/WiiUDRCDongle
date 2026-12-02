@@ -59,6 +59,10 @@ bool Virt() {
   if (t_padCtx) return true;
   if (sh->mode != space::Mode::Full) return false;
   std::lock_guard l(g_mu);
+  // (only windows really on the PC now: one hidden or gone whose event was
+  // missed kept a game believing it was in the background — Sonic Racing
+  // CrossWorlds muted itself)
+  std::erase_if(g_pcShown, [](HWND h) { return !IsWindow(h) || !IsWindowVisible(h); });
   return g_pcShown.empty();
 }
 

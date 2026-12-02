@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <tuple>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -212,7 +213,7 @@ void AppVolume::Pass(bool finalPass) {
   UINT nd = 0;
   devs->GetCount(&nd);
   std::set<std::wstring> stillLow;  // identifiers of pad sessions kept down this pass
-  std::vector<std::pair<std::wstring, ComPtr<ISimpleAudioVolume>>> toRestore;
+  std::vector<std::tuple<std::wstring, ComPtr<ISimpleAudioVolume>, ComPtr<IChannelAudioVolume>>> toRestore;
   for (UINT d = 0; d < nd; ++d) {
     ComPtr<IMMDevice> dev;
     ComPtr<IAudioSessionManager2> mgr;
@@ -227,34 +228,61 @@ void AppVolume::Pass(bool finalPass) {
       ComPtr<IAudioSessionControl> ctl;
       ComPtr<IAudioSessionControl2> ctl2;
       ComPtr<ISimpleAudioVolume> vol;
-      if (FAILED(sessions->GetSession(i, &ctl)) || FAILED(ctl.As(&ctl2)) || FAILED(ctl.As(&vol))) continue;
+      ComPtr<IChannelAudioVolume> chans;
+      if (FAILED(sessions->GetSession(i, &ctl)) || FAILED(ctl.As(&ctl2)) || FAILED(ctl.As(&vol)) || FAILED(ctl.As(&chans)))
+        continue;
       DWORD pid = 0;
       ctl2->GetProcessId(&pid);
       LPWSTR raw = nullptr;
       if (FAILED(ctl2->GetSessionIdentifier(&raw)) || !raw) continue;
       const std::wstring id = raw;
       CoTaskMemFree(raw);
-      float v = 1;
-      vol->GetMasterVolume(&v);
+      // Its channels' volumes are turned down, not its volume: a program
+      // reading its session's volume sees its own (Sonic Racing CrossWorlds
+      // stopped making any sound at -100 dB). (A session turned down by an
+      // earlier version, its volume: put back.)
+      float master = 1;
+      vol->GetMasterVolume(&master);
+      UINT nc = 0;
+      chans->GetChannelCount(&nc);
+      float ch = 1;
+      if (nc) chans->GetChannelVolume(0, &ch);
+      const bool legacy = master <= 2e-5f;
       if (pid && pids.count(pid)) {
         stillLow.insert(id);
         if (!lowered_.count(id)) {
-          lowered_[id] = v;
-          Note(id, v);
-          Log(std::format("son des applis : programme {} baissé sur le PC (volume {:.2f})", pid, v));
+          lowered_[id] = legacy ? 1.f : ch;
+          Note(id, lowered_[id]);
+          Log(std::format("son des applis : programme {} baissé sur le PC (volume {:.2f})", pid, ch));
         }
-        // (again if the program set its own volume)
-        if (std::fabs(v - kLow) > kLow * 0.01f && FAILED(vol->SetMasterVolume(kLow, nullptr))) allLow = false;
+        if (legacy) vol->SetMasterVolume(lowered_[id], nullptr);
+        // (again if the program set its own)
+        bool low = nc > 0;
+        for (UINT c = 0; c < nc && low; ++c) {
+          float x = 1;
+          chans->GetChannelVolume(c, &x);
+          low = std::fabs(x - Low()) <= Low() * 0.01f;
+        }
+        if (!low) {
+          std::vector<float> all(nc, Low());
+          if (!nc || FAILED(chans->SetAllVolumes(nc, all.data(), nullptr))) allLow = false;
+        }
       } else if (lowered_.count(id)) {
-        toRestore.push_back({id, vol});
+        toRestore.push_back({id, vol, chans});
       }
     }
   }
   // Turned down before and no longer for the pad: put back (unless the same
   // program still plays for the pad from another process).
-  for (auto& [id, vol] : toRestore) {
+  for (auto& [id, vol, chans] : toRestore) {
     if (stillLow.count(id)) continue;
-    vol->SetMasterVolume(lowered_[id], nullptr);
+    float master = 1;
+    vol->GetMasterVolume(&master);
+    if (master <= 2e-5f) vol->SetMasterVolume(lowered_[id], nullptr);  // (an earlier version's)
+    UINT nc = 0;
+    chans->GetChannelCount(&nc);
+    std::vector<float> all(nc, lowered_[id] > 2e-5f ? lowered_[id] : 1.f);
+    if (nc) chans->SetAllVolumes(nc, all.data(), nullptr);
     Log(std::format("son des applis : volume rendu au PC ({:.2f}) pour {}", lowered_[id], Narrow(id).substr(0, 120)));
     Forget(id);
     lowered_.erase(id);

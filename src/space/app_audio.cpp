@@ -60,6 +60,10 @@ struct AppAudio::Capture {
   ComPtr<IAudioCaptureClient> cap;
   HANDLE event = nullptr;
   win::PcmFifo fifo;
+  // Its sound comes before its session's volume (Sonic Racing CrossWorlds:
+  // full level however low its session is turned): not brought up.
+  bool preVolume = false;
+  ULONGLONG loudSince = 0;  // (sound far above -100 dB since, without a break)
   ~Capture() {
     if (client) client->Stop();
     if (event) CloseHandle(event);
@@ -176,7 +180,7 @@ void AppAudio::Run() {
     for (auto& c : caps)
       if (c->event && c->cap) events.push_back(c->event);
     WaitForMultipleObjects((DWORD)std::min<size_t>(events.size(), MAXIMUM_WAIT_OBJECTS), events.data(), FALSE, 50);
-    const float gain = 1.f / AppVolume::kLow;
+    const float gain = 1.f / AppVolume::Low();
     // (until every session of theirs is down, their sound is not brought
     // up: a session at its normal volume would be 100 dB too loud)
     const bool confirmed = volume_.Confirmed();
@@ -190,14 +194,35 @@ void AppAudio::Run() {
         if (FAILED(c->cap->GetBuffer(&data, &got, &flags, nullptr, nullptr))) break;
         out.resize((size_t)got * 2);
         const float* f = (const float*)data;
+        float peak = 0;
+        if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT))
+          for (size_t i = 0; i < out.size(); ++i) peak = std::max(peak, std::fabs(f[i]));
+        // Its sound at a normal level for 2 s on end while its sessions are
+        // turned down: it comes before their volume (the PC does not play
+        // it; the pad gets it as it is). Sound at -100 dB in between: not.
+        if (!c->preVolume && peak > 0) {
+          const ULONGLONG now = GetTickCount64();
+          if (peak > 1e-2f) {
+            if (!c->loudSince) c->loudSince = now;
+            else if (now - c->loudSince > 2000) {
+              c->preVolume = true;
+              Log(std::format("son des applis : programme {} capté avant son volume (son à plein niveau malgré sa "
+                              "session baissée) : pas de gain", c->pid));
+            }
+          } else if (peak < 1e-3f) {
+            c->loudSince = 0;
+          }
+        }
+        const float g = c->preVolume ? 1.f : gain;
         // Last guard: a packet far above full scale once brought up was not
         // turned down (a program that set its own volume back): silence.
-        bool loud = false;
-        for (size_t i = 0; i < out.size() && !loud; ++i) loud = std::fabs(f[i]) * gain > 4.f;
-        const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !confirmed || loud;
+        const bool loud = peak * g > 4.f;
+        // (while it may be: nothing, not its quieter packets brought up into noise)
+        const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || (!confirmed && !c->preVolume) || loud ||
+                            (c->loudSince && !c->preVolume);
         if (loud) volume_.SessionCreated();  // (turned down again at once)
         for (size_t i = 0; i < out.size(); ++i)
-          out[i] = silent ? 0 : (int16_t)std::clamp((int)std::lround(f[i] * gain * 32767.f), -32768, 32767);
+          out[i] = silent ? 0 : (int16_t)std::clamp((int)std::lround(f[i] * g * 32767.f), -32768, 32767);
         c->cap->ReleaseBuffer(got);
         c->fifo.Push(out.data(), got);
       }

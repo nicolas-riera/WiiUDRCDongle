@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -21,7 +22,16 @@ namespace space {
 class AppVolume {
  public:
   using Logger = std::function<void(const std::string&)>;
-  static constexpr float kLow = 1e-5f;  // -100 dB
+  // -100 dB; DRC_APP_LOW=<gain> (diagnostics) another level (1: the PC plays
+  // them as they are).
+  static float Low() {
+    static const float v = [] {
+      char s[32] = {};
+      const float f = GetEnvironmentVariableA("DRC_APP_LOW", s, sizeof s) ? (float)atof(s) : 0.f;
+      return f > 0 && f <= 1 ? f : 1e-5f;
+    }();
+    return v;
+  }
   explicit AppVolume(Logger log);
   ~AppVolume() { Stop(); }
   void Stop();  // every session put back (once)
