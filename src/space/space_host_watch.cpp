@@ -159,6 +159,21 @@ void Host::Watch() {
             Log(std::format("space: Steam started pid {} for {} (from Big Picture)", cpid, Narrow(game->name)));
             game->procs.push_back(std::move(p));
           } else {
+            // A Steam game on the pad: only programs from its folder are its
+            // own (SteamVR started from the PC's Steam meanwhile went to the
+            // pad): any other is left to the PC.
+            if (target->steamGame && target->dir.empty() && !p->exe.empty()) target->dir = GameDir(p->exe);
+            const std::wstring dir = Lower(target->dir);
+            // (SteamVR's programs never: started by Steam Link or the PC's VR)
+            const bool vr = Lower(p->exe).find(L"\\steamapps\\common\\steamvr\\") != std::wstring::npos;
+            if (vr || (target->steamGame && !dir.empty() && !p->exe.empty() && Lower(p->exe).rfind(dir + L"\\", 0) != 0)) {
+              p->v.Send({InputType::Detach});
+              Log(std::format("space: Steam started {} (pid {}), not {}'s: left to the PC", Narrow(p->exe), cpid,
+                              Narrow(target->name)));
+              p->v.Close();
+              CloseHandle(p->h);
+              continue;
+            }
             Log(std::format("space: Steam started pid {} for {}", cpid, Narrow(target->name)));
             target->procs.push_back(std::move(p));
           }

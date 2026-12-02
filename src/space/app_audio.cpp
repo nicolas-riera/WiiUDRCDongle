@@ -63,7 +63,16 @@ struct AppAudio::Capture {
   // Its sound comes before its session's volume (Sonic Racing CrossWorlds:
   // full level however low its session is turned): not brought up.
   bool preVolume = false;
-  ULONGLONG loudSince = 0;  // (sound far above -100 dB since, without a break)
+  // Its sound at -100 dB seen (real sound, above a program's own noise
+  // floor brought up: Sonic's, -132 dB, was static): brought up from then
+  // on; until then (or until known to come before its volume) only its
+  // packets of real sound are.
+  bool postVolume = false;
+  // Seconds of sound far above -100 dB / of real sound at -100 dB, leaking
+  // away at 0.2 a second (a session's first moments before it is turned
+  // down stay well under 1).
+  float loudScore = 0, quietScore = 0;
+  ULONGLONG scoreAt = 0;
   ~Capture() {
     if (client) client->Stop();
     if (event) CloseHandle(event);
@@ -200,17 +209,22 @@ void AppAudio::Run() {
         // Its sound at a normal level for 2 s on end while its sessions are
         // turned down: it comes before their volume (the PC does not play
         // it; the pad gets it as it is). Sound at -100 dB in between: not.
-        if (!c->preVolume && peak > 0) {
+        constexpr float kReal = 5e-7f;  // (-126 dB: real sound turned down by 100 dB)
+        if (!c->preVolume) {
           const ULONGLONG now = GetTickCount64();
-          if (peak > 1e-2f) {
-            if (!c->loudSince) c->loudSince = now;
-            else if (now - c->loudSince > 2000) {
-              c->preVolume = true;
-              Log(std::format("son des applis : programme {} capté avant son volume (son à plein niveau malgré sa "
-                              "session baissée) : pas de gain", c->pid));
-            }
-          } else if (peak < 1e-3f) {
-            c->loudSince = 0;
+          if (c->scoreAt) {
+            const float leak = (now - c->scoreAt) * 0.0002f;
+            c->loudScore = std::max(0.f, c->loudScore - leak);
+            c->quietScore = std::max(0.f, c->quietScore - leak);
+          }
+          c->scoreAt = now;
+          if (peak > 1e-2f) c->loudScore += got / 48000.f;
+          else if (peak > kReal && confirmed) c->quietScore += got / 48000.f;
+          if (!c->postVolume && c->quietScore > 0.5f && c->loudScore == 0) c->postVolume = true;
+          if (c->loudScore > 1.f) {
+            c->preVolume = true;
+            Log(std::format("son des applis : programme {} capté avant son volume (son à plein niveau malgré sa "
+                            "session baissée) : pas de gain", c->pid));
           }
         }
         const float g = c->preVolume ? 1.f : gain;
@@ -219,7 +233,8 @@ void AppAudio::Run() {
         const bool loud = peak * g > 4.f;
         // (while it may be: nothing, not its quieter packets brought up into noise)
         const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || (!confirmed && !c->preVolume) || loud ||
-                            (c->loudSince && !c->preVolume);
+                            (c->loudScore > 0 && !c->preVolume) ||
+                            (!c->preVolume && !c->postVolume && peak <= kReal);
         if (loud) volume_.SessionCreated();  // (turned down again at once)
         for (size_t i = 0; i < out.size(); ++i)
           out[i] = silent ? 0 : (int16_t)std::clamp((int)std::lround(f[i] * g * 32767.f), -32768, 32767);

@@ -68,7 +68,22 @@ void Shell::Activate(int id) {
     const uint64_t win = r->windows[i].id;
     const D2D1_RECT_F card = WinCard(i, std::min<int>((int)r->windows.size(), 6));
     const bool same = win == r->shownWin && app == spaceApp_;
-    host_.sound(same ? Sfx::HomeClose : Sfx::DecideApp);
+    if (same) {  // (the one already shown: the picker just closes, as the screen picker)
+      BeginPopupClose(true);
+      winPick_ = 0;
+      winThumbs_.clear();
+      focus_ = overlayFocus_;
+      if (mode_ == Mode::Menu) {
+        Activate(kRunResume);
+      } else if (mode_ == Mode::Space && spacePicking_) {
+        SpaceSwitchTo(app);
+      } else {
+        host_.sound(Sfx::HomeClose);
+        Render();
+      }
+      return;
+    }
+    host_.sound(Sfx::DecideApp);
     Snapshot(zoomBg_);  // (the picker as last drawn)
     winPick_ = 0;
     winThumbs_.clear();

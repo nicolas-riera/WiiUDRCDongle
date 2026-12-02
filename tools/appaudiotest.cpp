@@ -21,7 +21,7 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring dir = self;
   dir = dir.substr(0, dir.find_last_of(L'\\'));
   std::wstring exe = tree ? std::wstring(self) : dir + L"\\apltest.exe";
-  std::wstring cmd = L"\"" + exe + (tree ? L"\" --parent" : L"\" --tone control");
+  std::wstring cmd = L"\"" + exe + (tree ? L"\" --parent" : L"\" --tone control late");
   STARTUPINFOW si{sizeof si};
   PROCESS_INFORMATION pi{};
   if (parent) {  // (the silent parent: starts the player, waits for it)
@@ -44,7 +44,7 @@ int wmain(int argc, wchar_t** argv) {
         }
       Sleep(6);
     }
-    printf("pad mix: peak %d (tone ~16), first sound at %d ms\n", peak, firstAt);
+    printf("pad mix: peak %d (tone ~6553), first sound at %d ms\n", peak, firstAt);
     audio.Stop();
   }
   WaitForSingleObject(pi.hProcess, 3000);

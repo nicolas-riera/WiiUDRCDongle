@@ -47,7 +47,11 @@ int Tone() {
   } else {
     vol->SetMute(FALSE, nullptr);
   }
-  const float amp = control ? 0.0005f : 0.05f;
+  // (--tone control late: silence for 400 ms, the session's time to be turned
+  // down by the Second espace, then -14 dB: -114 dB on the PC)
+  const bool late = wcsstr(GetCommandLineW(), L"late") != nullptr;
+  const float amp = late ? 0.2f : control ? 0.0005f : 0.05f;
+  const ULONGLONG toneAt = GetTickCount64() + (late ? 400 : 0);
   UINT32 frames = 0;
   client->GetBufferSize(&frames);
   const int ch = fmt->nChannels;
@@ -65,7 +69,8 @@ int Tone() {
       if (SUCCEEDED(render->GetBuffer(n, &data))) {
         float* f = (float*)data;
         for (UINT32 i = 0; i < n; ++i, phase += step)
-          for (int c = 0; c < ch; ++c) f[i * ch + c] = amp * (float)sin(phase);  // (very low: even unmuted, barely heard)
+          for (int c = 0; c < ch; ++c)
+            f[i * ch + c] = GetTickCount64() < toneAt ? 0.f : amp * (float)sin(phase);  // (very low: even unmuted, barely heard)
         render->ReleaseBuffer(n, 0);
       }
     }
