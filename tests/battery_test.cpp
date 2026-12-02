@@ -10,6 +10,7 @@
 //     readings (from what that battery.ini had learned).
 #include "battery/battery.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -321,6 +322,40 @@ void Worn() {
     std::string l, lastLine;
     while (std::getline(f, l)) lastLine = l;
     CHECK(!lastLine.empty() && lastLine.back() == 'H', "the heavy session was not flagged: %s", lastLine.c_str());
+  }
+  // The model off for this use (a dim screen drains less than learned, the
+  // real case of 2026-12-02: 5 min left shown, the curve saying 20): the
+  // time left must follow what the charge does, once it was followed a while.
+  {
+    sim.tr.w[0] /= 1.8;
+    for (double k : {0.7, 1.35}) {
+      sim.Charge(200, &gotFull);
+      sim.Charge(3, &gotFull);
+      sim.tr.w[0] *= k;
+      int lastP = -1, maxP = 0;
+      bool mono2 = true;
+      std::vector<int> lefts;
+      const int64_t t0 = sim.t;
+      std::vector<std::array<double, 4>> rows;  // truth, shown, filter, rate
+      while (!sim.off) {
+        auto v = sim.Battery(1, 2, 0.05, true, &lastP, &mono2, &maxP);
+        lefts.push_back(v.minutesLeft);
+        rows.push_back({sim.soc, (double)v.pct, sim.bt.model().soc(), 0});
+      }
+      if (getenv("BT_OFF"))
+        for (size_t i = 0; i < rows.size(); i += 5)
+          printf("    +%3zu min: truth %5.1f shown %3.0f filter %5.1f left %3d (really %.0f)\n", i + 1, rows[i][0],
+                 rows[i][1], rows[i][2], lefts[i], (sim.t - t0) / 60.0 - (i + 1));
+      const double lasted = (sim.t - t0) / 60.0;
+      double le = 0;
+      int ln = 0;
+      for (size_t i = 25; i < lefts.size(); ++i)
+        if (lefts[i] >= 0) le += std::abs(lefts[i] - (lasted - (i + 1))), ++ln;
+      printf("model off (drain x%.2f): lasted %.0f min, time left off by %.1f min on average after 25 min\n", k,
+             lasted, le / std::max(1, ln));
+      sim.tr.w[0] /= k;
+    }
+    sim.tr.w[0] *= 1.8;
   }
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);

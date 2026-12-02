@@ -49,6 +49,11 @@ constexpr double kChargeDrainShare = 0.5;
 // tops up (the pad says charging again after ~50 s).
 constexpr int kChargeDoneMinS = 600;
 
+// How fast the charge went lately (diagnostics, battery.csv): over this
+// window, once it covers kSeenMinMin minutes.
+constexpr int64_t kSeenWindowS = 15 * 60;
+constexpr double kSeenMinMin = 5;
+
 inline int64_t Now() { return (int64_t)time(nullptr); }
 
 // Charge each 3-bit level proves at least (it moves with the voltage under

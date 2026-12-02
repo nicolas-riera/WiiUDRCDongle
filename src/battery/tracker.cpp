@@ -74,7 +74,13 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
         if (chargePct_ < 0 && lastState_ == PowerState::Battery && lastPct_ >= 0 && now - lastT_ < 12 * 3600)
           chargePct_ = lastPct_;
         // The charger topping up a charge the pad finished: still full.
-        if (chargeDoneT_ && prev != PowerState::Battery) chargePct_ = 100;
+        // (only while it stayed plugged in: a charge finished long ago, the
+        // pad used elsewhere since and plugged in empty, showed 100 % and a
+        // few minutes to full)
+        const bool stillPlugged =
+            prev == PowerState::Full || (prev == PowerState::Unknown && lastState_ != PowerState::Battery &&
+                                         lastT_ && now - lastT_ < 600);
+        if (chargeDoneT_ && stillPlugged) chargePct_ = 100;
         else chargeDoneT_ = 0;
         chargeEst_ = chargePct_;
         chargeDrain_ = chargeMin_ = 0;
@@ -144,6 +150,7 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev) {
   vibPeak_ = 0;
   minRaw_ = 0;
   minutesLeft_ = -1;
+  socTrail_.clear();
   recent_ = usual_;
   cycle_.clear();
   cycleDrain_ = 0;
@@ -286,9 +293,14 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   // cut it: the motor's bursts sag the voltage while they last, so with
   // vibration lately the cut-off is taken with the motor running. Smoothed
   // over a couple of minutes so it does not jump with each burst.
+  // (Drawing the rate towards how fast the charge went lately made it worse
+  // in the simulator, the model off by 30 % included: the filter's charge
+  // lags the truth, then catches up at a level edge. battery.csv now keeps
+  // the time left, the cut-off and that rate, to look into real cases.)
   Features peak = recent_;
   peak[kVibration] = std::max(peak[kVibration], vibPeak_);
-  const double m = std::max(0.0, pct_ - CutSoc(model_.Rate(peak))) / rate;
+  cutShown_ = std::max(0.0, CutSoc(model_.Rate(peak)));
+  const double m = std::max(0.0, pct_ - cutShown_) / rate;
   const double el = leftT_ ? std::max(0.0, (now - leftT_) / 60.0) : 0;
   leftT_ = now;
   if (minutesLeft_ < 0) {
@@ -368,6 +380,9 @@ void BatteryTracker::Step(int64_t now) {
   // What past discharges showed this state and this level to be worth.
   if (relaxed) UseLearnedStates(atUsual, model_.Rate(x) - model_.Rate(usual_));
 
+  if (relaxed) socTrail_.push_back({now, model_.soc()});  // (inflated after a charge: corrected up, not a rate)
+  while (!socTrail_.empty() && now - socTrail_.front().first > kSeenWindowS) socTrail_.erase(socTrail_.begin());
+
   // A confirmed full charge calibrates the top of the curve: once the
   // inflation is gone, the reading at the modelled charge (still ~85 %).
   if (sessFromFull_ && !fullLearned_ && since >= 900 && model_.soc() >= 75) {
@@ -375,6 +390,26 @@ void BatteryTracker::Step(int64_t now) {
     fullLearned_ = true;
     Save();
   }
+}
+
+// The slope of the charge over the last minutes (least squares), once it
+// covers a few of them; -1 before (or the charge going up: a correction).
+double BatteryTracker::ObservedRate(int64_t now, double* spanMin) const {
+  *spanMin = 0;
+  if (socTrail_.size() < 6) return -1;
+  const double t0 = (double)socTrail_.front().first;
+  *spanMin = ((double)socTrail_.back().first - t0) / 60;
+  if (*spanMin < kSeenMinMin || now - socTrail_.back().first > 120) return -1;
+  double st = 0, ss = 0, stt = 0, sts = 0;
+  const double n = (double)socTrail_.size();
+  for (auto& [t, s] : socTrail_) {
+    const double x = (t - t0) / 60.0;
+    st += x, ss += s, stt += x * x, sts += x * s;
+  }
+  const double den = n * stt - st * st;
+  if (den <= 0) return -1;
+  const double slope = (n * sts - st * ss) / den;  // % per minute (negative: going down)
+  return -slope > 0.01 ? -slope : -1;
 }
 
 void BatteryTracker::CloseSession(int64_t endT, char reason) {

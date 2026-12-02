@@ -179,6 +179,11 @@ class BatteryTracker {
   double cusumUp_ = 0, cusumDown_ = 0;  // change detection on the voltage innovations
   double minutesLeft_ = -1;       // smoothed
   int64_t leftT_ = 0;
+  double cutShown_ = 0;           // (diagnostics: the cut-off the time left was taken down to)
+  // The charge after each filter step (voltage and level corrections in):
+  // how fast it really went lately, against what the load predicts.
+  std::vector<std::pair<int64_t, double>> socTrail_;
+  double ObservedRate(int64_t now, double* spanMin) const;  // % per minute, -1 not enough
   double seedRate_ = 0;           // older single drain figure, migrated once
   // A discharge from a confirmed full charge: (drain so far, reading at the
   // usual load) along it, to learn the curve if it runs to the shut-down.

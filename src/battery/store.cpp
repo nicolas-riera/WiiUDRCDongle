@@ -51,10 +51,15 @@ void BatteryTracker::Record(int64_t now, bool force) {
   recX_ = {};
   recS_ = 0;
   if (FILE* f = _wfopen(csv_.c_str(), L"ab")) {
-    fprintf(f, "%lld,%d,%c,%d,%d,%d,%.2f,%.3f,%d,%.3f\n", (long long)p.t, p.pct, StateChar(p.state),
+    // (then the time left shown, the cut-off it went down to, the rate seen:
+    // to look into the estimate later)
+    double span = 0;
+    const double seen = state_ == PowerState::Battery ? ObservedRate(now, &span) : -1;
+    fprintf(f, "%lld,%d,%c,%d,%d,%d,%.2f,%.3f,%d,%.3f,%d,%.1f,%.3f\n", (long long)p.t, p.pct, StateChar(p.state),
             (int)std::lround(rawEma_ * 10), (int)level_,
             state_ == PowerState::Battery && modelOn_ ? (int)std::lround(model_.soc() * 10) : -1, x[kScreen],
-            x[kVibration], (int)std::lround(x[kCamera]), x[kSpeaker]);
+            x[kVibration], (int)std::lround(x[kCamera]), x[kSpeaker],
+            state_ == PowerState::Battery ? (int)std::lround(minutesLeft_) : -1, cutShown_, seen);
     fclose(f);
   }
   Save();
