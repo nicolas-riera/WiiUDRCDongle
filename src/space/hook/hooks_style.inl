@@ -76,11 +76,33 @@ BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
 // pad's size: with its believed place and size (Chrome maximized), the pad
 // window, first in z-order for it, covered the PC's Chrome window, which
 // Chrome then stopped drawing.
+// A window sized to the pad has the pad's size for real: its believed place,
+// with that size (what it would get on a screen that small). Its believed
+// size (the PC's screen, maximized or fullscreen) with a client area of the
+// pad's made Qt lay its window out for the PC's screen: Eden running a game
+// fullscreen drew its picture 1920x1032 in an 854x480 window, cut off.
 BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
   if (g_sh && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
       *r = VirtScreenRect(*m);
+      if (PadSized(h)) {
+        RECT real;
+        oGetWindowRect(h, &real);
+        // Maximized or fullscreen (borderless): where it really is too. Qt
+        // takes its frame margins from this rect and the client area's real
+        // place (ClientToScreen): with the believed place it laid Eden's
+        // game out 870x519 in the 854x480 window, cut off. (Its normal
+        // placement, what it saves, stays the believed one.)
+        const bool full = m->virt.showCmd == SW_SHOWMAXIMIZED ||
+                          !(GetWindowLongW(h, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME));
+        if (full) *r = real;
+        else r->right = r->left + (real.right - real.left), r->bottom = r->top + (real.bottom - real.top);
+        static int traced = 0;
+        if (Tracing() && traced < 400 && ++traced)
+          HookLog("trace: geometry: GetWindowRect %p -> %ld,%ld %ldx%ld%s", (void*)h, r->left, r->top, r->right - r->left,
+                  r->bottom - r->top, full ? " (real)" : "");
+      }
       return TRUE;
     }
   }

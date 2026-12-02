@@ -69,6 +69,21 @@ LRESULT CALLBACK MainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWOR
     PadShownNow(h);
     return 0;
   }
+  if (m == WM_SIZE) {
+    std::lock_guard lk(g_mu);
+    if (Managed* mm = Find(h)) mm->sizeSeen = l;
+  }
+  if (Tracing() && (m == WM_SIZE || m == WM_WINDOWPOSCHANGED || m == WM_GETMINMAXINFO || m == WM_NCCALCSIZE ||
+                     m == WM_DPICHANGED || m == WM_STYLECHANGED)) {
+    if (m == WM_WINDOWPOSCHANGED) {
+      const WINDOWPOS* p = (const WINDOWPOS*)l;
+      HookLog("trace: geometry: %p WM_WINDOWPOSCHANGED %d,%d %dx%d flags %#x", (void*)h, p->x, p->y, p->cx, p->cy, p->flags);
+    } else if (m == WM_SIZE) {
+      HookLog("trace: geometry: %p WM_SIZE %u %ux%u", (void*)h, (unsigned)w, LOWORD(l), HIWORD(l));
+    } else {
+      HookLog("trace: geometry: %p message %#x", (void*)h, m);
+    }
+  }
   switch (m) {
     case WM_ACTIVATEAPP:
       if (!w) return 0;  // fake focus: never deactivated

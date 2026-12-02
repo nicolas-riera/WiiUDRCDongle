@@ -30,6 +30,7 @@ struct Managed {
   bool activated = false;  // the activation messages were sent
   bool ownSize = false;    // refuses the pad's size (a fullscreen game): kept at its own, only moved
   LONG refusedW = 0, refusedH = 0;  // the size it kept when last refusing
+  LPARAM sizeSeen = -1;    // the client size its last WM_SIZE told it
 };
 std::vector<Managed> g_wins;
 HWND g_main = nullptr;

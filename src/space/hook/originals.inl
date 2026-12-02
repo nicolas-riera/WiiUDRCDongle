@@ -213,6 +213,27 @@ void ApplyPadGeometry(HWND h) {
       oSetWindowPos(h, HWND_BOTTOM, sh->parkX - dx, sh->parkY - dy, 0, 0,
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE);
     }
+    // Its size as it last heard it, if no longer its client area's: told
+    // again. (Going fullscreen, Qt drops its frame first: told 870x519, the
+    // frame's size, it missed the change to the pad's 854x480, Windows seeing
+    // the client area unchanged then; Eden laid its game out 870x519, the
+    // picture's top behind a black band, its bottom cut off.)
+    GetClientRect(h, &cr);
+    const LPARAM now = MAKELPARAM(cr.right, cr.bottom);
+    LPARAM seen = -1;
+    WPARAM kind = SIZE_RESTORED;
+    {
+      std::lock_guard l(g_mu);
+      if (Managed* m = Find(h)) {
+        seen = m->sizeSeen;
+        if (m->virtValid && m->virt.showCmd == SW_SHOWMAXIMIZED) kind = SIZE_MAXIMIZED;
+      }
+    }
+    if (seen != -1 && seen != now) {
+      HookLog("hook: window %p told its size %ldx%ld again (it had %dx%d)", (void*)h, cr.right, cr.bottom,
+              LOWORD(seen), HIWORD(seen));
+      SendMessageTimeoutW(h, WM_SIZE, kind, now, SMTO_ABORTIFHUNG, 1000, nullptr);
+    }
   }
   --t_internal;
 }

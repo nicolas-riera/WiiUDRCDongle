@@ -29,6 +29,8 @@ void KeptAsWas(HWND h, bool visible) {
 
 BOOL WINAPI HkSetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UINT f) {
   if (!g_sh || t_internal) return oSetWindowPos(h, after, x, y, cx, cy, f);
+  if (Tracing() && !(f & SWP_NOSIZE) && (IsPad(h) || IsPad(GetAncestor(h, GA_ROOT))))
+    HookLog("trace: geometry: SetWindowPos %p%s %d,%d %dx%d flags %#x", (void*)h, IsPad(h) ? "" : " (child)", x, y, cx, cy, f);
   if (f & SWP_SHOWWINDOW) MaybeClaimOnShow(h);
   std::unique_lock l(g_mu);
   Managed* m = MainManaged(h);

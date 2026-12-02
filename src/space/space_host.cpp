@@ -8,12 +8,17 @@ Host::Host(Logger log, std::filesystem::path stateFile)
     : statePath_(std::move(stateFile)), log_(std::move(log)), cap_(log_) {
   wchar_t self[MAX_PATH];
   GetModuleFileNameW(nullptr, self, MAX_PATH);
-  std::wstring built = fs::path(self).parent_path().wstring() + L"\\space_hook.dll";
-  dll_ = StageDll(built);
+  built_ = fs::path(self).parent_path().wstring() + L"\\space_hook.dll";
   wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   RestoreState();
   watch_ = std::thread(&Host::Watch, this);
   thumbs_ = std::thread(&Host::ThumbLoop, this);
+}
+
+std::wstring Host::Dll() const {
+  static std::mutex mu;  // (one copy at a time)
+  std::lock_guard l(mu);
+  return StageDll(built_);
 }
 
 Host::~Host() {
@@ -62,7 +67,7 @@ Shared Host::Defaults() const {
   s.parkX = mi.rcMonitor.left + 40;
   s.parkY = mi.rcMonitor.top + 40;
   s.pcForeground = (uint64_t)(uintptr_t)GetForegroundWindow();
-  wcsncpy_s(s.hookPath, dll_.c_str(), _TRUNCATE);
+  wcsncpy_s(s.hookPath, Dll().c_str(), _TRUNCATE);
   return s;
 }
 

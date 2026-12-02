@@ -198,7 +198,10 @@ class Host {
   }
 
   Logger log_;
-  std::wstring dll_;
+  // The hook module, staged anew from the build next to the exe at each use:
+  // a module rebuilt while the app runs goes to the next program started.
+  std::wstring Dll() const;
+  std::wstring built_;
   mutable std::mutex mu_;
   ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
   std::atomic<bool> controllerWanted_{false};

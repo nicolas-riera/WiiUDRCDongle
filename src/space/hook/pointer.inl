@@ -210,6 +210,18 @@ bool PadPointerDown(HWND hit, POINT s) {
   HWND target = hit;
   auto it = g_ptrWindows.find(target);
   if (it != g_ptrWindows.end() && it->second == PtrUse::Mouse) return false;
+  if (Tracing()) {
+    HWND root = GetAncestor(target, GA_ROOT);
+    RECT real{}, virt{};
+    oGetWindowRect(root, &real);
+    {
+      std::lock_guard l(g_mu);
+      if (Managed* m = Find(root); m && m->virtValid) virt = VirtScreenRect(*m);
+    }
+    HookLog("trace: touch at %ld,%ld: window really at %ld,%ld %ldx%ld, believed at %ld,%ld %ldx%ld", s.x, s.y, real.left,
+            real.top, real.right - real.left, real.bottom - real.top, virt.left, virt.top, virt.right - virt.left,
+            virt.bottom - virt.top);
+  }
   SetPadPointer(target, s, POINTER_FLAG_NEW | kInContact, POINTER_CHANGE_NONE);
   SendPadPointer(target, WM_POINTERENTER, s);
   g_ptrQueried = false;

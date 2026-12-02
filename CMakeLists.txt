@@ -215,6 +215,8 @@ target_link_libraries(space_proto PRIVATE d3d11 dxgi dwmapi windowsapp shell32)
 add_dependencies(space_proto space_hook)
 add_executable(touchtest WIN32 tools/touchtest.cpp)  # (touch test window, with space_proto)
 target_link_libraries(touchtest PRIVATE user32 shell32)
+add_executable(resizetest WIN32 tools/resizetest.cpp)  # (window resizing itself, with space_proto)
+target_link_libraries(resizetest PRIVATE user32 gdi32 shell32)
 add_dependencies(WiiUDRCDongle space_hook)  # (built next to the exe)
 
 # Stick calibration checks (no hardware).

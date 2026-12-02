@@ -87,7 +87,7 @@ bool Host::StartProc(App& app, const std::wstring& exe, const std::wstring& args
   init.mode = Mode::Full;
   init.adoptChildren = 1;
   std::wstring e;
-  if (!CreateShared(pi.dwProcessId, &init, &p->v) || !Inject(pi.hProcess, dll_.c_str(), p->v.sh, 10000, &e)) {
+  if (!CreateShared(pi.dwProcessId, &init, &p->v) || !Inject(pi.hProcess, Dll().c_str(), p->v.sh, 10000, &e)) {
     Log("space: injection failed: " + Narrow(e));
     TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hThread);
@@ -110,13 +110,13 @@ bool Host::AttachProc(App& app, DWORD pid, const Shared& init, std::wstring* err
   p->claim = true;
   p->started = GetTickCount64();
   std::wstring e, reuse;
-  if (p->h && !UsableModule(p->h, dll_, &reuse)) {
+  if (p->h && !UsableModule(p->h, Dll(), &reuse)) {
     Log(std::format("space: pid {} has an earlier version's module", pid));
     CloseHandle(p->h);
     if (err) *err = L"Ce programme garde le module d'une version précédente de l'appli : redémarre-le pour l'ouvrir sur le GamePad.";
     return false;
   }
-  const std::wstring& dll = reuse.empty() ? dll_ : reuse;  // (the module it already has, if any)
+  const std::wstring dll = reuse.empty() ? Dll() : reuse;  // (the module it already has, if any)
   if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, 10000, &e)) {
     Log(std::format("space: attaching to pid {} failed: {}", pid, Narrow(e)));
     p->v.Close();
@@ -149,13 +149,13 @@ bool Host::AttachSteam(std::wstring* err) {
   init.mode = Mode::Claim;
   init.adoptChildren = 1;
   std::wstring e, reuse;
-  if (p->h && !UsableModule(p->h, dll_, &reuse)) {
+  if (p->h && !UsableModule(p->h, Dll(), &reuse)) {
     Log("space: Steam has an earlier version's module");
     CloseHandle(p->h);
     if (err) *err = L"Steam garde le module d'une version précédente de l'appli : redémarre Steam.";
     return false;
   }
-  const std::wstring& dll = reuse.empty() ? dll_ : reuse;
+  const std::wstring dll = reuse.empty() ? Dll() : reuse;
   if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, 10000, &e)) {
     Log("space: attaching to Steam failed: " + Narrow(e));
     p->v.Close();
