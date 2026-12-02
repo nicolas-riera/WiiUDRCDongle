@@ -23,7 +23,7 @@ Session::Session(net::IpStack& ip, net::AccessPoint& ap, core::EventLoop& loop, 
   // at that moment). The camera then starts and stops with byte 17 alone
   // (step by step, 2026-11-23 23:06).
   uvc_[16] = 1;
-  ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) { OnInputPacket(p, n); });
+  ip_.BindUdp(PORT_INPUT, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t tsf) { OnInputPacket(p, n, tsf); });
   ip_.BindUdp(PORT_CMD, [this](net::Ipv4, uint16_t, const uint8_t* p, size_t n, uint64_t) {
     Record(PAD_CMD, PORT_CMD, p, n);
     loop_.Post([this, b = Bytes(p, p + n)] { OnCmd(b.data(), b.size()); });
@@ -53,6 +53,7 @@ void Session::Start(net::Ipv4 padIp) {
   active_ = true;
   vstrmInit_ = false;
   lastInputTick_ = NowMs();
+  padClock.Reset();
   for (auto& u : upLast_) u = 0;
   loop_.Post([this] {
     SendTime();
@@ -111,7 +112,7 @@ void Session::ArmWatchdog() {
 
 // ------------------------------------------------------------------ input
 
-void Session::OnInputPacket(const uint8_t* p, size_t n) {
+void Session::OnInputPacket(const uint8_t* p, size_t n, uint64_t tsf) {
   {
     std::lock_guard l(inputRawMutex_);
     lastInputRaw_.assign(p, p + n);
@@ -119,6 +120,15 @@ void Session::OnInputPacket(const uint8_t* p, size_t n) {
   NoteUplink(kUpInput);
   InputState s;
   if (!ParseInput(p, n, device_.touch, s)) return;
+  if (tsf) {
+    // (the report's receive time on our clock: the TSF less its offset now)
+    LARGE_INTEGER q, fq;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&fq);
+    const double nowUs = (double)q.QuadPart * 1e6 / (double)fq.QuadPart;
+    if (const uint64_t tsfNow = TsfAtQpc(q.QuadPart))
+      padClock.Add(s.seq, tsf, (double)(int64_t)(tsf - tsfNow) + nowUs);
+  }
   lastInputTick_ = NowMs();
   sticks.Apply(s, lastInputTick_);
   lastInput_ = s;

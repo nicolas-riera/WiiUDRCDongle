@@ -8,10 +8,22 @@
 namespace video {
 
 namespace {
-// The pad's display clock against our frame grid, learned from its stalls
-// (ppm; the grid's period is lengthened by it). Kept for the app's run: the
-// same pad and PC crystals at the next connection.
+// The pad's display clock against our frame grid, measured from its input
+// reports (ppm; the grid's period is lengthened by it). Kept for the app's
+// run: the same pad and PC crystals at the next connection.
 double g_padDriftPpm = 0;
+
+// The send phase putting chunk 0 (`baseUs` after the tick) 0.6 ms before
+// the pad's vsync (`vsyncUs` in our period). Just before the grid, 0 is
+// taken (a period later costs a frame of latency) if chunk 0 then still
+// leaves by vsync +0.1 ms: the pad takes frames from vsync -1.5 to +0.3 ms
+// only (vsync at +2.50..2.85 ms with phase 0: refused again and again,
+// 2026-12-02 17:10-17:11).
+int64_t AimPhase(int64_t vsyncUs, int64_t baseUs) {
+  auto wrap = [](int64_t us) { return ((us % 16683) + 16683) % 16683; };
+  const int64_t target = wrap(vsyncUs - 600 - baseUs);
+  return target > 16683 - 1200 && wrap(vsyncUs - baseUs + 8341) - 8341 >= -100 ? 0 : target;
+}
 
 std::vector<uint8_t> BlackFrame() {
   // Limited-range BT.601 black: Y=16, U=V=128.
@@ -277,11 +289,15 @@ void Streamer::Run() {
   // Without the camera, nothing kept the pad's vsync in place: it drifted
   // ~30 ppm later in our period (+3.97, +4.57, +5.27, +5.80 ms at
   // 12:51:12, 36, 52:01, 14, 2026-12-02), so every 15-25 s it left the
-  // window where it takes frames, and the picture froze for ~0.5 s (or the
-  // pad showed its connection error when the sweep failed). Each stall
-  // gives its vsync: two stalls apart give the drift left, which the grid
-  // then follows (as it follows the camera).
-  int64_t driftAt = 0, driftPhaseUs = 0;
+  // window where it takes frames, and the picture froze for ~0.5 s. Its
+  // input reports go out 3 per frame of its display (5561.28 us apart,
+  // +30.0..+31.3 ppm, 17:34-17:36): their period on our clock is what our
+  // frame period follows. (Taken from two stalls' vsyncs before: radio
+  // jitter made that -15..+150 ppm, the grid then moved away from the pad
+  // and it refused frames every few seconds, the picture jumping as it
+  // took them again, 2026-12-02 17:05-17:25.)
+  int64_t padClockAt = 0;
+  double padClockLogged = 1e9;
   constexpr int64_t kCamToVsyncUs = 1700, kVsyncAtPhase0Us = 3600;  // (chunk 0 at 3.0 ms, 0.6 ms before)
   int64_t phaseTargetUs = 0;
   int sweepStep = 0;
@@ -438,42 +454,32 @@ void Streamer::Run() {
         sweeping = true;
         sweepStep = 0;
         lastPhaseStep = tick;
-        phaseTargetUs = wrap(reqPhaseUs - 600 - baseUs);
-        if (phaseTargetUs > 16683 - 1200) phaseTargetUs = 0;  // (just before the grid: 0 is in the window, a period later costs a frame of latency)
+        phaseTargetUs = AimPhase(reqPhaseUs, baseUs);
         phaseUs = phaseTargetUs;
         ++phaseSteps;
-        if (settled && !camCtlAt) {
-          const double dtS = (double)(tick - driftAt) / freq;
-          if (driftAt && dtS > 8 && dtS < 900) {
-            const int64_t dph = wrap(reqPhaseUs - driftPhaseUs + 8341) - 8341;
-            const double ppm = dph / dtS;  // (us per s)
-            if (std::abs(ppm) < 200) {
-              g_padDriftPpm = std::clamp(g_padDriftPpm + 0.8 * ppm, -150.0, 150.0);
-              trimI = trimPpm = g_padDriftPpm;
-              session_.LogLine(std::format("video: pad vsync drifted {:+.2f} ms in {:.0f} s ({:+.0f} ppm): frame period "
-                                           "trimmed {:+.1f} ppm",
-                                           dph / 1000.0, dtS, ppm, g_padDriftPpm));
-            }
-          }
-          driftAt = tick;
-          driftPhaseUs = reqPhaseUs;
-        }
-        session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms{}",
-                                     reqPhaseUs / 1000.0, phaseUs / 1000.0,
+        std::string inPads;
+        if (const auto pc = session_.padClock.Get(10); pc.ok && session_.lastIdrReqTsf)
+          inPads = std::format(" (request at +{:.0f} us of the pad's report triple)", pc.atTsf(session_.lastIdrReqTsf, 3));
+        session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms{}{}",
+                                     reqPhaseUs / 1000.0, phaseUs / 1000.0, inPads,
                                      camStampPhaseUs >= 0 && tick - camLogAt < freq * 10
                                          ? std::format(" (camera frames stamped at +{:.2f} ms)", camStampPhaseUs / 1000.0)
                                          : std::string()));
-      } else if (const int64_t fresh = wrap(reqPhaseUs - 600 - baseUs),
+      } else if (const int64_t fresh = AimPhase(reqPhaseUs, baseUs),
                  moved = std::abs(wrap(fresh - phaseTargetUs + 8341) - 8341);
                  sweeping && moved > 400 && tick - lastPhaseStep > freq / 10) {
         // Its vsync moved (its display restarted: turned back on): aim again.
         lastPhaseStep = tick;
         sweepStep = 0;
-        phaseTargetUs = phaseUs = fresh > 16683 - 1200 ? 0 : fresh;
+        phaseTargetUs = phaseUs = AimPhase(reqPhaseUs, baseUs);
         ++phaseSteps;
         session_.LogLine(std::format("video: pad vsync moved to +{:.2f} ms: send phase +{:.2f} ms", reqPhaseUs / 1000.0,
                                      phaseUs / 1000.0));
-      } else if (sweeping && tick - lastPhaseStep > freq * 3 / 10) {
+      } else if (sweeping && tick - lastPhaseStep > (sweepStep ? freq * 3 / 10 : freq)) {
+        // (a second at the aim first: with the period on the pad's clock its
+        // vsync stays put, and a frame lost on a busy channel is taken again
+        // there within ~0.5 s; stepping away at 0.3 s made such a stall last
+        // 3.7 s, back at the aim when it ended, 2026-12-02 17:42:38)
         lastPhaseStep = tick;
         ++sweepStep;  // +0.75, -0.75, +1.5, -1.5, ... ms around the target
         const int64_t off = (int64_t)((sweepStep + 1) / 2) * 750 * (sweepStep % 2 ? 1 : -1);
@@ -896,8 +902,21 @@ void Streamer::Run() {
     if (camCtlAt && QpcNow() - camCtlAt > freq * 3) {
       camCtlAt = 0;
       trimI = trimPpm = g_padDriftPpm;
-      driftAt = 0;  // (its vsync was the camera's: measured again from the next stall)
-      session_.LogLine("video: pad camera stopped, frame period back to the pad's drift learned");
+      session_.LogLine("video: pad camera stopped, frame period back to the pad's clock");
+    }
+    if (!camCtlAt && tick - padClockAt > freq) {
+      padClockAt = tick;
+      if (const auto pc = session_.padClock.Get(30); pc.ok && pc.spanS >= 20) {
+        const double gridUs = (double)period * 1e6 / (double)freq;
+        const double ppm = (3 * pc.periodOurUs / gridUs - 1) * 1e6;
+        if (std::abs(ppm) < 300) {
+          g_padDriftPpm = trimI = trimPpm = ppm;
+          if (std::abs(ppm - padClockLogged) >= 2) {
+            padClockLogged = ppm;
+            session_.LogLine(std::format("video: frame period follows the pad's clock: {:+.1f} ppm", ppm));
+          }
+        }
+      }
     }
     gridFrac += (double)period * trimPpm * 1e-6;
     {

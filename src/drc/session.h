@@ -4,6 +4,7 @@
 // input 50022, cmd 50023/50123, msg 50010 (pad -> console).
 #include "core/event_loop.h"
 #include "drc/input.h"
+#include "drc/pad_clock.h"
 #include "drc/stick_cal.h"
 #include "net/ip.h"
 
@@ -128,6 +129,7 @@ class Session {
   // stamp of the last one (pad TSF, low 32 bits), its receive TSF, a count.
   std::atomic<uint32_t> camFrameTs{0};
   std::atomic<uint64_t> camFrameRxTsf{0}, camFrames{0};
+  PadClock padClock;  // the pad's clock (its input reports)
   std::atomic<uint64_t> lastIdrReqTsf{0};  // receive TSF of the last IDR request (sent at the pad's vsync)
   // Diagnostics: shift added to audio timestamps (µs); INT32_MIN = send 0.
   std::atomic<int32_t> audioTsShift{0};
@@ -179,7 +181,7 @@ class Session {
   void Query(uint16_t type, const Bytes& payload, Reply cb);
   void SendCmd(uint16_t seq);
   void OnCmd(const uint8_t* p, size_t n);
-  void OnInputPacket(const uint8_t* p, size_t n);
+  void OnInputPacket(const uint8_t* p, size_t n, uint64_t tsf);
   void OnAstrm(const uint8_t* p, size_t n);
   void OnVstrm(const uint8_t* p, size_t n, uint64_t tsf);
   void SendUvcUac();

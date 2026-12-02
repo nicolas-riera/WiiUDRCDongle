@@ -201,11 +201,44 @@ LRESULT CALLBACK CallWndProc(int code, WPARAM w, LPARAM l) {
   }
   return CallNextHookEx(nullptr, code, w, l);
 }
+// A thread's hooks last as long as the thread that set them: another
+// thread's are set by one that never ends. (Set by SpaceAttach's thread, which
+// ends at once, those of a program attached to while running were gone
+// before they served: Chrome claimed on the pad never got the finger's
+// pointer messages, 2026-12-02.)
+void SetThreadHooks(DWORD tid) {
+  if (!SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, g_self, tid) ||
+      !SetWindowsHookExW(WH_CALLWNDPROC, CallWndProc, g_self, tid))
+    HookLog("hook: thread %lu: message hooks not set (%lu)", tid, GetLastError());
+}
+std::vector<DWORD> g_hookQueue;  // (g_mu) threads waiting for the keeper
+HANDLE g_hookWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+HANDLE g_hookDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+DWORD WINAPI HookKeeper(LPVOID) {
+  for (;;) {
+    WaitForSingleObject(g_hookWake, INFINITE);
+    std::vector<DWORD> q;
+    {
+      std::lock_guard l(g_mu);
+      q.swap(g_hookQueue);
+    }
+    for (DWORD tid : q) SetThreadHooks(tid);
+    SetEvent(g_hookDone);
+  }
+}
 void HookThread(DWORD tid) {
   {
     std::lock_guard l(g_mu);
     if (!g_hookedThreads.insert(tid).second) return;
   }
-  SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, g_self, tid);
-  SetWindowsHookExW(WH_CALLWNDPROC, CallWndProc, g_self, tid);
+  if (tid == GetCurrentThreadId()) return SetThreadHooks(tid);  // (a program's own thread: lives with its windows)
+  static const bool keeper = (CloseHandle(CreateThread(nullptr, 0, HookKeeper, nullptr, 0, nullptr)), true);
+  (void)keeper;
+  {
+    std::lock_guard l(g_mu);
+    g_hookQueue.push_back(tid);
+    ResetEvent(g_hookDone);
+  }
+  SetEvent(g_hookWake);
+  WaitForSingleObject(g_hookDone, 1000);  // (set before the caller goes on)
 }

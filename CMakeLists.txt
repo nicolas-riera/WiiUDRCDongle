@@ -37,6 +37,7 @@ add_library(dongle STATIC
   src/drc/session_audio.cpp
   src/drc/session_video.cpp
   src/drc/session_diag.cpp
+  src/drc/pad_clock.cpp
   src/video/h264_encoder.cpp
   src/video/streamer.cpp
   src/video/convert.cpp

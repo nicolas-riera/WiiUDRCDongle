@@ -320,6 +320,9 @@ void Controller::RefreshPadStatus(bool periodic) {
     int prob = -1;
     uint8_t sta = dongle_->ap().StationIndex();  // (a new index at every association)
     if (sta == 0xFF || !dongle_->wifi().RateInfo(sta, &rate, &prob)) rate = "?";
+    if (const auto pc = dongle_->session().padClock.Get(30); pc.ok)
+      Log(std::format("pad clock: a report every {:.3f} us ({:+.1f} ppm vs 3 per 59.94 Hz frame), {} reports in {:.0f} s",
+                      pc.periodUs, (pc.periodUs * 3 / (1e6 * 1001 / 60000) - 1) * 1e6, pc.count, pc.spanS));
     Log(std::format("radio : débit {} (réussite {} %), délai d'émission moyen {} µs max {} µs sur {} paquets, {} sans ack",
                     rate, prob, lat.count ? lat.sumUs / lat.count : 0, lat.maxUs, lat.count, lat.notAcked));
   }
