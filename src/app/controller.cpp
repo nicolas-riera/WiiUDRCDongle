@@ -347,6 +347,10 @@ void Controller::Start(const ui::WiiAssets& assets) {
     std::copy(std::begin(c.gate), std::end(c.gate), m.gate);
     dongle_->session().sticks.SetManual(m);
   };
+  h.stickHasManual = [this](int stick) { return dongle_ && !emuPad_ && dongle_->session().sticks.HasManual(stick); };
+  h.stickReset = [this](int stick) {
+    if (dongle_ && !emuPad_) dongle_->session().sticks.ResetManual(stick);
+  };
   h.spaceCloseAll = [this] {
     Log("space: closing all its apps");
     if (space_) space_->CloseAll(false);

@@ -180,6 +180,8 @@ class Shell {
     std::function<void(UINT vk, bool down, wchar_t ch)> typeKey;
     // A stick calibrated by hand (joystick test): used from now on.
     std::function<void(const StickCal&)> stickCalibrated;
+    std::function<bool(int stick)> stickHasManual;  // calibrated by hand (it can be reset)
+    std::function<void(int stick)> stickReset;      // back to the automatic calibration
   };
 
   explicit Shell(Host host);
@@ -466,6 +468,8 @@ class Shell {
   // moving, pushed to the edge), and a guided calibration: let go, push
   // each way, turn along the edge.
   int stickTest_ = 0;  // 0: closed, 1: left stick, 2: right stick
+  bool stickManual_ = false;  // that stick was calibrated by hand
+  bool calWasReset_ = false;  // (the "done" message: a reset)
   Sticks sticks_;
   struct StickTrail {
     float x, y;

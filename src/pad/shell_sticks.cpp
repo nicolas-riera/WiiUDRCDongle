@@ -40,6 +40,7 @@ void Shell::OpenStickTest(int stick) {
   overlayFocus_ = focus_;
   stickTest_ = stick;
   stickTestShown = true;
+  stickManual_ = host_.stickHasManual && host_.stickHasManual(stick - 1);
   cal_ = {};
   stickTrail_.clear();
   std::fill(std::begin(stickReach_), std::end(stickReach_), 0.f);
@@ -82,6 +83,7 @@ void Shell::StickCalNext(CalStep s) {
   cal_ = {};
   cal_.step = s;
   cal_.stepAt = NowMs();
+  calWasReset_ = false;
   std::copy(std::begin(keep.center), std::end(keep.center), cal_.center);
   std::copy(std::begin(keep.travel), std::end(keep.travel), cal_.travel);
   if (s == CalStep::Center) cal_.stillSince = cal_.stepAt;
@@ -181,6 +183,7 @@ void Shell::StickCalStep() {
       for (int j = 0; j < 4; ++j) out.travel[j] = c.travel[j];
       for (int j = 0; j < 16; ++j) out.gate[j] = std::clamp(c.sector[j], 0.7f, 1.3f);
       if (host_.stickCalibrated) host_.stickCalibrated(out);
+      stickManual_ = true;
       host_.sound(Sfx::Decide);
       StickCalNext(CalStep::Done);
       std::fill(std::begin(stickReach_), std::end(stickReach_), 0.f);  // (traced again, calibrated)
@@ -326,8 +329,9 @@ void Shell::DrawStickTest(Canvas& c) {
       break;
     }
     case CalStep::Done:
-      head = L"Étalonnage enregistré";
-      sub = L"Le joystick est utilisé avec ces réglages partout, jeux compris.";
+      head = calWasReset_ ? L"Étalonnage réinitialisé" : L"Étalonnage enregistré";
+      sub = calWasReset_ ? L"Le joystick reprend le réglage appris automatiquement."
+                         : L"Le joystick est utilisé avec ces réglages partout, jeux compris.";
       break;
   }
   if (cal_.step >= CalStep::Up && cal_.step <= CalStep::Left)
@@ -340,8 +344,10 @@ void Shell::DrawStickTest(Canvas& c) {
   for (auto& it : Items()) {
     DrawFocus(c, it, 26);
     GlossButton(c, it.r, 23, it.id == pressed_);
-    c.Text(it.id == kStickCal ? (calibrating ? L"Annuler" : L"Étalonner") : L"Ⓑ Fermer", it.r, 17, pal::kText,
-           Align::Center);
+    c.Text(it.id == kStickReset ? L"Réinitialiser"
+           : it.id == kStickCal ? (calibrating ? L"Annuler" : L"Étalonner")
+                                : L"Ⓑ Fermer",
+           it.r, 17, pal::kText, Align::Center);
   }
   PopPopupAnim();
 }

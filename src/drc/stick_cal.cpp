@@ -30,6 +30,7 @@ constexpr double kDeadZone = 0.06, kDeadZoneUnknown = 0.12;  // radial
 constexpr int64_t kSaveEveryMs = 5000;
 
 const char* kStickName[2] = {"left", "right"};
+constexpr char kEol = 10;  // (line end)
 }  // namespace
 
 StickCalibration::StickCalibration() {
@@ -50,6 +51,58 @@ void StickCalibration::SetManual(const Manual& m) {
   std::lock_guard l(manualMutex_);
   manual_ = m;
   manualPending_ = true;
+  resetPending_[m.stick & 1] = false;
+}
+
+void StickCalibration::ResetManual(int k) {
+  std::lock_guard l(manualMutex_);
+  resetPending_[k & 1] = true;
+  if (manualPending_ && (manual_.stick & 1) == (k & 1)) manualPending_ = false;
+}
+
+// What the UI asked for, at the next reading (the radio's thread).
+void StickCalibration::TakeManual() {
+  std::lock_guard l(manualMutex_);
+  for (int k = 0; k < 2; ++k) {
+    if (!resetPending_[k]) continue;
+    resetPending_[k] = false;
+    if (!hasManual_[k]) continue;
+    for (int j = 0; j < 2; ++j) {
+      Axis& a = axes_[2 * k + j];
+      const Learned& b = before_[2 * k + j];
+      a.center = b.known ? b.center : kNominal;
+      a.known = b.known;
+      a.lo = b.lo;
+      a.hi = b.hi;
+    }
+    std::fill(std::begin(gate_[k]), std::end(gate_[k]), 1.f);
+    still_[k] = {};
+    hasManual_[k] = false;
+    dirty_ = true;
+    savedMs_ = 0;
+    if (log_) log_(std::format("GamePad: {} stick calibration by hand reset", kStickName[k]));
+  }
+  if (!manualPending_) return;
+  manualPending_ = false;
+  const Manual& m = manual_;
+  const int k = std::clamp(m.stick, 0, 1);
+  for (int j = 0; j < 2; ++j) {
+    Axis& a = axes_[2 * k + j];
+    if (!hasManual_[k]) before_[2 * k + j] = {a.center, a.lo, a.hi, a.known};
+    a.center = m.center[j];
+    a.known = true;
+    a.lo = std::clamp(m.travel[2 * j] * kTravelUse, 0.0, kMaxTravel);
+    a.hi = std::clamp(m.travel[2 * j + 1] * kTravelUse, 0.0, kMaxTravel);
+  }
+  for (int j = 0; j < 16; ++j) gate_[k][j] = std::clamp(m.gate[j], 0.7f, 1.3f);
+  still_[k] = {};
+  hasManual_[k] = true;
+  dirty_ = true;
+  savedMs_ = 0;
+  if (log_)
+    log_(std::format("GamePad: {} stick calibrated by hand: centre {:.0f}, {:.0f}; travel x {:.0f}/{:.0f}, "
+                     "y {:.0f}/{:.0f}",
+                     kStickName[k], m.center[0], m.center[1], m.travel[0], m.travel[1], m.travel[2], m.travel[3]));
 }
 
 // Full deflection that way (d: the reading's offset from the centre).
@@ -73,6 +126,14 @@ std::string StickCalibration::Serialize() const {
     o += std::format("axis{}={:.1f} {:.0f} {:.0f}\n", i, axes_[i].known ? axes_[i].center : 0.0, axes_[i].lo,
                      axes_[i].hi);
   for (int k = 0; k < 2; ++k) {
+    if (!hasManual_[k]) continue;
+    o += std::format("manual{}=1{}", k, kEol);
+    for (int j = 0; j < 2; ++j) {
+      const Learned& b = before_[2 * k + j];
+      o += std::format("before{}={:.1f} {:.0f} {:.0f}{}", 2 * k + j, b.known ? b.center : 0.0, b.lo, b.hi, kEol);
+    }
+  }
+  for (int k = 0; k < 2; ++k) {
     bool round = true;
     for (float g : gate_[k]) round = round && g == 1.f;
     if (round) continue;
@@ -89,6 +150,19 @@ void StickCalibration::Parse(const std::string& text) {
   while (std::getline(in, line)) {
     int i;
     double c, lo, hi;
+    int flag;
+    if (sscanf(line.c_str(), "manual%d=%d", &i, &flag) == 2 && i >= 0 && i < 2) {
+      hasManual_[i] = flag != 0;
+      continue;
+    }
+    if (sscanf(line.c_str(), "before%d=%lf %lf %lf", &i, &c, &lo, &hi) == 4 && i >= 0 && i < 4) {
+      Learned& b = before_[i];
+      b.known = c > 0 && std::abs(c - kNominal) < kNearNominal;
+      b.center = b.known ? c : kNominal;
+      b.lo = std::clamp(lo, 0.0, kMaxTravel);
+      b.hi = std::clamp(hi, 0.0, kMaxTravel);
+      continue;
+    }
     if (line.rfind("gate", 0) == 0) {
       float g[16];
       int k;
@@ -166,30 +240,7 @@ void StickCalibration::Save(int64_t nowMs) {
 }
 
 void StickCalibration::Apply(InputState& s, int64_t nowMs) {
-  {
-    std::lock_guard l(manualMutex_);
-    if (manualPending_) {
-      manualPending_ = false;
-      const Manual& m = manual_;
-      const int k = std::clamp(m.stick, 0, 1);
-      for (int j = 0; j < 2; ++j) {
-        Axis& a = axes_[2 * k + j];
-        a.center = m.center[j];
-        a.known = true;
-        a.lo = std::clamp(m.travel[2 * j] * kTravelUse, 0.0, kMaxTravel);
-        a.hi = std::clamp(m.travel[2 * j + 1] * kTravelUse, 0.0, kMaxTravel);
-      }
-      for (int j = 0; j < 16; ++j) gate_[k][j] = std::clamp(m.gate[j], 0.7f, 1.3f);
-      still_[k] = {};
-      dirty_ = true;
-      savedMs_ = nowMs - kSaveEveryMs;  // (saved at once)
-      if (log_)
-        log_(std::format("GamePad: {} stick calibrated by hand: centre {:.0f}, {:.0f}; travel x {:.0f}/{:.0f}, "
-                         "y {:.0f}/{:.0f}",
-                         kStickName[k], m.center[0], m.center[1], m.travel[0], m.travel[1], m.travel[2],
-                         m.travel[3]));
-    }
-  }
+  TakeManual();
   for (int i = 0; i < 4; ++i) {
     Axis& a = axes_[i];
     const int raw = s.rawSticks[i];

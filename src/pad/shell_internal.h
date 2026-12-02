@@ -26,7 +26,7 @@ constexpr float kBarH = 40;
 enum Id {
   kTileController = 0, kTileDuplicate, kTileExtend, kTileSpace, kSettings,
   kBright1 = 10, kBack = 20, kSounds = 30, kAod = 32,
-  kStickTestL = 34, kStickTestR, kStickCal, kStickClose,  // joystick test (settings) and its popup
+  kStickTestL = 34, kStickTestR, kStickCal, kStickClose, kStickReset,  // joystick test (settings) and its popup
   kBattGraph = 40, kBattReset, kGraphClose, kConfirmYes, kConfirmNo, kConfirmAlt = 46,
   kGraphZoomOut = 47, kGraphZoomIn = 48,
   kPwrPadOff = 50, kPwrScreenOff, kPwrShutdown, kPwrRestart, kPwrSleep, kPwrHibernate,
@@ -93,8 +93,9 @@ constexpr D2D1_RECT_F kGraphPlus{kW - 54 - 44, 62, kW - 54, 96};
 constexpr D2D1_RECT_F kStickCard{30, 52, kW - 30, 468};
 constexpr D2D1_POINT_2F kStickCentre{206, 268};
 constexpr float kStickGateR = 150;
-constexpr D2D1_RECT_F kStickCalBtn{kW - 54 - 180 - 12 - 180, 410, kW - 54 - 180 - 12, 456};
-constexpr D2D1_RECT_F kStickCloseBtn{kW - 54 - 180, 410, kW - 54, 456};
+constexpr D2D1_RECT_F kStickResetBtn{kW - 54 - 3 * 150 - 2 * 12, 410, kW - 54 - 2 * 150 - 2 * 12, 456};
+constexpr D2D1_RECT_F kStickCalBtn{kW - 54 - 2 * 150 - 12, 410, kW - 54 - 150 - 12, 456};
+constexpr D2D1_RECT_F kStickCloseBtn{kW - 54 - 150, 410, kW - 54, 456};
 
 // Power menu, anchored near the POWER button (bottom right of the pad).
 constexpr float kPwrRowH = 42, kPwrW = 300;

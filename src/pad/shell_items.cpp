@@ -23,6 +23,7 @@ std::vector<Shell::Item> Shell::Items() const {
     return v;
   }
   if (stickTest_) {
+    if (stickManual_) v.push_back({kStickResetBtn, kStickReset});
     v.push_back({kStickCalBtn, kStickCal});
     v.push_back({kStickCloseBtn, kStickClose});
     return v;
@@ -107,7 +108,10 @@ void Shell::MoveFocus(int dx, int dy) {
     while (i < 5 && kPwrIds[i] != f) ++i;
     if (dy) f = kPwrIds[std::clamp(i + dy, 0, 5)];
   } else if (stickTest_) {
-    if (dx) f = dx < 0 ? kStickCal : kStickClose;
+    std::vector<int> row;
+    for (auto& it : Items()) row.push_back(it.id);
+    auto i = std::find(row.begin(), row.end(), f) - row.begin();
+    if (dx && !row.empty()) f = row[std::clamp<int>((int)i + dx, 0, (int)row.size() - 1)];
   } else if (graph_) {
     // The D-pad and the left stick go between the three buttons (- and +
     // at the top, Close below); the right stick slides the graph (OnSticks).

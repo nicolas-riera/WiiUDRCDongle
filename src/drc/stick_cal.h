@@ -7,6 +7,7 @@
 // and could not reach the top. Per axis, the centre is learned where the
 // stick rests (perfectly still: the reading moves by a unit or two), and
 // the travel each way from the furthest it went. Kept in a file across runs.
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -40,6 +41,9 @@ class StickCalibration {
     float gate[16] = {};
   };
   void SetManual(const Manual& m);
+  // Back to what was learned before the stick was calibrated by hand.
+  void ResetManual(int stick);
+  bool HasManual(int stick) const { return hasManual_[stick & 1]; }
 
   std::string Serialize() const;
   void Parse(const std::string& text);
@@ -69,8 +73,15 @@ class StickCalibration {
   float gate_[2][16];
   float Gate(int stick, double angle) const;
   std::mutex manualMutex_;
-  bool manualPending_ = false;
+  bool manualPending_ = false, resetPending_[2] = {};
   Manual manual_;
+  // Calibrated by hand: what had been learned before (Reset goes back to it).
+  std::atomic<bool> hasManual_[2] = {false, false};
+  struct Learned {
+    double center = 0, lo = 0, hi = 0;
+    bool known = false;
+  } before_[4];
+  void TakeManual();
   std::filesystem::path file_;
   Logger log_;
   bool dirty_ = false;

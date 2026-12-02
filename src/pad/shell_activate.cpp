@@ -161,6 +161,14 @@ void Shell::Activate(int id) {
       Back();
       return;
     }
+  } else if (id == kStickReset) {
+    if (host_.stickReset) host_.stickReset(stickTest_ - 1);
+    host_.sound(Sfx::Decide);
+    stickManual_ = false;
+    StickCalNext(CalStep::Done);
+    calWasReset_ = true;
+    std::fill(std::begin(stickReach_), std::end(stickReach_), 0.f);
+    focus_ = kStickCal;
   } else if (id == kStickClose) {
     Back();
     return;
