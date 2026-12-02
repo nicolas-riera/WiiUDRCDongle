@@ -70,6 +70,8 @@ class Canvas {
   void Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, Align a = Align::Left,
             bool bold = false);
   float TextWidth(const std::wstring& s, float size, bool bold = false);
+  // Height of the text wrapped to `width`.
+  float TextHeight(const std::wstring& s, float size, float width, bool bold = false);
   void Bitmap(ID2D1Bitmap* b, D2D1_RECT_F r, float opacity = 1.f);
   // Wii U-like background: vertical gradient with faint horizontal stripes.
   void Background(D2D1_RECT_F r);

@@ -8,6 +8,11 @@
 namespace video {
 
 namespace {
+// The pad's display clock against our frame grid, learned from its stalls
+// (ppm; the grid's period is lengthened by it). Kept for the app's run: the
+// same pad and PC crystals at the next connection.
+double g_padDriftPpm = 0;
+
 std::vector<uint8_t> BlackFrame() {
   // Limited-range BT.601 black: Y=16, U=V=128.
   std::vector<uint8_t> f(kI420Size, (uint8_t)128);
@@ -32,6 +37,7 @@ struct Knobs {
   int post = 0;         // frames after an IDR with budgets scaled by postPct
   int postPct = 100;
   int resets = 0;       // stream resets while the pad keeps asking (they kept it from decoding: off)
+  int restore = 0;      // send phase walked back to 0 after a stall (made the stalls come back: off)
   int vfmtq = 0;        // send the video format packet in ticks without a frame
   int gap = -1;         // frames after an IDR during which requests count as answered (-1: default)
   int shift = 0;        // µs added to the video stamps
@@ -69,6 +75,7 @@ Knobs ReadKnobs(const std::string& path) {
     else if (s == "post") k.post = v;
     else if (s == "postPct") k.postPct = v;
     else if (s == "resets") k.resets = v;
+    else if (s == "restore") k.restore = v;
     else if (s == "vfmtq") k.vfmtq = v;
     else if (s == "gap") k.gap = v;
     else if (s == "shift") k.shift = v;
@@ -222,6 +229,7 @@ void Streamer::Run() {
   int64_t stallStart = 0, lastReq = 0;
   int stallHeldFrames = 0;  // frames sent unchanged while the pad refused (this stall)
   int earlyKicks = 0;  // reconnections forced in a connection's first 20 s
+  bool stuckReset = false;  // this stall: the stream was started over once (before any reconnection)
   int64_t firstTick = 0;  // the connection's first tick
   bool settled = false;  // the pad decoded 3 s without asking for an IDR since then
   bool stayedOn = false;  // it joined within seconds of the access point starting: it was on already
@@ -254,8 +262,16 @@ void Streamer::Run() {
   // camera then: its period is trimmed (PI loop on the stamps' phase) so
   // that the pad's vsync stays where our frames want it (chunk 0 ~0.6 ms
   // before it, as the stall recovery aims; vsync at +3.6..3.8 ms with phase 0).
-  double trimPpm = 0, trimI = 0, gridFrac = 0;
+  double trimPpm = g_padDriftPpm, trimI = g_padDriftPpm, gridFrac = 0;
   int64_t camCtlAt = 0;
+  // Without the camera, nothing kept the pad's vsync in place: it drifted
+  // ~30 ppm later in our period (+3.97, +4.57, +5.27, +5.80 ms at
+  // 12:51:12, 36, 52:01, 14, 2026-12-02), so every 15-25 s it left the
+  // window where it takes frames, and the picture froze for ~0.5 s (or the
+  // pad showed its connection error when the sweep failed). Each stall
+  // gives its vsync: two stalls apart give the drift left, which the grid
+  // then follows (as it follows the camera).
+  int64_t driftAt = 0, driftPhaseUs = 0;
   constexpr int64_t kCamToVsyncUs = 1700, kVsyncAtPhase0Us = 3600;  // (chunk 0 at 3.0 ms, 0.6 ms before)
   int64_t phaseTargetUs = 0;
   int sweepStep = 0;
@@ -416,6 +432,22 @@ void Streamer::Run() {
         if (phaseTargetUs > 16683 - 1200) phaseTargetUs = 0;  // (just before the grid: 0 is in the window, a period later costs a frame of latency)
         phaseUs = phaseTargetUs;
         ++phaseSteps;
+        if (settled && !camCtlAt) {
+          const double dtS = (double)(tick - driftAt) / freq;
+          if (driftAt && dtS > 8 && dtS < 900) {
+            const int64_t dph = wrap(reqPhaseUs - driftPhaseUs + 8341) - 8341;
+            const double ppm = dph / dtS;  // (us per s)
+            if (std::abs(ppm) < 200) {
+              g_padDriftPpm = std::clamp(g_padDriftPpm + 0.8 * ppm, -150.0, 150.0);
+              trimI = trimPpm = g_padDriftPpm;
+              session_.LogLine(std::format("video: pad vsync drifted {:+.2f} ms in {:.0f} s ({:+.0f} ppm): frame period "
+                                           "trimmed {:+.1f} ppm",
+                                           dph / 1000.0, dtS, ppm, g_padDriftPpm));
+            }
+          }
+          driftAt = tick;
+          driftPhaseUs = reqPhaseUs;
+        }
         session_.LogLine(std::format("video: pad refusing frames, its vsync at +{:.2f} ms: send phase +{:.2f} ms{}",
                                      reqPhaseUs / 1000.0, phaseUs / 1000.0,
                                      camStampPhaseUs >= 0 && tick - camLogAt < freq * 10
@@ -441,13 +473,11 @@ void Streamer::Run() {
                                      reqPhaseUs / 1000.0, phaseUs / 1000.0));
       }
     }
-    // Back to the normal phase gradually: decoding, the pad's vsync follows
-    // our frames slowly (no stall in 25 min while free running it drifts
-    // ~30 ppm), but not a jump: going back to 0 at once (3.6-5.3 ms earlier)
-    // made it refuse frames again 2-4 s later, over and over after a radio
-    // drop, each time also restarting its camera (dark frames: flicker),
-    // 2026-11-23 21:57-21:58. 1 us per frame (60 ppm): 5 ms in 83 s.
-    if (!stallStart && phaseUs && phaseRestoreAt && tick >= phaseRestoreAt) {
+    // The send phase stays where the pad took frames again: walking it back
+    // to 0 (1 us per frame) moved chunk 0 out of the pad's window while its
+    // vsync drifted the other way, a stall every 15-25 s in the menus
+    // (2026-12-02). (Kept for the diagnostics knob only.)
+    if (knobs.restore && !stallStart && phaseUs && phaseRestoreAt && tick >= phaseRestoreAt) {
       phaseUs = std::max<int64_t>(0, phaseUs - 1);
       if (!phaseUs) {
         phaseRestoreAt = 0;
@@ -474,6 +504,22 @@ void Streamer::Run() {
     // 2026-11-24 23:49 and 23:58): at once, whatever the radio (its queue is
     // long until the link aggregates); not again within a minute. A pad just
     // turned on takes ~2 s to decode: never then (00:55 the next day).
+    // Stuck right after connecting (a whole sweep of the phase around its
+    // vsync refused, 2026-12-02 12:41:59, 13:06:50; it only ended with the
+    // reconnection and the pad's connection error): first, once, start the
+    // stream over as at a connection (new encoder, sequence from 0 with the
+    // init flag, the other TID, a second without video). Mid-session that
+    // never helped; whether it does here, the log will tell.
+    if (stallStart && !stuckReset && frameNo <= 1200 && tick - stallStart > freq * 4 && sweepStep >= 8) {
+      stuckReset = true;
+      encp = std::make_unique<H264Encoder>();
+      session_.ResetVideoStream();
+      ++streamResets;
+      pauseTicks = 60;
+      idr_ = true;
+      session_.LogLine(std::format("video: pad stuck since connecting: video stream started over (TID {})",
+                                   session_.VideoTid()));
+    }
     if (session_.TxDelayUs() >= 3000) radioBusyAt = tick;
     const bool kickEarly = frameNo <= 1200;
     if (!firstTick) firstTick = tick, stayedOn = GetTickCount64() - createdMs_ < 4000;
@@ -489,6 +535,7 @@ void Streamer::Run() {
       session_.LogLine("video: the pad takes no IDR, making it reconnect");
       session_.KickPad();
       stallStart = 0;
+      stuckReset = false;
     }
     if (knobs.dumps && stallStart && !stallDumped && tick - stallStart > freq) {
       stallDumped = true;  // (the 6 s before and the first second of the run)
@@ -500,8 +547,10 @@ void Streamer::Run() {
                                    (lastReq - stallStart) * 1000 / freq, idrs - stallIdrs, stallHeldFrames,
                                    phaseUs ? std::format(", send phase +{:.1f} ms", phaseUs / 1000.0) : "",
                                    reqPhaseUs / 1000.0));
+      if (stuckReset) session_.LogLine("video: the stream started over brought the pad back");
       stallStart = 0;
       earlyKicks = 0;
+      stuckReset = false;
       sweeping = false;
       if (phaseUs) phaseRestoreAt = tick + freq * 3;
       if (knobs.dumps) {
@@ -842,8 +891,9 @@ void Streamer::Run() {
     // (The camera gone for 3 s: back to our own clock; the pad follows us then.)
     if (camCtlAt && QpcNow() - camCtlAt > freq * 3) {
       camCtlAt = 0;
-      trimI = trimPpm = 0;
-      session_.LogLine("video: pad camera stopped, frame period back to our clock");
+      trimI = trimPpm = g_padDriftPpm;
+      driftAt = 0;  // (its vsync was the camera's: measured again from the next stall)
+      session_.LogLine("video: pad camera stopped, frame period back to the pad's drift learned");
     }
     gridFrac += (double)period * trimPpm * 1e-6;
     {

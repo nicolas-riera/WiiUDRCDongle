@@ -286,10 +286,21 @@ constexpr int kRevealMs = 380, kLaunchMs = 420;
 inline void DrawToast(Canvas& c, const std::wstring& text, int64_t shownAt, int64_t until) {
   int64_t now = NowMs();
   float a = std::min(EaseOut((now - shownAt) / 180.f), std::clamp((until - now) / 250.f, 0.f, 1.f));
-  float w = c.TextWidth(text, 17) + 48;
-  D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};
+  // One line if it fits, else wrapped on as many as it takes (a long
+  // message ran off both sides of the screen), growing upwards.
+  constexpr float kMaxTextW = kW - 120;
+  const float tw = c.TextWidth(text, 17);
+  if (tw <= kMaxTextW) {
+    const float w = tw + 48;
+    D2D1_RECT_F r{(kW - w) / 2, 340, (kW + w) / 2, 380};
+    c.Fill(r, pal::Rgb(0x2e2e2e, 0.86f * a), 20);
+    c.Text(text, r, 17, pal::Rgb(0xffffff, a), Align::Center);
+    return;
+  }
+  const float h = std::ceil(c.TextHeight(text, 17, kMaxTextW));
+  D2D1_RECT_F r{(kW - kMaxTextW) / 2 - 24, 380 - h - 20, (kW + kMaxTextW) / 2 + 24, 380};
   c.Fill(r, pal::Rgb(0x2e2e2e, 0.86f * a), 20);
-  c.Text(text, r, 17, pal::Rgb(0xffffff, a), Align::Center);
+  c.Text(text, {r.left + 24, r.top + 10, r.right - 24, r.bottom - 10}, 17, pal::Rgb(0xffffff, a), Align::Center);
 }
 
 // GamePad battery in words: percentage and time left (or charge state).

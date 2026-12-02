@@ -437,6 +437,11 @@ int Screenshots(const std::wstring& dir) {
   shell.SetCaptureHeld(0x20 | 0x100);
   shell.SaveSnapshot(dir + L"/pad-capture.png");
   shell.ShowCapture(false);
+  shell.Notify(L"VLC media player est déjà ouvert sur le PC et ne sait pas ouvrir une deuxième fenêtre : ferme-le sur "
+               L"le PC pour l'ouvrir sur le GamePad.");
+  ::Sleep(300);
+  shell.Tick();
+  shell.SaveSnapshot(dir + L"/pad-toast-long.png");
   shell.SetPcLocked(true);  // AOD with the padlock (after its fade-in)
   ::Sleep(2600);
   shell.Tick();

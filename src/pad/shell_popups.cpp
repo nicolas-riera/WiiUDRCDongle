@@ -154,7 +154,8 @@ void Shell::BeginPopupClose(bool topOnly) {
 void Shell::Toast(const std::wstring& s) {
   toastAt_ = NowMs();
   toast_ = s;
-  toastUntil_ = NowMs() + 2000;
+  // (long enough to be read: a long message stays longer)
+  toastUntil_ = NowMs() + 2000 + 45 * (int64_t)std::max<size_t>(0, s.size() > 40 ? s.size() - 40 : 0);
   Render();
 }
 

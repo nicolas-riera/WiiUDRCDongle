@@ -186,6 +186,15 @@ float Canvas::TextWidth(const std::wstring& s, float size, bool bold) {
   return m.widthIncludingTrailingWhitespace;
 }
 
+float Canvas::TextHeight(const std::wstring& s, float size, float width, bool bold) {
+  ComPtr<IDWriteTextLayout> lay;
+  DWrite()->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(size, bold, Align::Left, true), width, 4000,
+                             lay.GetAddressOf());
+  DWRITE_TEXT_METRICS m{};
+  if (lay) lay->GetMetrics(&m);
+  return m.height;
+}
+
 void Canvas::Bitmap(ID2D1Bitmap* b, D2D1_RECT_F r, float opacity) {
   if (b) rt_->DrawBitmap(b, r, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
 }
