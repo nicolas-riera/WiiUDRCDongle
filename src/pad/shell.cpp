@@ -604,6 +604,8 @@ void Shell::Draw(Canvas& c) {
     }
   }
   DrawCursor(c);
+  // A message: over everything, the cursor too.
+  if (!toast_.empty() && !asleep_) DrawToast(c, toast_, toastAt_, toastUntil_);
   // Transition: the previous frame fades out over this one.
   bool trans = false;
   if (transAt_) {
@@ -679,7 +681,6 @@ void Shell::DrawScene(Canvas& c) {
     if (wakeBarUntil_ && NowMs() < wakeBarUntil_) DrawStatusBar(c);
     if (powerMenu_) DrawPowerMenu(c);
     if (confirm_) DrawConfirm(c);
-    if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
     return;
   }
   if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) {
@@ -756,7 +757,6 @@ void Shell::DrawScene(Canvas& c) {
     c.Fill(r, pal::Rgb(0x000000, 0.85f), 8);
     c.Text(debugLabel_, r, 30, pal::Rgb(0xffff40), Align::Center);
   }
-  if (!toast_.empty()) DrawToast(c, toast_, toastAt_, toastUntil_);
   if (graph_) DrawBatteryGraph(c);
   if (stickTest_) DrawStickTest(c);
   if (powerMenu_) DrawPowerMenu(c);
