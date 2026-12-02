@@ -57,7 +57,8 @@ void Shell::DrawMenu(Canvas& c) {
     pill.right = pill.left + c.TextWidth(L"En cours", 12, true) + 20;
     c.Fill(pill, pal::Rgb(0x2fb04a), 10);
     c.Text(L"En cours", pill, 12, pal::kWhite, Align::Center, true);
-    const auto buttons = RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space);
+    const auto buttons = RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space,
+                                    running_ == Mode::Space && SpaceShownWindows() > 1);
     // The line under the title stops before the buttons beside it (many apps
     // open: their names went under them).
     float right = r.right - 20;
@@ -93,9 +94,10 @@ void Shell::DrawMenu(Canvas& c) {
       Item it{b, id};
       DrawFocus(c, it, 26);
       GlossButton(c, b, 23, id == pressed_);
-      const wchar_t* label = id == kRunResume ? L"Reprendre"
-                             : id == kRunChange ? (running_ == Mode::Space ? L"Applis" : L"Changer d'écran")
-                                                : L"Quitter";
+      const wchar_t* label = id == kRunResume    ? L"Reprendre"
+                             : id == kRunWindows ? L"Fenêtres"
+                             : id == kRunChange  ? (running_ == Mode::Space ? L"Applis" : L"Changer d'écran")
+                                                 : L"Quitter";
       c.Text(label, b, 17, id == kRunQuit ? pal::kRed : pal::kText, Align::Center, id == kRunResume);
     }
     rt_->PopLayer();

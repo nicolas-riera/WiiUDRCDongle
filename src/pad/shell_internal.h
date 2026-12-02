@@ -34,7 +34,8 @@ enum Id {
   kSensorBar = 31, kStart0 = 60,  // kStart0 + (int)Mode, Menu..Space
   kSleep0 = 100, kOff0 = 110,     // automatic sleep / turn off choices (+ index)
   kScreen0 = 70,                  // duplication: kScreen0 + screen index
-  kRunResume = 90, kRunChange, kRunQuit,  // running mode panel
+  kRunResume = 90, kRunChange, kRunQuit, kRunWindows,  // running mode panel
+  kWin0 = 270, kWinClose = 280,  // window picker: its windows (6 at most), Close
   // Second espace: tiles of the page, page arrows, Big Picture, the apps on
   // the pad (+ their close buttons).
   kSpaceTile0 = 200, kSpacePrev = 230, kSpaceNext, kSpaceBP, kSpaceRun0 = 240, kSpaceRunX0 = 250,
@@ -54,18 +55,30 @@ inline D2D1_RECT_F MenuTile(int i, Mode running) {
   const float gap = 16, tw = ((float)video::kWidth - 40 - 2 * gap) / 3, y0 = 192, th = 196;
   return {20 + k * (tw + gap), y0, 20 + k * (tw + gap) + tw, y0 + th};
 }
-inline std::vector<std::pair<int, D2D1_RECT_F>> RunButtons(bool change) {
+inline std::vector<std::pair<int, D2D1_RECT_F>> RunButtons(bool change, bool windows = false) {
   std::vector<std::pair<int, D2D1_RECT_F>> v;
   float x = kRunPanel.right - 18, y1 = kRunPanel.bottom - 16, y0 = y1 - 46;
   auto add = [&](int id, float w) {
     v.insert(v.begin(), {id, D2D1_RECT_F{x - w, y0, x, y1}});
     x -= w + 10;
   };
-  add(kRunQuit, 140);
-  if (change) add(kRunChange, 196);
-  add(kRunResume, 160);
+  add(kRunQuit, windows ? 120 : 140);
+  if (change) add(kRunChange, windows ? 130 : 196);
+  if (windows) add(kRunWindows, 140);
+  add(kRunResume, windows ? 140 : 160);
   return v;
 }
+
+// Window picker: 3 cards a row, 2 rows, in the popup card.
+constexpr D2D1_RECT_F kWinCard{30, 52, (float)video::kWidth - 30, 468};
+inline D2D1_RECT_F WinCard(int i, int n) {
+  const float w = 230, h = 150, gap = 14;
+  const int cols = std::min(n, 3), row = i / 3, col = i % 3;
+  const float x0 = ((float)video::kWidth - cols * w - (cols - 1) * gap) / 2;
+  const float y = 104 + row * (h + 12);
+  return {x0 + col * (w + gap), y, x0 + col * (w + gap) + w, y + h};
+}
+constexpr D2D1_RECT_F kWinCloseBtn{(float)video::kWidth - 234, 410, (float)video::kWidth - 54, 456};
 
 // Duplication picker: up to 4 cards per row.
 inline D2D1_RECT_F ScreenCard(int i, int n) {

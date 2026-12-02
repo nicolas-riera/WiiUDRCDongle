@@ -194,6 +194,27 @@ BOOL WINAPI HkGetKeyboardState(PBYTE out) {
   return TRUE;
 }
 
+// The PC's pointer is never confined by a pad program (Sonic Racing
+// CrossWorlds kept it in a 854 x 480 rectangle of the PC's screen, where its
+// window is parked): the confinement is the program's belief only.
+bool ClipVirtual() {
+  space::Shared* sh = g_sh;
+  return sh && (sh->mode == space::Mode::Full || Virt());
+}
+BOOL WINAPI HkClipCursor(const RECT* r) {
+  if (!ClipVirtual()) return oClipCursor(r);
+  g_clipped = r != nullptr;
+  if (r) g_clip = *r;
+  return TRUE;
+}
+BOOL WINAPI HkGetClipCursor(LPRECT r) {
+  if (!ClipVirtual() || !r) return oGetClipCursor(r);
+  if (g_clipped) *r = g_clip;
+  else r->left = GetSystemMetrics(SM_XVIRTUALSCREEN), r->top = GetSystemMetrics(SM_YVIRTUALSCREEN),
+  r->right = r->left + GetSystemMetrics(SM_CXVIRTUALSCREEN), r->bottom = r->top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  return TRUE;
+}
+
 BOOL WINAPI HkSetCursorPos(int x, int y) {  // the PC's pointer stays where the PC user put it
   if (!Virt()) return oSetCursorPos(x, y);
   g_cursor = {x, y};

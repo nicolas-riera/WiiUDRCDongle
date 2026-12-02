@@ -69,7 +69,9 @@ bool Host::BigPictureOpen() const {
 // window for the foreground one a moment ago (its controller configuration is
 // theirs by then); any other once Steam cannot see the controller's input.
 bool Host::ControllerToShown() {
-  std::lock_guard l(mu_);
+  // (the pad's input thread: never waits, see Pad; busy: as last time)
+  std::unique_lock l(mu_, std::try_to_lock);
+  if (!l.owns_lock()) return toShownLogged_ == 1;
   bool r = false;
   for (auto& a : apps_) {
     if (a->id != shown_ || !a->window || a->closing) continue;
@@ -145,7 +147,11 @@ void Host::Pad(const drc::InputState& s, bool forApp, bool keys, bool steamContr
   if (forApp) {
     ps.lx = Axis(s.lx), ps.ly = Axis(s.ly), ps.rx = Axis(s.rx), ps.ry = Axis(s.ry);
   }
-  std::lock_guard l(mu_);
+  // (the pad's input thread: never waits — joining Steam holds the lock up
+  // to 10 s, and the pad, its input unread, left: this state is skipped,
+  // the next one comes a few ms later)
+  std::unique_lock l(mu_, std::try_to_lock);
+  if (!l.owns_lock()) return;
   for (auto& a : apps_) {
     if (a->id != shown_) continue;
     const uint32_t connected = steamController && (a->bigPicture || a->fromBigPicture || a->steamGame) ? 2 : 1;

@@ -13,6 +13,7 @@ Host::Host(Logger log, std::filesystem::path stateFile)
   wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   RestoreState();
   watch_ = std::thread(&Host::Watch, this);
+  thumbs_ = std::thread(&Host::ThumbLoop, this);
 }
 
 Host::~Host() {
@@ -22,6 +23,11 @@ Host::~Host() {
   stop_ = true;
   SetEvent(wake_);
   if (watch_.joinable()) watch_.join();
+  {
+    std::lock_guard t(thumbMu_);
+    thumbCv_.notify_all();
+  }
+  if (thumbs_.joinable()) thumbs_.join();
   cap_.Stop();
   std::lock_guard l(mu_);
   if (steam_ && steam_->v.sh) {
@@ -78,6 +84,11 @@ std::vector<AppView> Host::Apps() const {
     view.asking = a->asking;
     view.fromBigPicture = a->fromBigPicture;
     view.hwnd = a->window;
+    for (HWND h : a->wins) {
+      wchar_t t[256] = {};
+      GetWindowTextW(h, t, 256);  // (another process's: its stored title, no message sent)
+      view.windows.push_back({h, t});
+    }
     for (auto& p : a->procs)
       if (!p->exe.empty() && p->v.sh && p->v.sh->mainHwnd &&
           std::find(view.more.begin(), view.more.end(), p->exe) == view.more.end())
@@ -130,31 +141,120 @@ std::vector<int> Host::TakeAsks() {
   return v;
 }
 
-// The window an app shows: the newest of its programs with one (a game over
-// the launcher or Big Picture that started it).
-HWND Host::BestWindow(const App& app, std::vector<HWND>* popups) const {
-  const Proc* best = nullptr;
+namespace {
+bool HasCaption(HWND h) { return ((DWORD)GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION; }
+}  // namespace
+
+// An app's windows that the pad shows as apps of their own: its programs'
+// visible top-level windows that are not popups (menus, tooltips, lists),
+// dialogs included (a title bar). Not inside another window (WebView2's
+// page: not capturable alone).
+std::vector<HWND> Host::AppWindows(const App& app) const {
+  std::vector<HWND> v;
+  auto add = [&](HWND h) {
+    if (h && IsWindow(h) && IsWindowVisible(h) && GetAncestor(h, GA_ROOT) == h &&
+        std::find(v.begin(), v.end(), h) == v.end())
+      v.push_back(h);
+  };
   for (auto& p : app.procs) {
     if (!p->v.sh || p->released) continue;
-    HWND h = (HWND)(uintptr_t)p->v.sh->mainHwnd;
-    if (!h || !IsWindow(h) || !IsWindowVisible(h)) continue;
-    if (GetAncestor(h, GA_ROOT) != h) continue;  // (inside another window: WebView2's page, not capturable alone)
-    if (!best || p->started >= best->started) best = p.get();
+    const Shared* sh = p->v.sh;
+    add((HWND)(uintptr_t)sh->mainHwnd);
+    for (uint32_t i = 0; i < sh->windowCount && i < (uint32_t)kMaxWindows; ++i) {
+      HWND h = (HWND)(uintptr_t)sh->windows[i].hwnd;
+      if (sh->windows[i].visible && (!sh->windows[i].popup || HasCaption(h))) add(h);
+    }
   }
-  if (!best) return nullptr;
-  HWND main = (HWND)(uintptr_t)best->v.sh->mainHwnd;
+  return v;
+}
+
+// The window an app shows (the one chosen, see Watch: the newest opened
+// unless the user picked another), and its popups over it (menus, tooltips:
+// no title bar), bottom to top.
+HWND Host::BestWindow(const App& app, std::vector<HWND>* popups) const {
+  HWND main = nullptr;
+  for (HWND h : app.recent)
+    if (IsWindow(h) && IsWindowVisible(h)) {
+      main = h;
+      break;
+    }
+  if (!main) return nullptr;
   if (popups) {
     popups->clear();
-    // Its other visible windows over it, bottom to top (z-order).
+    DWORD pid = 0;
+    GetWindowThreadProcessId(main, &pid);
     std::vector<HWND> mine;
-    for (uint32_t i = 0; i < best->v.sh->windowCount && i < (uint32_t)kMaxWindows; ++i) {
-      HWND h = (HWND)(uintptr_t)best->v.sh->windows[i].hwnd;
-      if (h != main && best->v.sh->windows[i].visible && IsWindowVisible(h)) mine.push_back(h);
+    for (auto& p : app.procs) {
+      if (!p->v.sh || p->released || p->pid != pid) continue;
+      const Shared* sh = p->v.sh;
+      for (uint32_t i = 0; i < sh->windowCount && i < (uint32_t)kMaxWindows; ++i) {
+        HWND h = (HWND)(uintptr_t)sh->windows[i].hwnd;
+        if (h == main || !sh->windows[i].visible || !sh->windows[i].popup || !IsWindowVisible(h) || HasCaption(h))
+          continue;
+        // (its own, or nobody's: not another window's menu)
+        HWND owner = GetAncestor(h, GA_ROOTOWNER);
+        if (owner == main || owner == h) mine.push_back(h);
+      }
     }
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT))
       if (std::find(mine.begin(), mine.end(), h) != mine.end()) popups->insert(popups->begin(), h);
   }
   return main;
+}
+
+void Host::Choose(int id, HWND window) {
+  {
+    std::lock_guard l(mu_);
+    for (auto& a : apps_) {
+      if (a->id != id || std::find(a->wins.begin(), a->wins.end(), window) == a->wins.end()) continue;
+      std::erase(a->recent, window);
+      a->recent.insert(a->recent.begin(), window);
+      Log(std::format("space: {}: window {} chosen", Narrow(a->name), (void*)window));
+    }
+  }
+  SetEvent(wake_);
+}
+
+std::map<HWND, std::vector<uint8_t>> Host::Thumbs(int id, int w, int h) {
+  std::lock_guard l(thumbMu_);
+  if (thumbApp_ != id || thumbW_ != w || thumbH_ != h) thumbCache_.clear();
+  thumbApp_ = id, thumbW_ = w, thumbH_ = h;
+  thumbAskedAt_ = GetTickCount64();
+  thumbCv_.notify_one();
+  return thumbCache_;
+}
+
+// The pictures of the asked app's windows: the one shown from its capture,
+// the others drawn by DWM (PrintWindow, full content); on a thread of their
+// own (a program that does not answer must not stop the pad's picker).
+void Host::ThumbLoop() {
+  SetThreadDescription(GetCurrentThread(), L"space-thumbs");
+  for (;;) {
+    int id, w, h;
+    {
+      std::unique_lock l(thumbMu_);
+      thumbCv_.wait_for(l, std::chrono::milliseconds(500), [&] { return stop_.load(); });
+      if (stop_) return;
+      if (!thumbApp_ || GetTickCount64() - thumbAskedAt_ > 2000) continue;
+      id = thumbApp_, w = thumbW_, h = thumbH_;
+    }
+    std::vector<HWND> wins;
+    {
+      std::lock_guard l(mu_);
+      for (auto& a : apps_)
+        if (a->id == id) wins = a->wins;
+    }
+    std::map<HWND, std::vector<uint8_t>> got;
+    for (HWND win : wins) {
+      std::vector<uint8_t> px;
+      const bool shown = win == cap_.target() && id == shown_;
+      if ((shown && cap_.Preview(w, h, px)) || WindowPicture(win, w, h, px)) got[win] = std::move(px);
+    }
+    std::lock_guard l(thumbMu_);
+    if (thumbApp_ != id || thumbW_ != w || thumbH_ != h) continue;
+    for (auto& [hw, px] : got) thumbCache_[hw] = std::move(px);
+    std::erase_if(thumbCache_, [&](auto& e) { return std::find(wins.begin(), wins.end(), e.first) == wins.end(); });
+  }
 }
 
 void Host::Show(int id, OnFrame onFrame) {

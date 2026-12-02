@@ -28,6 +28,7 @@ std::vector<Shell::Item> Shell::Items() const {
     v.push_back({kStickCloseBtn, kStickClose});
     return v;
   }
+  if (winPick_) return WindowPickerItems();
   if (graph_) {
     v.push_back({kGraphMinus, kGraphZoomOut});
     v.push_back({kGraphPlus, kGraphZoomIn});
@@ -41,7 +42,8 @@ std::vector<Shell::Item> Shell::Items() const {
 std::vector<Shell::Item> Shell::MenuItems() const {
   std::vector<Item> v;
   if (running_ != Mode::Menu)
-    for (auto& [id, r] : RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space))
+    for (auto& [id, r] : RunButtons((running_ == Mode::Duplicate && screens_.size() != 1) || running_ == Mode::Space,
+                                    running_ == Mode::Space && SpaceShownWindows() > 1))
       v.push_back({r, id});
   for (int i = 0; i < 4; ++i)
     if (running_ == Mode::Menu || i != (int)running_ - 1) v.push_back({MenuTile(i, running_), i});
@@ -92,6 +94,19 @@ void Shell::MoveFocus(int dx, int dy) {
     } else if (dx) {
       f = f == kConfirmNo ? kConfirmYes : kConfirmNo;
     }
+  } else if (winPick_) {
+    // The cards (3 a row), Close below them.
+    const int n = (int)WindowPickerItems().size() - 1;
+    if (f == kWinClose) {
+      if (dy < 0 && n > 0) f = kWin0 + std::min(n - 1, ((n - 1) / 3) * 3 + 2);
+      else if (dx < 0 && n > 0) f = kWin0 + n - 1;
+    } else {
+      int i = f - kWin0;
+      if (dx) i = std::clamp(i + dx, 0, n - 1);
+      if (dy > 0) i = i + 3 < n ? i + 3 : -1;
+      if (dy < 0 && i >= 3) i -= 3;
+      f = i < 0 ? kWinClose : kWin0 + i;
+    }
   } else if (mode_ == Mode::Space && !powerMenu_ && !graph_) {
     SpaceMove(dx, dy);
     return;
@@ -131,13 +146,13 @@ void Shell::MoveFocus(int dx, int dy) {
     std::vector<int> tiles, run;
     for (auto& it : BaseItems()) {
       if (it.id < 4) tiles.push_back(it.id);
-      if (it.id >= kRunResume && it.id <= kRunQuit) run.push_back(it.id);
+      if (it.id >= kRunResume && it.id <= kRunWindows) run.push_back(it.id);
     }
     auto step = [&](const std::vector<int>& row) {
       auto i = std::find(row.begin(), row.end(), f) - row.begin();
       return row[std::clamp<int>((int)i + dx, 0, (int)row.size() - 1)];
     };
-    bool inRun = f >= kRunResume && f <= kRunQuit;
+    bool inRun = f >= kRunResume && f <= kRunWindows;
     if (dy > 0) f = inRun && !tiles.empty() ? tiles[0] : kSettings;
     else if (dy < 0 && f == kSettings) f = tiles.empty() ? kRunResume : tiles[0];
     else if (dy < 0 && f < 4 && !run.empty()) f = kRunResume;

@@ -23,59 +23,6 @@ std::wstring GameDir(const std::wstring& exe) {
 }
 }  // namespace
 
-// A dialog of the app shown (a window with a title bar over its main one)
-// placed for the PC's screen (VLC's update notice: centred on the monitor,
-// half outside the pad's picture): put in the middle of the main window,
-// where the pad shows it (and touches reach it). Its own place for the
-// program afterwards; a program putting it back is not fought (3 times).
-void Host::FitPopups(HWND main, const std::vector<HWND>& pops) {
-  if (pops.empty()) return;
-  RECT area{};
-  if (!GetClientRect(main, &area)) return;
-  MapWindowPoints(main, nullptr, (POINT*)&area, 2);
-  for (HWND h : pops) {
-    const DWORD st = (DWORD)GetWindowLongW(h, GWL_STYLE);
-    if ((st & WS_CAPTION) != WS_CAPTION || IsIconic(h)) continue;
-    RECT vis{};
-    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &vis, sizeof vis))) GetWindowRect(h, &vis);
-    if (vis.left >= area.left && vis.top >= area.top && vis.right <= area.right && vis.bottom <= area.bottom) continue;
-    RECT wr{};
-    GetWindowRect(h, &wr);
-    const int aw = area.right - area.left, ah = area.bottom - area.top;
-    int w = vis.right - vis.left, hh = vis.bottom - vis.top;
-    // Bigger than the picture and resizable (Eden's settings, 1177 x 752):
-    // the picture's size (as far as it lets itself be made smaller).
-    const bool shrink = (st & WS_THICKFRAME) && (w > aw || hh > ah);
-    // (the visible frame centred; still bigger: its top left corner in it)
-    const int nw = shrink ? std::min(w, aw) : w, nh = shrink ? std::min(hh, ah) : hh;
-    const int x = area.left + std::max(0, (aw - nw) / 2), y = area.top + std::max(0, (ah - nh) / 2);
-    if (!shrink && vis.left == x && vis.top == y) continue;  // (as well placed as it can be)
-    int& tries = fitted_[h];
-    if (tries >= 3) continue;
-    ++tries;
-    const int bx = (wr.right - wr.left) - w, by = (wr.bottom - wr.top) - hh;  // (invisible borders)
-    SetWindowPos(h, nullptr, x - (vis.left - wr.left), y - (vis.top - wr.top), nw + bx, nh + by,
-                 (shrink ? 0 : SWP_NOSIZE) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    Log(std::format("space: dialog {} ({}x{}) was outside the pad's picture: {}", (void*)h, w, hh,
-                    shrink ? std::format("made {}x{}, in its middle", nw, nh) : std::string("put in its middle")));
-  }
-  std::erase_if(fitted_, [](auto& e) { return !IsWindow(e.first); });
-}
-
-// The topmost dialog of the shown app bigger than its main window's picture.
-HWND Host::BigDialog(HWND main, const std::vector<HWND>& pops) const {
-  RECT area{};
-  if (!GetClientRect(main, &area)) return nullptr;
-  for (auto it = pops.rbegin(); it != pops.rend(); ++it) {
-    const DWORD st = (DWORD)GetWindowLongW(*it, GWL_STYLE);
-    if ((st & WS_CAPTION) != WS_CAPTION || IsIconic(*it)) continue;
-    RECT vis{};
-    if (FAILED(DwmGetWindowAttribute(*it, DWMWA_EXTENDED_FRAME_BOUNDS, &vis, sizeof vis))) GetWindowRect(*it, &vis);
-    if (vis.right - vis.left > area.right + 8 || vis.bottom - vis.top > area.bottom + 8) return *it;
-  }
-  return nullptr;
-}
-
 // (mu_ held) A program started from the app's folder since it started, not
 // ours yet: joined as one of its own (its windows go to the pad).
 bool Host::FollowLauncher(App& a, ULONGLONG now) {
@@ -308,8 +255,44 @@ void Host::Watch() {
           if (minimizedSeq > a.minimizedSeen && !a.bigPicture) a.minimizedAt = now, a.minimizedWindow = a.window;
           a.minimizedSeen = minimizedSeq;
         }
+        // Its windows: one opening comes in front (as on the PC); the one
+        // shown closing, the one shown before it comes back.
+        {
+          const std::vector<HWND> now_ = AppWindows(a);
+          auto gone = [&](HWND h) { return std::find(now_.begin(), now_.end(), h) == now_.end(); };
+          std::erase_if(a.wins, gone);
+          std::erase_if(a.recent, gone);
+          for (HWND h : now_)
+            if (std::find(a.wins.begin(), a.wins.end(), h) == a.wins.end()) {
+              a.wins.push_back(h);
+              a.recent.insert(a.recent.begin(), h);
+              if (a.wins.size() > 1) {
+                wchar_t t[128] = {};
+                GetWindowTextW(h, t, 128);
+                Log(std::format("space: {}: window {} \"{}\" opened ({} windows)", Narrow(a.name), (void*)h, Narrow(t),
+                                a.wins.size()));
+                changed = true;
+              }
+            }
+        }
         std::vector<HWND> pops;
         HWND w = BestWindow(a, &pops);
+        // Its program makes it its main window (its input, its geometry).
+        if (w) {
+          for (auto& p : a.procs) {
+            if (!p->v.sh || p->released) continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (p->pid != pid || (HWND)(uintptr_t)p->v.sh->mainHwnd == w) continue;
+            if (a.activated != w || now - a.activatedAt > 1000) {
+              a.activated = w, a.activatedAt = now;
+              InputEvent e{InputType::Activate};
+              e.vk = (uint32_t)(uintptr_t)w;
+              e.delta = (int32_t)((uint64_t)(uintptr_t)w >> 32);
+              p->v.Send(e);
+            }
+          }
+        }
         if (a.minimizedAt && w != a.minimizedWindow) a.minimizedAt = 0;
         if (a.minimizedAt && now - a.minimizedAt > 1200) {
           a.minimizedAt = 0;
@@ -332,7 +315,7 @@ void Host::Watch() {
         // to the pad for an answer. The question gone and the app still
         // there: it was cancelled, the app stays open.
         if (a.closing) {
-          const bool question = w && now - a.closeAt > 250 && (!pops.empty() || !IsWindowEnabled(w));
+          const bool question = w && now - a.closeAt > 250 && (a.wins.size() > 1 || !pops.empty() || !IsWindowEnabled(w));
           if (question) {
             a.calmSince = 0;
             if (!a.asking) {
@@ -432,16 +415,6 @@ void Host::Watch() {
         bool want = std::any_of(apps_.begin(), apps_.end(),
                                 [](auto& a) { return (a->bigPicture || a->steamGame) && !a->closing; });
         steam_->v.sh->adoptChildren = want ? 1 : 0;
-      }
-    }
-    // Its dialogs into the picture; one that cannot fit (Eden's settings stay
-    // 725 px high) is what the pad shows, scaled, while it is open.
-    if (showWindow) {
-      FitPopups(showWindow, showPopups);
-      if (HWND big = BigDialog(showWindow, showPopups)) {
-        auto it = std::find(showPopups.begin(), showPopups.end(), big);
-        showPopups.erase(showPopups.begin(), it + 1);  // (the ones over it stay)
-        showWindow = big;
       }
     }
     // The capture follows the shown app's window (started and stopped here only).

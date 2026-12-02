@@ -422,6 +422,10 @@ void Shell::SpaceActivate(int id) {
       SpaceWaitWindow(r);
       return;
     }
+    if (r.windows.size() > 1) {  // which of its windows
+      OpenWindowPicker(r.id);
+      return;
+    }
     SpaceSwitchTo(r.id);
   } else if (id >= kSpaceRunX0 && id < kSpaceRunX0 + kSpaceMaxRuns) {
     int i = id - kSpaceRunX0;

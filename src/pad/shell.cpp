@@ -149,6 +149,7 @@ void Shell::Sleep() {
     BeginPopupClose();
     if (powerMenu_) focus_ = powerReturnFocus_;
     graph_ = false;
+    winPick_ = 0;
     stickTest_ = 0;
     stickTestShown = false;
     cal_ = {};
@@ -180,6 +181,7 @@ void Shell::Sleep() {
   popOut_.Reset();
   popOutAt_ = 0;
   graph_ = false;
+  winPick_ = 0;
   stickTest_ = 0;
   stickTestShown = false;
   cal_ = {};
@@ -314,6 +316,7 @@ void Shell::GoHome() {
   if (capture_) return;
   if (WakeScreen()) return;
   graph_ = false;
+  winPick_ = 0;
   stickTest_ = 0;
   stickTestShown = false;
   cal_ = {};
@@ -381,6 +384,7 @@ void Shell::Tick() {
   int64_t now = NowMs();
   if (spaceLostAt_ && now - spaceLostAt_ >= 3000) SpaceChanged();  // (no window came back)
   if (spaceWaitReturn_ && spaceWaiting_ && now - spaceWaitAt_ > 120000) SpaceChanged();  // (still none)
+  if (winPick_ && now - winThumbAt_ > 400) Render();  // (the windows' pictures, live)
   bool dirty = animating_, toastGone = false;
   if (!toast_.empty() && now >= toastUntil_) {
     toast_.clear();
@@ -717,7 +721,7 @@ void Shell::DrawScene(Canvas& c) {
       DrawLiveScreen(c);
     }
     if (KbVisible()) DrawKeyboard(c);
-    const bool popup = capture_ || powerMenu_ || confirm_ || graph_ || stickTest_;  // (the keyboard leaves the bar away)
+    const bool popup = capture_ || powerMenu_ || confirm_ || graph_ || stickTest_ || winPick_;  // (the keyboard leaves the bar away)
     if (popup || (wakeBarUntil_ && NowMs() < wakeBarUntil_)) DrawStatusBar(c);
   } else {
     // Behind the menus: what runs (the duplicated screen, live), else the
@@ -758,6 +762,7 @@ void Shell::DrawScene(Canvas& c) {
     c.Text(debugLabel_, r, 30, pal::Rgb(0xffff40), Align::Center);
   }
   if (graph_) DrawBatteryGraph(c);
+  if (winPick_) DrawWindowPicker(c);
   if (stickTest_) DrawStickTest(c);
   if (powerMenu_) DrawPowerMenu(c);
   if (confirm_) DrawConfirm(c);

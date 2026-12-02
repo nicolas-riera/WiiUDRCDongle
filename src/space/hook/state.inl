@@ -9,6 +9,8 @@ std::recursive_mutex g_mu;
 bool g_hooked = false;
 thread_local int t_internal = 0;  // > 0 while we move windows ourselves
 POINT g_cursor{};                 // the pad's pointer, screen coordinates
+RECT g_clip{};                    // the pointer's confinement the program asked for (never applied)
+bool g_clipped = false;
 UINT g_adoptMsg = 0;              // (registered) adopt the window on its own thread
 UINT g_shownMsg = 0;              // (registered, posted) a main pad window was shown: its geometry, activation
 UINT g_pointerMsg = 0;            // (registered, sent) hand the window the pad's pointer message on its thread

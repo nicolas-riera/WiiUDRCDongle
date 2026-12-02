@@ -10,6 +10,7 @@
 #include <set>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -37,6 +38,13 @@ struct AppView {
   bool splash = false;   // its window is a start-up splash (no frame, fixed size, small): still loading
   int fromBigPicture = 0;  // a game started from Big Picture (that app's id): shown once it has a window
   HWND hwnd = nullptr;     // its window on the pad (the PC window's previews)
+  // Its windows, each shown on the pad as an app of its own (a dialog, a
+  // game's window beside its emulator's list), oldest first; `hwnd` is the one shown.
+  struct Win {
+    HWND h;
+    std::wstring title;
+  };
+  std::vector<Win> windows;
   bool asking = false;     // closing, it waits for an answer to a question of its
 };
 
@@ -94,6 +102,12 @@ class Host {
   void Text(const std::wstring& s);
   void Repeat();  // the last picture again (after a popup of ours covered it)
   bool Preview(int id, int w, int h, std::vector<uint8_t>& bgra) const;
+  // One of the app's windows to show (AppView::windows): it stays the one
+  // shown until another opens or it closes.
+  void Choose(int id, HWND window);
+  // Small pictures of an app's windows (w x h BGRA), refreshed in the
+  // background while asked for (a picture each half second at most).
+  std::map<HWND, std::vector<uint8_t>> Thumbs(int id, int w, int h);
   // Something changed (an app started, got its window, ended); any thread.
   std::function<void()> onChanged;
   // Apps that could not start (id, message for the user), since the last call.
@@ -145,11 +159,22 @@ class Host {
     ULONGLONG launcherSince = 0;  // all its programs gone without a window since
     ULONGLONG launcherScanAt = 0;
     std::vector<DWORD> launcherTried;  // (could not be joined: not again)
+    // Its windows (apps of their own on the pad): in order of appearance,
+    // and the most recently shown first; the one shown is recent.front().
+    std::vector<HWND> wins, recent;
+    HWND activated = nullptr;     // its program told to make it its main window
+    ULONGLONG activatedAt = 0;
   };
+  std::vector<HWND> AppWindows(const App& app) const;  // (mu_ held) its windows now
+  void ThumbLoop();
+  std::thread thumbs_;
+  std::mutex thumbMu_;
+  std::condition_variable thumbCv_;
+  int thumbApp_ = 0;            // (thumbMu_) the app whose windows' pictures are wanted
+  int thumbW_ = 0, thumbH_ = 0;
+  ULONGLONG thumbAskedAt_ = 0;
+  std::map<HWND, std::vector<uint8_t>> thumbCache_;  // (thumbMu_)
   bool FollowLauncher(App& a, ULONGLONG now);
-  void FitPopups(HWND main, const std::vector<HWND>& pops);  // (watch thread) dialogs into the pad's picture
-  std::map<HWND, int> fitted_;
-  HWND BigDialog(HWND main, const std::vector<HWND>& pops) const;  // shown instead of `main` (too big for it)  // (watch thread) dialogs moved, times  // (mu_ held) a program from its folder joined
   static bool HasVisibleWindow(const Proc& p);  // (a question it asks: still on the pad)
   Shared Defaults() const;
   bool StartProc(App& app, const std::wstring& exe, const std::wstring& args, const std::wstring& dir,
@@ -178,7 +203,7 @@ class Host {
   ULONGLONG focusSince_ = 0;  // Steam told Big Picture is the foreground window since
   std::atomic<bool> controllerWanted_{false};
   std::atomic<bool> padFocus_{false};
-  int toShownLogged_ = -1;          // (diagnostics: last ControllerToShown / XInput mode logged)
+  std::atomic<int> toShownLogged_{-1};        // (diagnostics: last ControllerToShown / XInput mode logged)
   uint32_t connectedLogged_ = 0;
   std::atomic<bool> controllerSafe_{false};  // Steam cannot see the controller's input unmuted
   std::atomic<int> steamJoins_{0};

@@ -293,7 +293,21 @@ void Controller::Start(const ui::WiiAssets& assets) {
   h.spaceRunning = [this] {
     std::vector<pad::SpaceRun> v;
     if (!space_) return v;
-    for (auto& a : space_->Apps()) v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more, a.splash, a.fromBigPicture});
+    for (auto& a : space_->Apps()) {
+      v.push_back({a.id, a.name, a.icon, a.window, a.bigPicture, a.minimized, a.more, a.splash, a.fromBigPicture});
+      for (auto& w : a.windows) v.back().windows.push_back({(uint64_t)(uintptr_t)w.h, w.title});
+      v.back().shownWin = (uint64_t)(uintptr_t)a.hwnd;
+    }
+    return v;
+  };
+  h.spaceChooseWindow = [this](int id, uint64_t win) {
+    if (space_) space_->Choose(id, (HWND)(uintptr_t)win);
+  };
+  h.spaceWindowThumbs = [this](int id) {
+    std::map<uint64_t, std::vector<uint8_t>> v;
+    if (space_)
+      for (auto& [hw, px] : space_->Thumbs(id, pad::ScreenChoice::kThumbW, pad::ScreenChoice::kThumbH))
+        v[(uint64_t)(uintptr_t)hw] = std::move(px);
     return v;
   };
   h.spaceLaunch = [this](int index) {

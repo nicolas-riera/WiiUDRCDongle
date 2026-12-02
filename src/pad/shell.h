@@ -71,6 +71,14 @@ struct SpaceRun {
   std::vector<std::wstring> more;  // programs it started with a window (their files: icons)
   bool splash = false;   // only a start-up splash so far (still loading)
   int fromBigPicture = 0;  // a game started from Big Picture (that app's id)
+  // Its windows, each shown as an app of its own (a dialog, an emulator's
+  // game window), oldest first; shownWin: the one it shows.
+  struct Win {
+    uint64_t id = 0;
+    std::wstring title;
+  };
+  std::vector<Win> windows;
+  uint64_t shownWin = 0;
 };
 
 struct BatteryPoint {
@@ -174,6 +182,9 @@ class Shell {
     std::function<int()> spaceBigPicture;
     std::function<void(int id)> spaceShow;      // the app shown (its frames, its input); 0: none
     std::function<void(int id)> spaceClose;
+    // One of an app's windows to show; its windows' pictures (192 x 108 BGRA).
+    std::function<void(int id, uint64_t win)> spaceChooseWindow;
+    std::function<std::map<uint64_t, std::vector<uint8_t>>(int id)> spaceWindowThumbs;
     std::function<void()> spaceCloseAll;
     // The on-screen keyboard's keys, for what the pad shows (the duplicated
     // screen: the PC; an app of the Second espace: that app). `ch`: the
@@ -353,6 +364,12 @@ class Shell {
                                    // screen stays until its first picture (SpaceRevealIfReady)
   void SpaceRevealIfReady();
   void SpaceSwitchTo(int id);
+  // The window picker of an app with several windows (shell_windows.cpp).
+  void OpenWindowPicker(int app);
+  void DrawWindowPicker(ui::Canvas& c);
+  std::vector<Item> WindowPickerItems() const;
+  const SpaceRun* WinPickRun() const;
+  int SpaceShownWindows() const;  // the shown app's windows (HOME's "Fenêtres" from 2)
   std::vector<int> spaceRecent_;   // apps shown, most recent first
   std::vector<int> spaceGamesSeen_;  // games from Big Picture already brought to the pad
   bool SpaceOverApp() const;       // the list drawn over an open app (live, blurred)
@@ -466,7 +483,7 @@ class Shell {
   int64_t titleT_ = 0;
   bool titleFading_ = false;
   uint64_t thumbSeq_ = 0;
-  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || stickTest_ || KbVisible(); }
+  bool Popup() const { return capture_ || powerMenu_ || confirm_ || graph_ || stickTest_ || winPick_ || KbVisible(); }
   // Joystick test (shell_sticks.cpp): the stick drawn in its gate (at rest,
   // moving, pushed to the edge), and a guided calibration: let go, push
   // each way, turn along the edge.
@@ -558,6 +575,9 @@ class Shell {
   int animPhase_ = -1;  // charging animation step
   // Overlays.
   bool graph_ = false;
+  int winPick_ = 0;  // the app whose window picker is open
+  std::map<uint64_t, ui::ComPtr<ID2D1Bitmap>> winThumbs_;
+  int64_t winThumbAt_ = 0;
   BatteryInfo graphInfo_;
   // Battery graph view: the visible window is [now - back - span, now - back]
   // (seconds). `level` indexes GraphSpans(); span / back ease towards their

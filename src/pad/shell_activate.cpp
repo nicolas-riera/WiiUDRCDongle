@@ -59,6 +59,21 @@ void Shell::Activate(int id) {
       transForward_ = true;  // like unlocking a phone into an app
     }
     Render();
+  } else if (id == kRunWindows) {
+    OpenWindowPicker(spaceApp_);
+  } else if (id >= kWin0 && id < kWin0 + 6 && winPick_) {
+    const SpaceRun* r = WinPickRun();
+    const int i = id - kWin0, app = winPick_;
+    if (!r || i >= (int)r->windows.size()) return;
+    const uint64_t win = r->windows[i].id;
+    winPick_ = 0;
+    winThumbs_.clear();
+    focus_ = overlayFocus_;
+    if (host_.spaceChooseWindow) host_.spaceChooseWindow(app, win);
+    Render();
+    SpaceSwitchTo(app);
+  } else if (id == kWinClose) {
+    Back();
   } else if (id == kRunChange && running_ == Mode::Space) {
     spacePicking_ = true;
     SetMode(Mode::Space);
@@ -302,9 +317,11 @@ void Shell::Back() {
     return;
   }
   if (Popup()) BeginPopupClose(/*topOnly=*/true);
-  if (confirm_ || graph_ || stickTest_) {
+  if (confirm_ || graph_ || stickTest_ || winPick_) {
     confirm_.reset();
     graph_ = false;
+    winPick_ = 0;
+    winThumbs_.clear();
     stickTest_ = 0;
     stickTestShown = false;
     cal_ = {};

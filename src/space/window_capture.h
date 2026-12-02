@@ -17,6 +17,11 @@
 
 namespace space {
 
+// A window's picture as DWM has it (PrintWindow, full content: a cloaked
+// window too), scaled into w x h BGRA (black bars). False: none (empty, or
+// all black: a game drawing past DWM's copy).
+bool WindowPicture(HWND h, int w, int ht, std::vector<uint8_t>& bgra);
+
 class WindowCapture {
  public:
   using OnFrame = std::function<void(std::vector<uint8_t>&& i420)>;

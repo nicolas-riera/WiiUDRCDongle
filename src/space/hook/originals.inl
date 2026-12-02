@@ -26,6 +26,8 @@ decltype(&BringWindowToTop) oBringWindowToTop;
 decltype(&GetActiveWindow) oGetActiveWindow;
 decltype(&GetCursorPos) oGetCursorPos;
 decltype(&SetCursorPos) oSetCursorPos;
+decltype(&ClipCursor) oClipCursor;
+decltype(&GetClipCursor) oGetClipCursor;
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using XInputGetCapsFn = DWORD(WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
 using SetLongFn = LONG_PTR(NTAPI*)(HWND, int, LONG_PTR, BOOL);

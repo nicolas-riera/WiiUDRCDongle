@@ -36,14 +36,17 @@ HWND ChildAt(HWND top, POINT screen) {
   return cur;
 }
 
-// The pad window under a screen point: the topmost shown one (popups,
-// dialogs over the main window), else the main window.
+// The pad window under a screen point: the topmost shown popup over the
+// main window (menus, tooltips, lists), else the main window. (Its other
+// windows, dialogs included, are apps of their own on the pad: never.)
 HWND TopAt(POINT s, HWND main) {
   std::vector<HWND> shown;
   {
     std::lock_guard l(g_mu);
     for (auto& w : g_wins)
-      if (w.shown && w.h != main) shown.push_back(w.h);
+      if (w.shown && w.h != main && w.popup &&
+          ((DWORD)GetWindowLongW(w.h, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
+        shown.push_back(w.h);
   }
   if (shown.empty()) return main;
   for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
@@ -337,7 +340,8 @@ void Dispatch(const space::InputEvent& e) {
         {
           std::lock_guard l(g_mu);
           Managed* m = Find(want);
-          if (m && !m->popup && m->shown) {  // another pad window of the program on the pad
+          // another pad window of the program on the pad (a dialog too: a title bar)
+          if (m && m->shown && (!m->popup || ((DWORD)GetWindowLongW(want, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)) {
             g_main = want;
             switched = true;
           }

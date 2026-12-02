@@ -166,6 +166,8 @@ void InstallHooks() {
   Hook(L"user32", "GetCapture", (void*)HkGetCapture, &oGetCapture);
   Hook(L"user32", "GetCursorPos", (void*)HkGetCursorPos, &oGetCursorPos);
   Hook(L"user32", "SetCursorPos", (void*)HkSetCursorPos, &oSetCursorPos);
+  Hook(L"user32", "ClipCursor", (void*)HkClipCursor, &oClipCursor);
+  Hook(L"user32", "GetClipCursor", (void*)HkGetClipCursor, &oGetClipCursor);
   Hook(L"user32", "GetMessagePos", (void*)HkGetMessagePos, &oGetMessagePos);
   Hook(L"user32", "GetKeyState", (void*)HkGetKeyState, &oGetKeyState);
   Hook(L"user32", "GetAsyncKeyState", (void*)HkGetAsyncKeyState, &oGetAsyncKeyState);

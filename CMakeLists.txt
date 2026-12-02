@@ -61,6 +61,7 @@ add_library(ui STATIC
   src/pad/shell_items.cpp
   src/pad/shell_graph.cpp
   src/pad/shell_sticks.cpp
+  src/pad/shell_windows.cpp
   src/pad/shell_input.cpp
   src/pad/shell_activate.cpp
   src/pad/shell_popups.cpp
@@ -149,6 +150,7 @@ add_executable(WiiUDRCDongle WIN32
   src/win/pcm_fifo.cpp
   src/space/catalog.cpp
   src/space/window_capture.cpp
+  src/space/window_picture.cpp
 )
 target_link_libraries(WiiUDRCDongle PRIVATE ui netapi32 secur32 wtsapi32 mfplat mf mfuuid mfsensorgroup wmcodecdspuuid
                       windowsapp dwmapi d3d11 dxgi userenv)
