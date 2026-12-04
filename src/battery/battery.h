@@ -94,7 +94,7 @@ class BatteryTracker {
   };
 
   // tracker.cpp
-  void StartBattery(int64_t now, PowerState prev);
+  void StartBattery(int64_t now, PowerState prev, uint8_t raw);
   void OnBattery(int64_t now, uint8_t raw, BatteryView& v);
   double Observe(int64_t now, const PadLoad& load);
   void Sample(int64_t now, uint8_t raw, const PadLoad& load);
@@ -161,6 +161,7 @@ class BatteryTracker {
   bool afterCharge_ = false;  // battery session right after a charge (readings inflated)
   int64_t lastDropT_ = 0;     // last time the displayed percentage went down
   double lastSoc_ = -1, lastVar_ = 0;  // persisted for restarts
+  double leftRaw_ = 0;        // the reading when last seen on battery (persisted)
   int64_t unplugT_ = 0;       // last unplug after a charge (the voltage relaxes for ~20 min)
   int64_t fullSinceT_ = 0;    // "full" reported since (it flaps at plug-in)
   int64_t chargeDoneT_ = 0;   // the pad finished a charge then (top-ups since: still full when unplugged)
