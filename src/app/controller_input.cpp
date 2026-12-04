@@ -119,7 +119,8 @@ void Controller::OnInput(const drc::InputState& s) {
       }
       // The keyboard combination: only where the keyboard opens (a game in
       // the controller mode keeps those buttons).
-      const bool kbWhere = padMode_ == (int)pad::Mode::Duplicate || padMode_ == (int)pad::Mode::Space;
+      const bool kbWhere = padMode_ == (int)pad::Mode::Duplicate || padMode_ == (int)pad::Mode::Extend ||
+                           padMode_ == (int)pad::Mode::Space;
       if (!kbLatched_ && kbWhere && (held & kKeyboardCombo) == kKeyboardCombo) {
         kbLatched_ = true;
         inEvents_.push_back({kKeyboardRequest, held, false, 0, 0, false});

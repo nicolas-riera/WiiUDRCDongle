@@ -77,7 +77,7 @@ bool Shell::WakeScreen() {
   wakeBarUntil_ = Barless() ? NowMs() + kWakeBarMs : 0;
   EndSleep();
   ApplyBacklight();
-  coveredScreen_ = coveredScreen_ || (mode_ == Mode::Duplicate && dupStreaming_);
+  coveredScreen_ = coveredScreen_ || (mode_ == Mode::Duplicate && dupStreaming_) || ScreenStreaming();
   Render();
   return true;
 }

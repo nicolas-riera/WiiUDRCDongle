@@ -316,6 +316,8 @@ class Controller {
   std::atomic<int> padVolume_{-1};               // volume slider (raw), RX thread
   void ApplyPcAudioRoute();
   std::vector<win::MonitorInfo> monitors_;
+  std::wstring extendGdi_;   // Second écran's virtual screen while on (its GDI name, DISPLAYn)
+  bool dupExtend_ = false;   // the screen duplicated is Second écran's (the PC keeps its sound)
   // Screen picker live thumbnails (captured on their own thread, ~10 per s).
   std::thread thumbThread_;
   HANDLE thumbStop_ = nullptr;

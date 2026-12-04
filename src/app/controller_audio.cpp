@@ -7,7 +7,7 @@ namespace app {
 // device is muted; with the pad's volume at its minimum, the PC keeps its
 // sound. Follows the slider live.
 void Controller::ApplyPcAudioRoute() {
-  if (!pcAudio_ || !duplicating_) return;
+  if (!pcAudio_ || !duplicating_ || dupExtend_) return;
   bool padSilent = (padVolume_ >= 0 && padVolume_ <= kPadVolumeMuted) || padAsleep_;
   pcAudio_->MutePc(!padSilent);
 }

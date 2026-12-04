@@ -181,7 +181,12 @@ void Controller::Start(const ui::WiiAssets& assets) {
     // The duplication mode is the controller mode plus the screen: its
     // controller is plugged once a screen is chosen (startDuplicate).
     Log(std::format("running mode: {}", (int)r));
-    if (r != pad::Mode::Duplicate) StopDuplicate();
+    if (r != pad::Mode::Duplicate && r != pad::Mode::Extend) StopDuplicate();
+    if (r != pad::Mode::Extend && !extendGdi_.empty()) {  // Second écran left: its screen off
+      const std::wstring e = win::vdd::SetActive(false);
+      Log("second screen: off" + (e.empty() ? std::string() : ": " + usb::Narrow(e)));
+      extendGdi_.clear();
+    }
     // (Second espace: plugged from the start, for every app: games outside
     // Steam, the web; Steam is joined first, see space::Host::PrepareController)
     spaceActive_ = r == pad::Mode::Space;  // (its apps keep running otherwise: closed only when quit)
@@ -189,7 +194,8 @@ void Controller::Start(const ui::WiiAssets& assets) {
       space_->WantController(spaceActive_);
       steamJoinsSeen_ = space_->SteamJoins();
     }
-    SetVirtualPad(r == pad::Mode::Controller || (r == pad::Mode::Duplicate && duplicating_) ||
+    SetVirtualPad(r == pad::Mode::Controller ||
+                  ((r == pad::Mode::Duplicate || r == pad::Mode::Extend) && duplicating_) ||
                   r == pad::Mode::Space);
   };
   h.listScreens = [this] {
@@ -205,6 +211,35 @@ void Controller::Start(const ui::WiiAssets& assets) {
     }
     return v;
   };
+  h.extendScreen = [this](std::wstring* why) -> int {
+    if (!win::vdd::Installed()) {
+      *why = L"Installe d'abord le pilote d'écran virtuel : paramètres de l'appli sur le PC, onglet Système.";
+      return -1;
+    }
+    std::wstring gdi;
+    if (std::wstring e = win::vdd::SetActive(true, &gdi); !e.empty() || gdi.empty()) {
+      *why = e.empty() ? L"L'écran virtuel n'est pas apparu." : e;
+      Log("second screen: " + usb::Narrow(*why));
+      return -1;
+    }
+    // (Windows lists the new monitor a moment after the change)
+    for (int tries = 0; tries < 30; ++tries) {
+      monitors_ = win::ListMonitors();
+      for (int i = 0; i < (int)monitors_.size(); ++i) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof mi;
+        if (GetMonitorInfoW(monitors_[i].handle, &mi) && !_wcsicmp(mi.szDevice, gdi.c_str())) {
+          extendGdi_ = gdi;
+          Log(std::format("second screen: on, {}", usb::Narrow(gdi)));
+          return i;
+        }
+      }
+      Sleep(100);
+    }
+    win::vdd::SetActive(false);
+    *why = L"L'écran virtuel n'est pas apparu.";
+    return -1;
+  };
   h.startDuplicate = [this](int i) {
     if (i < 0 || i >= (int)monitors_.size()) return;
     if (!screenCap_) screenCap_ = std::make_unique<win::ScreenCapture>([this](const std::string& s) { Log(s); });
@@ -218,7 +253,13 @@ void Controller::Start(const ui::WiiAssets& assets) {
       lastScreen_.clear();
     }
     SetVirtualPad(true);
-    if (!emuPad_) {  // (the emulator plays on the PC: no PC sound rerouting)
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof mi;
+    const bool extend = !extendGdi_.empty() && GetMonitorInfoW(monitors_[i].handle, &mi) && !_wcsicmp(mi.szDevice, extendGdi_.c_str());
+    dupExtend_ = extend;
+    if (extend) {  // (Second écran: a screen more, the PC keeps its sound)
+      if (pcAudio_) pcAudio_->Stop();
+    } else if (!emuPad_) {  // (the emulator plays on the PC: no PC sound rerouting)
       pcAudio_->Start();
       ApplyPcAudioRoute();
     }

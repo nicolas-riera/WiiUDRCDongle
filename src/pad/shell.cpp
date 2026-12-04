@@ -72,6 +72,9 @@ void Shell::Start(bool fresh, Mode resume, bool sleep) {
     for (int i = 0; i < (int)screens_.size(); ++i)
       if (screens_[i].name == dupNameRaw_ && (index < 0 || i == dupIndex_)) index = i;
     if (index >= 0) StartDuplicate(index);
+  } else if (!fresh && wasRunning == Mode::Extend && host_.extendScreen) {
+    std::wstring why;
+    if (const int index = host_.extendScreen(&why); index >= 0) StartExtend(index);
   }
   // The Second espace's apps kept running while the pad was away.
   spaceRuns_ = host_.spaceRunning ? host_.spaceRunning() : std::vector<SpaceRun>{};
@@ -127,7 +130,7 @@ void Shell::Disconnected() {
 
 bool Shell::AutoSleepScreen() const {
   if (running_ != Mode::Menu) return false;  // a mode is open: never by itself
-  return mode_ == Mode::Menu || mode_ == Mode::Settings || mode_ == Mode::Extend || mode_ == Mode::Space ||
+  return mode_ == Mode::Menu || mode_ == Mode::Settings || (mode_ == Mode::Extend && !ScreenStreaming()) || mode_ == Mode::Space ||
          (mode_ == Mode::Duplicate && !dupStreaming_);
 }
 
@@ -329,7 +332,7 @@ void Shell::GoHome() {
     return;
   }
   if (mode_ != Mode::Menu) host_.sound(running_ != Mode::Menu ? Sfx::HomeOpen : Sfx::Cancel);
-  bool fromScreen = mode_ == Mode::Duplicate && dupStreaming_ && !picking_;
+  bool fromScreen = ScreenStreaming();
   if (mode_ == Mode::Controller || fromScreen) menuInAt_ = NowMs();
   zoomAt_ = 0;
   zoomBg_.Reset();
@@ -359,6 +362,10 @@ void Shell::SetMode(Mode m) {
     if (screens_.size() == 1) StartDuplicate(0);  // nothing to choose
   } else if (host_.setThumbsLive) {
     host_.setThumbsLive(false);
+  }
+  if (m == Mode::Extend && extendIndex_ >= 0) {
+    StartExtend(extendIndex_);
+    extendIndex_ = -1;
   }
   if (m == Mode::Space) {
     if (spacePicking_ || !spaceApp_) {
@@ -486,7 +493,7 @@ bool Shell::SaveSnapshot(const std::wstring& path) {
 
 void Shell::Render() {
   // The keyboard goes with the screen it types into (home menu, app closed).
-  if (kb_.open && !((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()))
+  if (kb_.open && !(ScreenStreaming() || SpaceShowing()))
     kb_.open = false, kb_.closeAt = 0;
   screenShown = ShowingScreen();
   popupShown = Popup();
@@ -508,7 +515,7 @@ void Shell::Render() {
   }
   SpaceRevealIfReady();
   StepWindowHold();
-  if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) coveredScreen_ = true;
+  if (ScreenStreaming() || SpaceShowing()) coveredScreen_ = true;
   if (transPending_) {
     transPending_ = false;
     Snapshot(snap_);
@@ -688,7 +695,7 @@ void Shell::DrawScene(Canvas& c) {
     if (confirm_) DrawConfirm(c);
     return;
   }
-  if ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) {
+  if (ScreenStreaming() || SpaceShowing()) {
     // Under a popup (or an indicator, or the status bar after waking): the
     // duplicated screen stays visible and live, the captured frames reach
     // the pad only through these frames meanwhile.
@@ -731,7 +738,7 @@ void Shell::DrawScene(Canvas& c) {
     // Wii U Menu's floating icons.
     float in = menuInAt_ ? EaseOut((NowMs() - menuInAt_) / 300.f) : 1.f;
     if (in >= 1) menuInAt_ = 0;
-    liveBehind_ = (dupStreaming_ && running_ == Mode::Duplicate) || (running_ == Mode::Space && spaceApp_);
+    liveBehind_ = (dupStreaming_ && IsDup(running_)) || (running_ == Mode::Space && spaceApp_);
     if (liveBehind_) {
       DrawLiveScreen(c, true, in);  // lightly blurred: the menu's text stays readable
       c.Fill({0, 0, kW, kH}, pal::Rgb(0x000000, 0.35f * in));

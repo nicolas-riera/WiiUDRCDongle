@@ -38,17 +38,29 @@ void Shell::Activate(int id) {
       Render();
       return;
     }
+    // Second écran: its virtual screen first (the driver may be missing).
+    if (m == Mode::Extend && !(dupStreaming_ && running_ == Mode::Extend)) {
+      std::wstring why;
+      const int index = host_.extendScreen ? host_.extendScreen(&why) : -1;
+      if (index < 0) {
+        host_.sound(Sfx::Error);
+        Toast(why.empty() ? L"Le Second écran n'est pas disponible" : why);
+        Render();
+        return;
+      }
+      extendIndex_ = index;
+    }
     auto t = tileNow_.find(id);
     D2D1_RECT_F from = t != tileNow_.end() ? t->second : MenuTile(id, running_);
     SetMode(m);
     host_.sound(Sfx::DecideApp);  // (the launch; a screen picked afterwards is a menu click)
-    if (mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_)) StartZoom(from);
+    if (mode_ == Mode::Controller || ScreenStreaming()) StartZoom(from);
   } else if (id == kRunResume) {
     // What runs is already behind: the menu just fades away (over the live
     // duplicated screen), or cross-fades into the controller mode.
     host_.sound(Sfx::HomeClose);
     if (running_ == Mode::Space) spacePicking_ = spaceApp_ == 0;
-    bool screen = (running_ == Mode::Duplicate && dupStreaming_) || (running_ == Mode::Space && spaceApp_);
+    bool screen = (IsDup(running_) && dupStreaming_) || (running_ == Mode::Space && spaceApp_);
     SetMode(running_);
     if (screen) {
       transPending_ = false;
@@ -117,7 +129,7 @@ void Shell::Activate(int id) {
       spacePicking_ = true;
     }
     // The duplicated screen behind fades into the floating icons (not white).
-    if ((running_ == Mode::Duplicate || running_ == Mode::Space) && screenUnder_) {
+    if ((IsDup(running_) || running_ == Mode::Space) && screenUnder_) {
       ReleaseBackground();
       bgFrom_ = screenUnder_;
     }
@@ -401,10 +413,24 @@ void Shell::StartDuplicate(int index) {
   SetRunning(Mode::Duplicate);
 }
 
+// Second écran: the virtual screen, duplicated (its frames, the finger on it).
+void Shell::StartExtend(int index) {
+  if (host_.setThumbsLive) host_.setThumbsLive(false);
+  picking_ = false;
+  dupStreaming_ = true;
+  dupIndex_ = index;
+  dupNameRaw_.clear();
+  dupName_ = L"Écran virtuel du GamePad";
+  coveredScreen_ = false;
+  if (host_.startDuplicate) host_.startDuplicate(index);
+  SetRunning(Mode::Extend);
+  screenShown = ShowingScreen();
+}
+
 // What runs. Replacing or quitting it stops it (the controller unplugs the
 // virtual controller, stops the screen capture).
 void Shell::SetRunning(Mode r) {
-  if (r != Mode::Duplicate) dupStreaming_ = false;
+  if (!IsDup(r)) dupStreaming_ = false;
   if (r == running_) return;
   running_ = r;
   if (host_.runningChanged) host_.runningChanged(r);

@@ -84,7 +84,7 @@ void Shell::DrawMenu(Canvas& c) {
         x += kIcon + kGap;
       }
     } else {
-      std::wstring detail = running_ == Mode::Duplicate ? (dupName_.empty() ? L"Écran du PC" : dupName_)
+      std::wstring detail = IsDup(running_) ? (dupName_.empty() ? L"Écran du PC" : dupName_)
                             : vpad_ && vpadKind_      ? L"Manette Xbox 360 branchée sur le PC"
                             : vpad_                   ? L"Manette Switch Pro branchée sur le PC"
                                                       : L"Manette virtuelle indisponible";

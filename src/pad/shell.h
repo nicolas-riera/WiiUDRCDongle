@@ -164,6 +164,9 @@ class Shell {
     // Duplication mode.
     std::function<std::vector<ScreenChoice>()> listScreens;
     std::function<void(int index)> startDuplicate;  // the screen frames replace the UI
+    // Second écran: its virtual screen turned on, its index in the screens
+    // (listScreens' order, refreshed); -1 and why if it cannot be.
+    std::function<int(std::wstring* why)> extendScreen;
     std::function<void(bool down, float x, float y)> touchScreen;
     std::function<void()> repeatScreen;  // re-send the last screen frame (a popup closed)
     // Latest duplicated frame if newer than seq (drawn live under popups).
@@ -336,7 +339,7 @@ class Shell {
   Status status_;
   int brightness_ = 4;
   std::wstring combo_;
-  std::array<bool, 6> available_{true, true, true, false, true, true};
+  std::array<bool, 6> available_{true, true, true, true, true, true};
   // Second espace: the app list (a page of tiles, a folder open), the apps on
   // the pad, the one shown.
   std::vector<SpaceItem> spaceItems_;
@@ -414,7 +417,7 @@ class Shell {
   // A screen without the status bar: the controller mode, the duplicated
   // screen, a Second espace app.
   bool Barless() const {
-    return mode_ == Mode::Controller || (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing();
+    return mode_ == Mode::Controller || ScreenStreaming() || SpaceShowing();
   }
   void SpaceShowApp(int id, D2D1_RECT_F from, bool reveal = false);
   void SpaceConfirmQuit(std::function<void()> then);
@@ -433,6 +436,14 @@ class Shell {
   std::vector<ScreenChoice> screens_;
   std::vector<ui::ComPtr<ID2D1Bitmap>> screenThumbs_;
   bool dupStreaming_ = false;   // a screen is duplicated (runs, even under the menu)
+  int extendIndex_ = -1;  // Second écran: the screen to start, once its tile is activated
+  // The duplicated screen (or Second écran's) is what the pad shows.
+  bool ScreenStreaming() const {
+    return (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) ||
+           (mode_ == Mode::Extend && dupStreaming_ && running_ == Mode::Extend);
+  }
+  static bool IsDup(Mode m) { return m == Mode::Duplicate || m == Mode::Extend; }
+  void StartExtend(int index);
   bool picking_ = false;        // the screen picker is shown
   std::wstring dupName_;        // duplicated screen
   Mode running_ = Mode::Menu;   // what runs (Menu = nothing)
@@ -548,10 +559,10 @@ class Shell {
   // animates over it (a battery alert, the status bar, a toast) never takes
   // them (A on a low battery alert opened the menu).
   bool ScreenHasInput() const {
-    return ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) && !Popup() && !asleep_;
+    return (ScreenStreaming() || SpaceShowing()) && !Popup() && !asleep_;
   }
   bool ShowingScreen() const {
-    return ((mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing()) && !Popup() && !asleep_ &&
+    return (ScreenStreaming() || SpaceShowing()) && !Popup() && !asleep_ &&
            !fadeAt_ && !OverlayAnimating();
   }
   void StartDuplicate(int index);

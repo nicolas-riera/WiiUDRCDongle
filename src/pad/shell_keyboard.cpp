@@ -44,7 +44,7 @@ void Shell::ToggleKeyboard() {
     return;
   }
   // Over what the pad shows (the duplicated screen, an app), nothing else on it.
-  const bool screen = (mode_ == Mode::Duplicate && dupStreaming_ && !picking_) || SpaceShowing();
+  const bool screen = ScreenStreaming() || SpaceShowing();
   if (!screen || asleep_ || capture_ || powerMenu_ || confirm_ || graph_ || winPick_) return;
   kb_.layout = SystemKeyboard();  // (the PC's layout now: it may have changed)
   kb_.open = true;
