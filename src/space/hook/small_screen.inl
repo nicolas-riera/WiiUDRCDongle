@@ -16,11 +16,21 @@ LONG SmallW() {
   return sh ? sh->clientW & ~15 : 0;
 }
 
+// Where that screen is: where its window really is (the pad's client area,
+// at the park spot), and where it is told its window is (GetWindowRect: the
+// real place). Told the screen at 0,0 while its window was elsewhere, Remote
+// Desktop in full screen laid its session out at the bottom of the pad, its
+// connection bar under it.
+RECT SmallRect() {
+  space::Shared* sh = g_sh;
+  if (!sh) return {};
+  return {sh->parkX, sh->parkY, sh->parkX + SmallW(), sh->parkY + sh->clientH};
+}
+
 void ShrinkMonitorInfo(MONITORINFO* mi) {
   space::Shared* sh = g_sh;
   if (!SmallScreen() || !sh || !mi) return;
-  mi->rcMonitor.right = mi->rcMonitor.left + SmallW();
-  mi->rcMonitor.bottom = mi->rcMonitor.top + sh->clientH;
+  mi->rcMonitor = SmallRect();
   mi->rcWork = mi->rcMonitor;
 }
 
@@ -45,6 +55,7 @@ void ShrinkMode(DWORD mode, DM* dm) {
   if (!SmallScreen() || !sh || !dm || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS)) return;
   dm->dmPelsWidth = SmallW();
   dm->dmPelsHeight = sh->clientH;
+  dm->dmPosition = {sh->parkX, sh->parkY};
 }
 using EnumDsExWFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DEVMODEW*, DWORD);
 using EnumDsExAFn = BOOL(WINAPI*)(LPCSTR, DWORD, DEVMODEA*, DWORD);
@@ -82,8 +93,7 @@ HRESULT STDMETHODCALLTYPE HkOutputGetDesc(void* self, DXGI_OUTPUT_DESC* d) {
   const HRESULT hr = oOutputGetDesc(self, d);
   space::Shared* sh = g_sh;
   if (SUCCEEDED(hr) && d && sh && SmallScreen()) {
-    d->DesktopCoordinates.right = d->DesktopCoordinates.left + SmallW();
-    d->DesktopCoordinates.bottom = d->DesktopCoordinates.top + sh->clientH;
+    d->DesktopCoordinates = SmallRect();
   }
   return hr;
 }

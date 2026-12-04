@@ -439,6 +439,8 @@ int SmallScreenMetric(int i, int v) {
     case SM_CXSCREEN: case SM_CXFULLSCREEN: case SM_CXMAXIMIZED: case SM_CXVIRTUALSCREEN: return sh->clientW & ~15;  // (see SmallW)
     case SM_CYSCREEN: case SM_CYFULLSCREEN: case SM_CYMAXIMIZED: case SM_CYVIRTUALSCREEN: return sh->clientH;
     case SM_CMONITORS: return 1;
+    case SM_XVIRTUALSCREEN: return sh->parkX;  // (see SmallRect)
+    case SM_YVIRTUALSCREEN: return sh->parkY;
     default: return v;
   }
 }

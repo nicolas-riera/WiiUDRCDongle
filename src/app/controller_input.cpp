@@ -187,16 +187,20 @@ void Controller::OnInput(const drc::InputState& s) {
         touchOn_ = s.touched ? touchOn_ + 1 : 0;
         bool touched = prevTouch_ ? (s.touched || ++touchOff_ < 14) : touchOn_ >= 3;
         if (s.touched) touchOff_ = 0;
-        // While in contact: on the duplicated screen every position change is
-        // passed on (it follows the finger exactly); the menus only need moves
-        // of a few pixels. Nothing before the press counts.
-        const float mx = duplicating_ ? 0.f : 0.006f, my = duplicating_ ? 0.f : 0.01f;
+        // While in contact: on the duplicated screen (or a Second espace
+        // app) every position change is passed on (it follows the finger
+        // exactly); the menus only need moves of a few pixels. Nothing before
+        // the press counts.
+        const bool onScreen = duplicating_ || (spaceActive_ && shell_->screenShown);
+        const float mx = onScreen ? 0.f : 0.006f, my = onScreen ? 0.f : 0.01f;
         bool touchChanged = touched != prevTouch_ ||
                             (touched && s.touched && (std::abs(s.touchX - prevTx_) > mx || std::abs(s.touchY - prevTy_) > my));
-        // Duplication: Windows drops an injected contact that stops getting
-        // updates, so a held finger is repeated every 50 ms.
+        // Windows drops an injected contact that stops getting updates, so a
+        // held finger is repeated every 50 ms. (Second espace too: Remote
+        // Desktop sends the finger on as touch, and the remote PC dropped a
+        // still one: only quick moves got through.)
         ULONGLONG nowTouch = GetTickCount64();
-        if (duplicating_ && touched && nowTouch - lastTouchSent_ >= 50) touchChanged = true;
+        if (onScreen && touched && nowTouch - lastTouchSent_ >= 50) touchChanged = true;
         if (touchChanged) lastTouchSent_ = nowTouch;
         float tx = s.touched ? s.touchX : prevTx_, ty = s.touched ? s.touchY : prevTy_;
         if ((pressed && !latchedMask) || touchChanged) {

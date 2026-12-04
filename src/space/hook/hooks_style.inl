@@ -82,6 +82,7 @@ BOOL WINAPI HkGetWindowPlacement(HWND h, WINDOWPLACEMENT* wp) {
 // pad's made Qt lay its window out for the PC's screen: Eden running a game
 // fullscreen drew its picture 1920x1032 in an 854x480 window, cut off.
 BOOL WINAPI HkGetWindowRect(HWND h, LPRECT r) {
+  if (SmallScreen()) return oGetWindowRect(h, r);  // (its screen is told where its windows really are: SmallRect)
   if (g_sh && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) {
     std::lock_guard l(g_mu);
     if (Managed* m = MainManaged(h)) {
