@@ -51,7 +51,7 @@ void BatteryTracker::Record(int64_t now, bool force) {
   recX_ = {};
   recS_ = 0;
   if (FILE* f = _wfopen(csv_.c_str(), L"ab")) {
-    // (then the time left shown, the cut-off it went down to, the rate seen:
+    // (then the time left shown, the cut-off reading it went down to, the rate seen:
     // to look into the estimate later)
     double span = 0;
     const double seen = state_ == PowerState::Battery ? ObservedRate(now, &span) : -1;
@@ -98,7 +98,7 @@ void BatteryTracker::Load() {
     if (eq == std::string::npos) continue;
     std::string k = line.substr(0, eq);
     double d = atof(line.c_str() + eq + 1);
-    if (states_.Parse(k, line.substr(eq + 1))) continue;
+    if (states_.Parse(k, line.substr(eq + 1)) || volt_.Parse(k, d)) continue;
     if (model_.Parse(k, d)) haveModel = true;
     else if (curve_.Parse(k, d)) haveCurve = true;
     else if (k == "chargerPctPerH") learned_.chargePctPerH = d;
@@ -153,6 +153,7 @@ void BatteryTracker::Save() const {
   std::string o = model_.Serialize();
   o += curve_.Serialize();
   o += states_.Serialize();
+  o += volt_.Serialize();
   o += std::format("chargerPctPerH={}\nchargeSessions={}\n", learned_.chargePctPerH, learned_.chargeSessions);
   for (int f = 0; f < kFeatures; ++f) o += std::format("usual{}={}\n", f, usual_[f]);
   o += std::format(

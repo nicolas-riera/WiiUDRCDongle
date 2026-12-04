@@ -127,6 +127,7 @@ add_executable(WiiUDRCDongle WIN32
   src/battery/ocv.cpp
   src/battery/state_map.cpp
   src/battery/learn.cpp
+  src/battery/volt_track.cpp
   src/app/settings.cpp
   src/app/tray.cpp
   src/app/settings_window.cpp
@@ -172,7 +173,7 @@ target_link_libraries(selftest PRIVATE dongle)
 
 # Offline simulation of the battery estimator (no hardware).
 add_executable(battery_test tests/battery_test.cpp src/battery/tracker.cpp src/battery/charge.cpp src/battery/store.cpp src/battery/drain_model.cpp src/battery/sessions.cpp src/battery/ocv.cpp
-               src/battery/state_map.cpp src/battery/learn.cpp)
+               src/battery/state_map.cpp src/battery/learn.cpp src/battery/volt_track.cpp)
 target_include_directories(battery_test PRIVATE src)
 
 # Virtual camera ("Wii U GamePad" webcam): COM media source DLL for

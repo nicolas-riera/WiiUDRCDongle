@@ -81,6 +81,26 @@ void BatteryTracker::LearnDischarge(int64_t now, double end) {
   states_.Learn(pts, end, fromFull, unplugT_, model_, usual_);
 }
 
+// The load against the pad at full brightness and nothing else, as the
+// drain model weighs each feature (a dim screen: ~0.6).
+double BatteryTracker::VoltRel(const Features& x) const {
+  const double ref = model_.Rate(Features{1, 1, 0, 0, 0});
+  return ref > 0 ? model_.Rate(x) / ref : 1;
+}
+
+// A discharge that ran to the shut-down (just now): its readings, minute by
+// minute from the history file, against the minutes it had left.
+void BatteryTracker::LearnVolt(int64_t now) {
+  bool fromFull = false;
+  const std::vector<StatePoint> pts = LastDischarge(&fromFull);
+  if (pts.size() < 20 || now - pts.back().t > kRunGapS) return;
+  const int64_t end = pts.back().t + 60;
+  std::vector<VoltTrack::Point> v;
+  for (const StatePoint& p : pts)
+    if (p.raw > 100) v.push_back({(end - p.t) / 60.0, p.raw, VoltRel(p.x)});
+  volt_.Learn(v, fromFull);
+}
+
 void BatteryTracker::UseLearnedStates(double rawAtUsual, double extra) {
   if (!kUseLearned) return;
   double z, var;

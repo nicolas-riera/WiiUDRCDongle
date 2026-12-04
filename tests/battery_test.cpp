@@ -9,6 +9,7 @@
 //  3. replay: `battery_test --replay app.log [battery.ini]` runs the app log's
 //     readings (from what that battery.ini had learned).
 #include "battery/battery.h"
+#include "drc/input.h"
 
 #include <array>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -192,7 +194,11 @@ void Healthy() {
   }
   printf("worst error %d, monotonic %d\n", worst, (int)mono);
   CHECK(mono, "percentage went up on battery");
-  CHECK(worst <= 12, "worst error %d", worst);
+  // (The shown charge follows the voltage since 2026-12-04, fitted on the
+  // user's real discharges, the reference: battery_test --csv. This pad's
+  // voltage reads 9 units high after a charge, the user's ~2: it reads low
+  // here for the first half hour.)
+  CHECK(worst <= 18, "worst error %d", worst);
   PrintModel(sim.bt);
 
   // 4. Plug at about 15 %, charge 25 min, unplug: not 100, near the truth.
@@ -391,9 +397,108 @@ int Replay(const char* path, const char* ini) {
   printf("%d readings\n", n);
   return 0;
 }
+// The app's history (battery.csv, a point per minute) played back as the pad's
+// readings every 5 s, from nothing learned: on each discharge that ran to the
+// shut-down, how far the time left and the percentage shown were from what
+// happened. `battery_test --csv battery.csv [-v]`
+int ReplayCsv(const char* path, bool verbose) {
+  struct Row {
+    int64_t t;
+    char st;
+    double raw, screen, vib, spk;
+    int level, cam;
+  };
+  std::vector<Row> rows;
+  {
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+      Row r{};
+      long long t;
+      int pct, raw10, soc10;
+      if (sscanf(line.c_str(), "%lld,%d,%c,%d,%d,%d,%lf,%lf,%d,%lf", &t, &pct, &r.st, &raw10, &r.level, &soc10,
+                 &r.screen, &r.vib, &r.cam, &r.spk) != 10)
+        continue;
+      r.t = t;
+      r.raw = raw10 / 10.0;
+      rows.push_back(r);
+    }
+  }
+  auto dir = FreshDir(L"battery_test_csv");
+  BatteryTracker bt(dir);
+  PadLoad load;
+  struct Shown {
+    int64_t t;
+    int left, pct;
+  };
+  std::vector<Shown> run;  // the current discharge, as shown
+  int64_t runT0 = 0;
+  double sumAbs = 0, sumBias = 0, sumPct = 0;
+  int n = 0, runs = 0;
+  auto endRun = [&](int64_t endT, bool toShutDown) {
+    if (getenv("BT_DEBUG")) printf("end of a run: %zu points, to the shut-down %d\n", run.size(), (int)toShutDown);
+    if (toShutDown && run.size() > 20) {
+      ++runs;
+      const double total = (endT - runT0) / 60.0;
+      double a = 0, b = 0, p = 0;
+      int k = 0;
+      std::string trace;
+      for (size_t i = 0; i < run.size(); ++i) {
+        const Shown& s = run[i];
+        const double really = (endT - s.t) / 60.0;
+        if (s.left < 0) continue;
+        a += std::abs(s.left - really), b += s.left - really;
+        p += std::abs(s.pct - 100.0 * really / total);  // (as if it had been full at the start)
+        ++k;
+        if (verbose && i % 4 == 0) trace += std::format(" {:.0f}:{}/{}%", really, s.left, s.pct);
+      }
+      printf("run of %4.1f min: time left off by %4.1f min on average (bias %+5.1f), %% off by %4.1f%s\n", total,
+             a / std::max(1, k), b / std::max(1, k), p / std::max(1, k), k ? "" : " (nothing shown)");
+      if (verbose) printf("   really:shown/pct%s\n", trace.c_str());
+      sumAbs += a, sumBias += b, sumPct += p, n += k;
+    }
+    run.clear();
+  };
+  int64_t prevT = 0;
+  char prevSt = 0;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const Row& r = rows[i];
+    if (prevT && r.t - prevT > 150) {  // the pad was away
+      if (prevSt == 'B') endRun(prevT + 60, rows[i - 1].level <= 3);
+      bt.DisconnectedAt(prevT + 60);
+    }
+    // The minute up to this point, every 5 s (the raw between this point and the next one).
+    const Row* next = i + 1 < rows.size() && rows[i + 1].t - r.t <= 150 ? &rows[i + 1] : nullptr;
+    for (int s = 0; s < 60; s += 5) {
+      const int64_t t = r.t + s;
+      double raw = r.raw;
+      if (next && next->raw > 0 && raw > 0) raw += (next->raw - raw) * s / 60.0;
+      uint8_t power = r.st == 'B' ? 0 : r.st == 'C' ? (drc::PWR_USB | drc::PWR_CHARGING) : drc::PWR_USB;
+      load.backlight = (int)std::lround(r.screen * 5);
+      load.camera = r.cam != 0;
+      load.vibrationS += r.vib * 5;
+      load.speakerS += r.spk * 5;
+      if (r.st == 'B' && raw <= 0) continue;  // (no reading yet)
+      auto v = bt.UpdateAt(t, r.st == 'B' ? (uint8_t)r.level : 0, (uint8_t)std::lround(raw), power, load);
+      if (r.st == 'B' && s == 0) {
+        if (run.empty()) runT0 = t;
+        run.push_back({t, v.minutesLeft, v.pct});
+      }
+    }
+    // Plugged in: at the end (its lowest level, the reading at the cut-off), or before.
+    if (r.st != 'B' && prevSt == 'B') endRun(prevT + 60, rows[i - 1].level <= 3 && rows[i - 1].raw < 146);
+    prevT = r.t, prevSt = r.st;
+  }
+  if (prevSt == 'B') endRun(prevT + 60, rows.back().level <= 3);
+  printf("%d runs to the shut-down: time left off by %.1f min on average (bias %+.1f), %% off by %.1f\n", runs,
+         sumAbs / std::max(1, n), sumBias / std::max(1, n), sumPct / std::max(1, n));
+  PrintModel(bt);
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 3 && !strcmp(argv[1], "--csv")) return ReplayCsv(argv[2], argc >= 4 && !strcmp(argv[3], "-v"));
   // --replay app.log [battery.ini]
   if (argc >= 3 && !strcmp(argv[1], "--replay")) return Replay(argv[2], argc >= 4 ? argv[3] : nullptr);
   Healthy();

@@ -136,6 +136,8 @@ BatteryView BatteryTracker::UpdateAt(int64_t now, uint8_t level, uint8_t raw, ui
 // Unplugged, or connected on battery: where the charge starts from.
 void BatteryTracker::StartBattery(int64_t now, PowerState prev) {
   sessBegin_ = now;
+  volt_.SessionStart();
+  voltRel_ = -1;
   fullLearned_ = false;
   rawEma_ = 0;
   pct_ = -1;
@@ -252,9 +254,11 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   }
   if (stepS_ >= kStepS) Step(now);
 
-  // Shown: the filter's estimate, carried forward since its last step.
-  const double rate = std::max(0.02, model_.Rate(recent_));
-  double s = std::max(0.0, model_.soc() - rate * stepS_ / 60);
+  // Shown: the charge read off the voltage (volt_track.h). (The filter's
+  // estimate, carried forward since its last step, was off by ~11 points on
+  // the user's discharges; it still learns the drain per feature.)
+  const double rel = voltRel_ >= 0 ? voltRel_ : VoltRel(recent_);
+  double s = volt_.Pct(rawEma_, rel);
   if (afterCharge_ && !sessFromFull_) s = std::min(s, 99.0);
   // The pad's warnings are hard evidence: its red LED means <= 15 %,
   // blinking <= 5 % (left before it cuts off). Its other levels only teach
@@ -288,19 +292,12 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   lastVar_ = model_.socVar();
   v.pct = pct_;
 
-  // Time left: at the recent load, down to where the pad cuts off. A worn
-  // battery stops before 0 % under a heavy load, and it is the peaks that
-  // cut it: the motor's bursts sag the voltage while they last, so with
-  // vibration lately the cut-off is taken with the motor running. Smoothed
-  // over a couple of minutes so it does not jump with each burst.
-  // (Drawing the rate towards how fast the charge went lately made it worse
-  // in the simulator, the model off by 30 % included: the filter's charge
-  // lags the truth, then catches up at a level edge. battery.csv now keeps
-  // the time left, the cut-off and that rate, to look into real cases.)
-  Features peak = recent_;
-  peak[kVibration] = std::max(peak[kVibration], vibPeak_);
-  cutShown_ = std::max(0.0, CutSoc(model_.Rate(peak)));
-  const double m = std::max(0.0, pct_ - cutShown_) / rate;
+  // Time left: the reading's distance to the cut-off at the load lately,
+  // over the pace it falls at that load (volt_track.h; the filter's figure
+  // was off by 10-17 min on the user's discharges). Smoothed over a couple
+  // of minutes so it does not jump with each burst.
+  cutShown_ = volt_.Cut(rel);
+  const double m = volt_.MinutesLeft(rawEma_, rel);
   const double el = leftT_ ? std::max(0.0, (now - leftT_) / 60.0) : 0;
   leftT_ = now;
   if (minutesLeft_ < 0) {
@@ -334,6 +331,9 @@ void BatteryTracker::Step(int64_t now) {
 
   model_.Predict(dt, x);
   sessions_.Add(dt, x);
+  const double rel = VoltRel(x);
+  voltRel_ = voltRel_ < 0 ? rel : voltRel_ + (rel - voltRel_) * (1 - std::exp(-dt / 4));
+  volt_.Add((now - sessBegin_) / 60.0, raw, voltRel_);
   for (int f = 0; f < kFeatures; ++f) {
     usual_[f] += (x[f] - usual_[f]) * (1 - std::exp(-dt / kUsualTauMin));
     recent_[f] += (x[f] - recent_[f]) * (1 - std::exp(-dt / kRecentTauMin));
@@ -453,6 +453,11 @@ void BatteryTracker::DisconnectedAt(int64_t now) {
     } else {
       CloseSession(now, 'D');
     }
+    // Down to the cut-off (its last level, the reading at it): the line the
+    // voltage followed, learned. (Its own test: a worn battery cuts off at
+    // level 3 under a light load, which the one above misses.)
+    const double rel = voltRel_ >= 0 ? voltRel_ : VoltRel(recent_);
+    if (level_ >= 1 && level_ <= 3 && rawEma_ > 100 && rawEma_ - volt_.Cut(rel) < 4) LearnVolt(now);
   }
   state_ = PowerState::Unknown;
   rawTick_ = 0;

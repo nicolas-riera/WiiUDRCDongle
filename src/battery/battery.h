@@ -26,6 +26,7 @@
 #include "battery/drain_model.h"
 #include "battery/sessions.h"
 #include "battery/state_map.h"
+#include "battery/volt_track.h"
 
 namespace app {
 
@@ -106,6 +107,9 @@ class BatteryTracker {
   std::vector<battery::StatePoint> LastDischarge(bool* fromFull) const;
   // The learned states as evidence for the filter (learn.cpp).
   void UseLearnedStates(double rawAtUsual, double extra);
+  // The time left and charge shown come off the voltage (volt_track.h).
+  double VoltRel(const battery::Features& x) const;  // the load against full brightness alone
+  void LearnVolt(int64_t now);  // a discharge that ran to the shut-down (learn.cpp)
   double CutSoc(double rate) const;  // charge left when the pad cuts off at that drain
   int HealthPct() const;
   // charge.cpp
@@ -126,6 +130,8 @@ class BatteryTracker {
   battery::OcvCurve curve_;
   battery::SessionLog sessions_;
   battery::StateMap states_;  // what each level and reading was worth, in hindsight
+  battery::VoltTrack volt_;
+  double voltRel_ = -1;       // the load lately (~4 min), for the time left
   double lastStateSoc_ = -1, lastStateVar_ = 0, lastStateRaw_ = 0;
   int edgeLevel_ = 0;         // the lasting level the filter last heard about (0: none yet)
   std::vector<BatteryPoint> history_;
