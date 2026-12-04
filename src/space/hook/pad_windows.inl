@@ -255,5 +255,6 @@ void HookThread(DWORD tid) {
     ResetEvent(g_hookDone);
   }
   SetEvent(g_hookWake);
-  WaitForSingleObject(g_hookDone, 1000);  // (set before the caller goes on)
+  if (WaitForSingleObject(g_hookDone, 1000) != WAIT_OBJECT_0)  // (set before the caller goes on)
+    HookLog("hook: thread %lu: message hooks still not set after 1 s", tid);
 }

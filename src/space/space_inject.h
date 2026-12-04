@@ -150,6 +150,25 @@ inline std::wstring StageDll(const std::wstring& built) {
   return staged;
 }
 
+// The antivirus examines a module the first time it is mapped as code
+// (Defender: up to 10 s for a new build, or once its signatures change),
+// holding up whoever loads it: injected into a program that already runs, the
+// program's loading thread waits and the injection times out (Chrome joined
+// after 10 s, its window never came, 2026-12-03). Mapped here first, the wait
+// is ours, in the background. Returns how long it took (ms).
+inline DWORD WarmModule(const std::wstring& dll) {
+  const ULONGLONG t0 = GetTickCount64();
+  HANDLE f = CreateFileW(dll.c_str(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return 0;
+  if (HANDLE m = CreateFileMappingW(f, nullptr, PAGE_EXECUTE_READ | SEC_IMAGE, 0, 0, nullptr)) {
+    if (void* v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, 0)) UnmapViewOfFile(v);
+    CloseHandle(m);
+  }
+  CloseHandle(f);
+  return (DWORD)(GetTickCount64() - t0);
+}
+
 // Loads `dll` (full path of space_hook.dll, see StageDll) into `process` and attaches it
 // (SpaceAttach, run outside the loader lock): it reads its shared block
 // (CreateShared first) and sets hookReady once its hooks are in place.

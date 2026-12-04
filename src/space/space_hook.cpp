@@ -87,9 +87,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpaceAttach(LPVOID) {
   g_inEvent = ev ? ev : CreateEventW(nullptr, FALSE, FALSE, nullptr);
   g_sh = sh;
   g_hooked = true;
+  const ULONGLONG t0 = GetTickCount64();
   InstallHooks();
+  const ULONGLONG t1 = GetTickCount64();
   oGetCursorPos(&g_cursor);
   HookExistingThreads();
+  if (const ULONGLONG t2 = GetTickCount64(); t2 - t0 > 300 || Tracing())
+    HookLog("hook: attached in %llu ms (hooks %llu ms, %zu threads with windows %llu ms)", t2 - t0, t1 - t0,
+            g_hookedThreads.size(), t2 - t1);
   if (sh->mode == space::Mode::Claim) g_quietArmed = sh->claimUntil != 0, g_quietUntil = GetTickCount64() + 3000;
   CloseHandle(CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr));
   return 0;

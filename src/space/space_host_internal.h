@@ -55,7 +55,10 @@ inline std::wstring CommandLine(HANDLE h) {
   return std::wstring(us->Buffer, us->Length / 2);
 }
 
-constexpr DWORD kAttachAccess = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+// How long the module may take to load and attach in a program: the
+// antivirus may hold its first load for 10 s (see WarmModule).
+constexpr DWORD kInjectMs = 30000;
+constexpr DWORD kAttachAccess =PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                                 PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE | PROCESS_TERMINATE;
 
 // Running processes of a program (by image path), its helpers left out.

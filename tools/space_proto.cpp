@@ -262,6 +262,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("  log: %s\n", sh->log);
     return 0;
   }
+  setvbuf(stdout, nullptr, _IONBF, 0);  // (read while it runs, or after a timeout)
   init_apartment(apartment_type::multi_threaded);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   int secs = 3, i = 1;
@@ -270,7 +271,26 @@ int wmain(int argc, wchar_t** argv) {
   DWORD attachPid = 0;
   std::vector<DWORD> also;
   std::wstring claim, run;
-  bool release = true;
+  bool release = true, warm = false;  // (--warm: the module mapped here first, timed)
+  // A program started on a desktop of its own: running as on the PC (not
+  // started for the pad) yet never seen by the user, for the claim tests.
+  if (argc >= 3 && !wcscmp(argv[1], L"--hidden-start")) {
+    HDESK d = CreateDesktopW(L"WiiUDRCTest", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    if (!d) return printf("CreateDesktop failed %lu\n", GetLastError()), 1;
+    std::wstring cmd = L"\"" + std::wstring(argv[2]) + L"\"";
+    for (int j = 3; j < argc; ++j) cmd += L" " + std::wstring(argv[j]);
+    STARTUPINFOW si{sizeof si};
+    si.lpDesktop = (LPWSTR)L"WiiUDRCTest";
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+      return printf("CreateProcess failed %lu\n", GetLastError()), 1;
+    WaitForInputIdle(pi.hProcess, 10000);
+    printf("pid %lu\n", pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseDesktop(d);  // (kept by the program's threads)
+    return 0;
+  }
   for (; i < argc; ++i) {
     if (!wcscmp(argv[i], L"--secs") && i + 1 < argc) secs = _wtoi(argv[++i]);
     else if (!wcscmp(argv[i], L"--click") && i + 2 < argc) {
@@ -281,6 +301,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (!wcscmp(argv[i], L"--claim") && i + 1 < argc) claim = argv[++i];
     else if (!wcscmp(argv[i], L"--run") && i + 1 < argc) run = argv[++i];
     else if (!wcscmp(argv[i], L"--keep")) release = false;
+    else if (!wcscmp(argv[i], L"--warm")) warm = true;
     else if (!wcscmp(argv[i], L"--also") && i + 1 < argc) also.push_back(_wtoi(argv[++i]));
     else break;
   }
@@ -296,6 +317,7 @@ int wmain(int argc, wchar_t** argv) {
   SetCurrentDirectoryW(dll.substr(0, dll.find_last_of(L'\\') + 1).c_str());  // (space_last.bmp goes next to us)
   dll = space::StageDll(dll);
   printf("module %ls\n", dll.c_str());
+  if (warm) printf("warmed in %lu ms\n", space::WarmModule(dll));
 
   static space::Shared init{};
   Fill(init);
@@ -336,8 +358,9 @@ int wmain(int argc, wchar_t** argv) {
   g_sh = g_view.sh;
   printf("pid %lu (%s), pad client %dx%d at %d,%d\n", pi.dwProcessId, attachPid ? "attached, claim mode" : "started",
          init.clientW, init.clientH, init.parkX, init.parkY);
+  const ULONGLONG injectAt = GetTickCount64();
   bool ok = space::Inject(pi.hProcess, dll.c_str(), g_sh, 10000, &err);
-  printf("hook attached: %s %ls\n", ok ? "yes" : "NO", err.c_str());
+  printf("hook attached: %s %ls (%llu ms)\n", ok ? "yes" : "NO", err.c_str(), GetTickCount64() - injectAt);
   PumpLog();
   if (!ok) {
     if (!attachPid) TerminateProcess(pi.hProcess, 1);

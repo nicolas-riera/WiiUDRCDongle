@@ -13,6 +13,32 @@ Host::Host(Logger log, std::filesystem::path stateFile)
   RestoreState();
   watch_ = std::thread(&Host::Watch, this);
   thumbs_ = std::thread(&Host::ThumbLoop, this);
+  warmStop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  warm_ = std::thread(&Host::WarmLoop, this);
+}
+
+// The module mapped once now, then every few minutes (the antivirus examines
+// it again once its signatures change), so a launch never waits for it.
+void Host::WarmLoop() {
+  SetThreadDescription(GetCurrentThread(), L"space-warm");
+  bool first = true;
+  do {
+    const std::wstring dll = Dll();
+    if (first) {  // earlier builds' copies: those a program still has loaded cannot be deleted, and stay
+      first = false;
+      const fs::path dir = fs::path(dll).parent_path();
+      std::error_code ec;
+      int gone = 0;
+      for (const auto& e : fs::directory_iterator(dir, ec)) {
+        const std::wstring n = e.path().filename().wstring();
+        if (!_wcsnicmp(n.c_str(), L"space_hook-v", 12) && e.path() != fs::path(dll) && DeleteFileW(e.path().c_str()))
+          ++gone;
+      }
+      if (gone) Log(std::format("space: {} copies of earlier hook modules deleted", gone));
+    }
+    const DWORD ms = WarmModule(dll);
+    if (ms > 300) Log(std::format("space: hook module examined by the antivirus in {} ms (before any launch)", ms));
+  } while (WaitForSingleObject(warmStop_, 10 * 60 * 1000) == WAIT_TIMEOUT);
 }
 
 std::wstring Host::Dll() const {
@@ -28,6 +54,9 @@ Host::~Host() {
   stop_ = true;
   SetEvent(wake_);
   if (watch_.joinable()) watch_.join();
+  SetEvent(warmStop_);
+  if (warm_.joinable()) warm_.join();
+  CloseHandle(warmStop_);
   {
     std::lock_guard t(thumbMu_);
     thumbCv_.notify_all();

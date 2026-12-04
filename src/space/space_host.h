@@ -224,6 +224,9 @@ class Host {
   int capFor_ = 0;  // (watcher) the app the capture runs for
   WindowCapture cap_;
   std::thread watch_;
+  std::thread warm_;  // (the module shown to the antivirus before any launch, see WarmModule)
+  HANDLE warmStop_ = nullptr;
+  void WarmLoop();
   // Launches run here, never on the caller's (UI) thread: joining a program,
   // injecting the module, waiting for it can take seconds.
   std::vector<std::thread> launches_;

@@ -87,7 +87,7 @@ bool Host::StartProc(App& app, const std::wstring& exe, const std::wstring& args
   init.mode = Mode::Full;
   init.adoptChildren = 1;
   std::wstring e;
-  if (!CreateShared(pi.dwProcessId, &init, &p->v) || !Inject(pi.hProcess, Dll().c_str(), p->v.sh, 10000, &e)) {
+  if (!CreateShared(pi.dwProcessId, &init, &p->v) || !Inject(pi.hProcess, Dll().c_str(), p->v.sh, kInjectMs, &e)) {
     Log("space: injection failed: " + Narrow(e));
     TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hThread);
@@ -117,7 +117,7 @@ bool Host::AttachProc(App& app, DWORD pid, const Shared& init, std::wstring* err
     return false;
   }
   const std::wstring dll = reuse.empty() ? Dll() : reuse;  // (the module it already has, if any)
-  if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, 10000, &e)) {
+  if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, kInjectMs, &e)) {
     Log(std::format("space: attaching to pid {} failed: {}", pid, Narrow(e)));
     p->v.Close();
     if (p->h) CloseHandle(p->h);
@@ -156,7 +156,7 @@ bool Host::AttachSteam(std::wstring* err) {
     return false;
   }
   const std::wstring dll = reuse.empty() ? Dll() : reuse;
-  if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, 10000, &e)) {
+  if (!p->h || !CreateShared(pid, &init, &p->v) || !Inject(p->h, dll.c_str(), p->v.sh, kInjectMs, &e)) {
     Log("space: attaching to Steam failed: " + Narrow(e));
     p->v.Close();
     if (p->h) CloseHandle(p->h);
@@ -190,12 +190,17 @@ int Host::Launch(const CatalogItem& item, std::wstring* err) {
   }
   std::vector<DWORD> running = item.aumid.empty() ? RunningInstances(item.target) : std::vector<DWORD>{};
   std::lock_guard l(mu_);
-  for (auto& a : apps_)
+  for (auto& a : apps_) {
+    // Tapped again while it starts: the same start, still on its way.
+    if (a->starting && a->name == item.name && !a->closing) return a->id;
     for (auto& p : a->procs)
       if (std::find(running.begin(), running.end(), p->pid) != running.end() && p->claim) {
-        if (err) *err = L"Cette appli a déjà une fenêtre sur le GamePad.";
+        if (err)
+          *err = a->closing ? item.name + L" se ferme encore : réessaie dans quelques secondes."
+                            : L"Cette appli a déjà une fenêtre sur le GamePad.";
         return 0;
       }
+  }
   app->id = nextId_++;
   app->starting = true;
   const int id = app->id;
