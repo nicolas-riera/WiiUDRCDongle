@@ -8,10 +8,18 @@
 // 854x480 looked too coarse and the Steam overlay did not fit in it.)
 // (part of space_hook.cpp, inside its anonymous namespace)
 
+// Its width a multiple of 16: at the pad's 854, Remote Desktop drew only
+// its session's taskbar, the desktop above stayed white (its graphics
+// pipeline works in 16-pixel blocks). 848: 3 pixels of black either side.
+LONG SmallW() {
+  space::Shared* sh = g_sh;
+  return sh ? sh->clientW & ~15 : 0;
+}
+
 void ShrinkMonitorInfo(MONITORINFO* mi) {
   space::Shared* sh = g_sh;
   if (!SmallScreen() || !sh || !mi) return;
-  mi->rcMonitor.right = mi->rcMonitor.left + sh->clientW;
+  mi->rcMonitor.right = mi->rcMonitor.left + SmallW();
   mi->rcMonitor.bottom = mi->rcMonitor.top + sh->clientH;
   mi->rcWork = mi->rcMonitor;
 }
@@ -35,7 +43,7 @@ template <class DM>
 void ShrinkMode(DWORD mode, DM* dm) {
   space::Shared* sh = g_sh;
   if (!SmallScreen() || !sh || !dm || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS)) return;
-  dm->dmPelsWidth = sh->clientW;
+  dm->dmPelsWidth = SmallW();
   dm->dmPelsHeight = sh->clientH;
 }
 using EnumDsExWFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DEVMODEW*, DWORD);
@@ -74,7 +82,7 @@ HRESULT STDMETHODCALLTYPE HkOutputGetDesc(void* self, DXGI_OUTPUT_DESC* d) {
   const HRESULT hr = oOutputGetDesc(self, d);
   space::Shared* sh = g_sh;
   if (SUCCEEDED(hr) && d && sh && SmallScreen()) {
-    d->DesktopCoordinates.right = d->DesktopCoordinates.left + sh->clientW;
+    d->DesktopCoordinates.right = d->DesktopCoordinates.left + SmallW();
     d->DesktopCoordinates.bottom = d->DesktopCoordinates.top + sh->clientH;
   }
   return hr;

@@ -436,7 +436,7 @@ int SmallScreenMetric(int i, int v) {
   space::Shared* sh = g_sh;
   if (!SmallScreen() || !sh) return v;
   switch (i) {
-    case SM_CXSCREEN: case SM_CXFULLSCREEN: case SM_CXMAXIMIZED: case SM_CXVIRTUALSCREEN: return sh->clientW;
+    case SM_CXSCREEN: case SM_CXFULLSCREEN: case SM_CXMAXIMIZED: case SM_CXVIRTUALSCREEN: return sh->clientW & ~15;  // (see SmallW)
     case SM_CYSCREEN: case SM_CYFULLSCREEN: case SM_CYMAXIMIZED: case SM_CYVIRTUALSCREEN: return sh->clientH;
     case SM_CMONITORS: return 1;
     default: return v;
