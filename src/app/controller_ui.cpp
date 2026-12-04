@@ -278,7 +278,12 @@ void Controller::InstallVdd(bool install) {
       msg = win::vdd::Download(&dir);
       if (msg.empty()) {
         const int rc = usb::RunElevated(L"--install-vdd \"" + dir + L"\"");
-        win::vdd::SetActive(false);
+        // Windows turns the new monitor on by itself, a few seconds later:
+        // off again once it has.
+        for (int i = 0; i < 40 && rc == 0 && !win::vdd::Active(); ++i) Sleep(250);
+        Sleep(500);
+        const std::wstring off = win::vdd::SetActive(false);
+        if (!off.empty()) Log("second screen: after the install: " + usb::Narrow(off));
         msg = rc == 0 ? L"Pilote d'écran virtuel installé" : rc < 0 ? L"Installation annulée"
                                                               : L"Échec de l'installation (" + std::to_wstring(rc) + L")";
         Log(std::format("second screen: driver install -> {}", rc));

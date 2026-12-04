@@ -39,6 +39,7 @@ constexpr UINT kMsgTray = WM_APP + 100;
 constexpr UINT kMsgShow = WM_APP + 101;  // from a second instance
 constexpr UINT kMsgWake = WM_APP + 102;  // from a second instance (--wake)
 constexpr UINT kMsgPadOff = WM_APP + 103;  // from a second instance (--pad-off)
+constexpr UINT kMsgSetupVdd = WM_APP + 105;  // from a second instance (--setup-second-screen): as the settings' button
 constexpr UINT kMsgEmulator = WM_APP + 104;  // from a second instance (--emulator)
 UINT g_taskbarCreated = 0;
 
@@ -86,6 +87,10 @@ LRESULT CALLBACK AppProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   if (m == kMsgPadOff) {
     g_app.ctl->TurnPadOff();
+    return 0;
+  }
+  if (m == kMsgSetupVdd) {
+    g_app.ctl->InstallVdd(true);
     return 0;
   }
   if (m == kMsgWake) {
@@ -732,6 +737,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     }
     if (other && args.find(L"--wake") != std::wstring::npos) PostMessageW(other, kMsgWake, 0, 0);
     else if (other && args.find(L"--pad-off") != std::wstring::npos) PostMessageW(other, kMsgPadOff, 0, 0);
+    else if (other && args.find(L"--setup-second-screen") != std::wstring::npos) PostMessageW(other, kMsgSetupVdd, 0, 0);
     else if (other && args.find(L"--emulator") != std::wstring::npos) PostMessageW(other, kMsgEmulator, 0, 0);
     else if (other && !trayOnly) PostMessageW(other, kMsgShow, 0, 0);
     return 0;

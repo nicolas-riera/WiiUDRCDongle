@@ -252,7 +252,7 @@ std::wstring GdiName(const DISPLAYCONFIG_PATH_INFO& p) {
 std::wstring VddKey() {
   std::wstring id = InstanceId();
   std::replace(id.begin(), id.end(), L'\\', L'#');
-  return id.empty() ? L"" : L"#" + Upper(id) + L"#";
+  return id.empty() ? L"" : L"\\" + Upper(id) + L"#";  // (in its adapter's path: \\?\ROOT#DISPLAY#0002#{...})
 }
 
 // `paths` applied with only the modes they use (indices remapped).
