@@ -271,6 +271,62 @@ LONG Apply(std::vector<DISPLAYCONFIG_PATH_INFO> paths, const std::vector<DISPLAY
                           SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | flags);
 }
 
+// Where the user left the virtual screen (Windows' display settings: its
+// place, its orientation). Windows keeps one layout per set of connected
+// screens, and the virtual one stays connected while off: the layout saved
+// when it goes off has no place for it, so its own is kept here and given
+// back when it comes on again.
+constexpr wchar_t kPlaceKey[] = L"Software\\WiiUDRCDongle\\SecondScreen";
+struct Place {
+  LONG x = 0, y = 0;
+  DWORD w = 0, h = 0, rotation = 0, scaling = 0;
+};
+
+void SavePlace(const Place& p) {
+  const DWORD v[] = {(DWORD)p.x, (DWORD)p.y, p.w, p.h, p.rotation, p.scaling};
+  const wchar_t* names[] = {L"X", L"Y", L"Width", L"Height", L"Rotation", L"Scaling"};
+  for (int i = 0; i < 6; ++i) RegSetKeyValueW(HKEY_CURRENT_USER, kPlaceKey, names[i], REG_DWORD, &v[i], 4);
+}
+
+bool LoadPlace(Place& p) {
+  DWORD* out[] = {(DWORD*)&p.x, (DWORD*)&p.y, &p.w, &p.h, &p.rotation, &p.scaling};
+  const wchar_t* names[] = {L"X", L"Y", L"Width", L"Height", L"Rotation", L"Scaling"};
+  for (int i = 0; i < 6; ++i) {
+    DWORD n = 4;
+    if (RegGetValueW(HKEY_CURRENT_USER, kPlaceKey, names[i], RRF_RT_REG_DWORD, nullptr, out[i], &n) != ERROR_SUCCESS)
+      return false;
+  }
+  // (the pad's size, either way round)
+  return (p.w == (DWORD)kWidth && p.h == (DWORD)kHeight) || (p.w == (DWORD)kHeight && p.h == (DWORD)kWidth);
+}
+
+// The other screens' rectangles (sources of the active paths).
+std::vector<RECT> Screens(const std::vector<DISPLAYCONFIG_PATH_INFO>& active,
+                          const std::vector<DISPLAYCONFIG_MODE_INFO>& modes) {
+  std::vector<RECT> r;
+  for (const auto& a : active) {
+    const UINT32 i = a.sourceInfo.modeInfoIdx;
+    if (i >= modes.size() || modes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) continue;
+    const auto& sm = modes[i].sourceMode;
+    r.push_back({sm.position.x, sm.position.y, sm.position.x + (LONG)sm.width, sm.position.y + (LONG)sm.height});
+  }
+  return r;
+}
+
+// The place still fits the others as they are now: on none of them, against
+// one of them (side by side, sharing some edge).
+bool Fits(const Place& p, const std::vector<RECT>& screens) {
+  const RECT me{p.x, p.y, p.x + (LONG)p.w, p.y + (LONG)p.h};
+  bool touches = false;
+  for (const RECT& s : screens) {
+    if (me.left < s.right && s.left < me.right && me.top < s.bottom && s.top < me.bottom) return false;
+    const bool rows = me.top < s.bottom && s.top < me.bottom, cols = me.left < s.right && s.left < me.right;
+    if ((rows && (me.left == s.right || me.right == s.left)) || (cols && (me.top == s.bottom || me.bottom == s.top)))
+      touches = true;
+  }
+  return touches;
+}
+
 }  // namespace
 
 bool Active(std::wstring* gdiName) {
@@ -299,6 +355,12 @@ std::wstring SetActive(bool on, std::wstring* gdiName) {
     }
   if (!on) {
     if (!mine) return {};
+    const UINT32 i = mine->sourceInfo.modeInfoIdx;
+    if (i < c.modes.size() && c.modes[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+      const auto& sm = c.modes[i].sourceMode;
+      SavePlace({sm.position.x, sm.position.y, sm.width, sm.height, (DWORD)mine->targetInfo.rotation,
+                 (DWORD)mine->targetInfo.scaling});
+    }
     // (saved: the PC's screens as they were, after a restart too)
     const LONG r = Apply(active, c.modes, SDC_SAVE_TO_DATABASE);
     return r == ERROR_SUCCESS ? L"" : L"L'écran virtuel n'a pas pu être éteint (" + std::to_wstring(r) + L").";
@@ -320,27 +382,28 @@ std::wstring SetActive(bool on, std::wstring* gdiName) {
     }
   }
   if (!pick) return L"L'écran virtuel n'est pas disponible (pilote désactivé ?).";
-  // To the right of the screens there, top-aligned with the rightmost one:
-  // theirs stay exactly where they are.
-  LONG right = 0, top = 0;
-  bool any = false;
-  for (const auto& a : active) {
-    const UINT32 i = a.sourceInfo.modeInfoIdx;
-    if (i >= c.modes.size() || c.modes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) continue;
-    const auto& sm = c.modes[i].sourceMode;
-    const LONG r = sm.position.x + (LONG)sm.width;
-    if (!any || r > right) right = r, top = sm.position.y, any = true;
+  // Where the user left it, if that still fits the others; else to the right
+  // of them, top-aligned with the rightmost one. Theirs never move.
+  const std::vector<RECT> screens = Screens(active, c.modes);
+  Place place;
+  if (!LoadPlace(place) || !Fits(place, screens)) {
+    place = {0, 0, (DWORD)kWidth, (DWORD)kHeight, DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_SCALING_IDENTITY};
+    bool any = false;
+    for (const RECT& s : screens)
+      if (!any || s.right > place.x) place.x = s.right, place.y = s.top, any = true;
   }
   DISPLAYCONFIG_PATH_INFO p = *pick;
   p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+  p.targetInfo.rotation = (DISPLAYCONFIG_ROTATION)place.rotation;
+  p.targetInfo.scaling = (DISPLAYCONFIG_SCALING)place.scaling;
   DISPLAYCONFIG_MODE_INFO sm{};
   sm.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
   sm.id = p.sourceInfo.id;
   sm.adapterId = p.sourceInfo.adapterId;
-  sm.sourceMode.width = kWidth;
-  sm.sourceMode.height = kHeight;
+  sm.sourceMode.width = place.w;
+  sm.sourceMode.height = place.h;
   sm.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
-  sm.sourceMode.position = {right, top};
+  sm.sourceMode.position = {place.x, place.y};
   std::vector<DISPLAYCONFIG_MODE_INFO> modes = c.modes;
   modes.push_back(sm);
   p.sourceInfo.modeInfoIdx = (UINT32)modes.size() - 1;
