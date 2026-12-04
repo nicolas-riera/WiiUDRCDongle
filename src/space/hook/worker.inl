@@ -201,5 +201,6 @@ void InstallHooks() {
   HookTouchFunctions();
   Hook(L"user32", "TranslateMessage", (void*)HkTranslateMessage, &oTranslateMessage);
   HookVirtualPadReads();
+  HookSmallScreen();
   MH_EnableHook(MH_ALL_HOOKS);
 }

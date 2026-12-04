@@ -14,6 +14,12 @@ bool g_clipped = false;
 UINT g_adoptMsg = 0;              // (registered) adopt the window on its own thread
 UINT g_shownMsg = 0;              // (registered, posted) a main pad window was shown: its geometry, activation
 UINT g_pointerMsg = 0;            // (registered, sent) hand the window the pad's pointer message on its thread
+// The program is told every screen is the pad's (small_screen.inl).
+std::atomic<bool> g_smallScreen{false};
+bool SmallScreen() {
+  space::Shared* sh = g_sh;
+  return g_smallScreen && sh && sh->mode == space::Mode::Full;
+}
 
 struct Managed {
   HWND h;
