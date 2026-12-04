@@ -159,10 +159,13 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev, uint8_t raw) {
   edgeLevel_ = 0;
   lastStateSoc_ = -1;
   afterCharge_ = prev == PowerState::Full || prev == PowerState::Charging;
-  // Charged while off (the app saw nothing of it): the reading is well above
-  // where it was left. Carrying on showed 54 % on a pad just charged full
-  // (2026-12-04); read it off the voltage, inflated as after unplugging.
-  const bool chargedOff = !afterCharge_ && leftRaw_ > 100 && raw >= leftRaw_ + kChargedOffRaw;
+  // Charged while off (the app saw nothing of it): the voltage reads far
+  // above the charge it was left at. Carrying on showed 54 % on a pad just
+  // charged full (2026-12-04); read it off the voltage, inflated as after
+  // unplugging.
+  const double readPct = raw > 100 ? volt_.Pct(raw, VoltRel(usual_)) : 0;
+  const bool chargedOff = !afterCharge_ && lastState_ == PowerState::Battery && lastPct_ >= 0 &&
+                          readPct >= lastPct_ + kChargedOffPct && readPct >= kChargedOffMin;
   if (chargedOff) {
     afterCharge_ = true;
     chargeT_ = 0;  // (whatever charge was followed before is long over)
@@ -318,7 +321,6 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   v.minutesLeft = (int)std::lround(std::max(0.0, minutesLeft_));
   const bool changed = lastPct_ != pct_;
   lastPct_ = pct_;
-  leftRaw_ = rawEma_;
   if (changed) Save();  // (a restart carries on from the very last one)
 }
 

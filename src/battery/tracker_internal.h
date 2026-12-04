@@ -21,9 +21,12 @@ constexpr double kVoltVar = 64;          // state of charge from one reading, (8
 constexpr double kRelaxTauS = 500;       // inflated voltage after a charge relaxes in ~10-20 min
 constexpr double kInflateRaw = 9;        // raw units the voltage reads high right after unplugging
 constexpr int kRelaxedS = 1200;          // after this long the level band is trusted again
-// Back on battery this much above the reading it was left at: charged while
-// off (a pause moves it by under a unit; 159.6 -> 167 after a charge, 2026-12-04).
-constexpr double kChargedOffRaw = 5;
+// Back on battery, the voltage reading this much above the charge it was
+// left at, and at least kChargedOffMin: charged while off (a pause moves it
+// by a few points; 54 % left, 96 % read after a charge, 2026-12-04). (The
+// floor: a pad that shut down empty reads ~25 % once rested.)
+constexpr double kChargedOffPct = 20;
+constexpr double kChargedOffMin = 50;
 constexpr double kLevelVar = 16;         // the pad's level band edge, (4 %)^2
 constexpr double kEmptyVar = 16;         // the pad shutting down: empty, (4 %)^2
 

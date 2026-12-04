@@ -30,7 +30,6 @@ void BatteryTracker::Reset() {
   lastSoc_ = -1;
   lastVar_ = 0;
   unplugT_ = 0;
-  leftRaw_ = 0;
   chargeDoneT_ = 0;
   lastRecord_ = 0;
   seedRate_ = 0;
@@ -118,7 +117,6 @@ void BatteryTracker::Load() {
     else if (k == "lastSoc") lastSoc_ = d;
     else if (k == "lastVar") lastVar_ = d;
     else if (k == "unplugT") unplugT_ = (int64_t)d;
-    else if (k == "leftRaw") leftRaw_ = d;
     else if (k == "chargeDoneT") chargeDoneT_ = (int64_t)d;
   }
   // An older file: its single drain figure loosely seeds the base, its
@@ -160,9 +158,8 @@ void BatteryTracker::Save() const {
   for (int f = 0; f < kFeatures; ++f) o += std::format("usual{}={}\n", f, usual_[f]);
   o += std::format(
       "lastT={}\nlastState={}\nlastPct={}\nchargeT={}\nchargePct={}\nchargeEst={}\nlastSoc={}\nlastVar={}\nunplugT={}\n"
-      "chargeDoneT={}\nleftRaw={}\n",
-      lastT_, StateChar(lastState_), lastPct_, chargeT_, chargePct_, chargeEst_, lastSoc_, lastVar_, unplugT_, chargeDoneT_,
-      leftRaw_);
+      "chargeDoneT={}\n",
+      lastT_, StateChar(lastState_), lastPct_, chargeT_, chargePct_, chargeEst_, lastSoc_, lastVar_, unplugT_, chargeDoneT_);
   std::ofstream(ini_, std::ios::binary | std::ios::trunc) << o;
 }
 
