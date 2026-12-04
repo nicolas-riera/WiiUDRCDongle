@@ -25,6 +25,10 @@ class AudioLoopback {
 
   void Start();
   void Stop();
+  // The playback device captured: the first whose name contains `name`
+  // ("CABLE Input": Second écran's sound), or the default one (empty). Takes
+  // effect at the next Start.
+  void SetDevice(std::wstring name) { device_ = std::move(name); }
   bool running() const { return thread_.joinable(); }
   // GamePad audio thread: adds `frames` stereo frames into `mix` (s16
   // saturating). False when nothing was added.
@@ -38,6 +42,7 @@ class AudioLoopback {
     if (log_) log_(s);
   }
   Logger log_;
+  std::wstring device_;
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::mutex mutex_;

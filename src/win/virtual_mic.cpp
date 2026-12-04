@@ -304,6 +304,10 @@ void VirtualMic::Run() {
             want = std::min(want, bufFrames - padding);
             if (!primed && buf_.size() >= (size_t)rate_ * 32 / 1000) primed = true;
             if (primed && buf_.empty()) primed = false;
+            // Nobody recording: silence into the cable (Second écran plays
+            // what the PC sends to "CABLE Input" on the pad: the pad's own
+            // mic would come back in its speaker otherwise).
+            if (!inUse_) buf_.clear(), primed = false;
             const size_t take = primed ? std::min<size_t>(want, buf_.size()) : 0;
             chunk.assign(buf_.begin(), buf_.begin() + take);
             buf_.erase(buf_.begin(), buf_.begin() + take);

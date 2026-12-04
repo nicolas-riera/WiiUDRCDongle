@@ -3,6 +3,7 @@
 #include <audioclient.h>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
+#include <propsys.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -106,6 +107,32 @@ bool AudioLoopback::MixInto(int16_t* mix, size_t frames) {
   return true;
 }
 
+namespace {
+// (PKEY_Device_FriendlyName, defined here rather than through initguid)
+constexpr PROPERTYKEY kFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+// An active playback device by (part of) its name.
+HRESULT FindRender(IMMDeviceEnumerator* en, const std::wstring& name, IMMDevice** out) {
+  ComPtr<IMMDeviceCollection> devs;
+  HRESULT hr = en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devs);
+  UINT n = 0;
+  if (SUCCEEDED(hr)) devs->GetCount(&n);
+  for (UINT i = 0; SUCCEEDED(hr) && i < n; ++i) {
+    ComPtr<IMMDevice> d;
+    ComPtr<IPropertyStore> ps;
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    if (SUCCEEDED(devs->Item(i, &d)) && SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps)) &&
+        SUCCEEDED(ps->GetValue(kFriendlyName, &v)) && v.vt == VT_LPWSTR && wcsstr(v.pwszVal, name.c_str())) {
+      PropVariantClear(&v);
+      *out = d.Detach();
+      return S_OK;
+    }
+    PropVariantClear(&v);
+  }
+  return FAILED(hr) ? hr : E_NOTFOUND;
+}
+}  // namespace
+
 void AudioLoopback::Run() {
   SetThreadDescription(GetCurrentThread(), L"pc-audio");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -119,7 +146,8 @@ void AudioLoopback::Run() {
     WAVEFORMATEX* fmt = nullptr;
     LPWSTR devId = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
-    if (SUCCEEDED(hr)) hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &dev);
+    if (SUCCEEDED(hr) && device_.empty()) hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &dev);
+    else if (SUCCEEDED(hr)) hr = FindRender(en.Get(), device_, &dev);
     if (SUCCEEDED(hr)) dev->GetId(&devId);
     if (SUCCEEDED(hr)) hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)client.GetAddressOf());
     if (SUCCEEDED(hr)) dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)vol.GetAddressOf());
@@ -169,7 +197,7 @@ void AudioLoopback::Run() {
       if (!n) {
         Sleep(4);
         // The default device may have changed (headphones...).
-        if (GetTickCount64() - lastCheck > 2000) {
+        if (device_.empty() && GetTickCount64() - lastCheck > 2000) {
           lastCheck = GetTickCount64();
           ComPtr<IMMDevice> d;
           LPWSTR now = nullptr;

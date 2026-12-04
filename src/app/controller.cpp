@@ -257,9 +257,18 @@ void Controller::Start(const ui::WiiAssets& assets) {
     mi.cbSize = sizeof mi;
     const bool extend = !extendGdi_.empty() && GetMonitorInfoW(monitors_[i].handle, &mi) && !_wcsicmp(mi.szDevice, extendGdi_.c_str());
     dupExtend_ = extend;
-    if (extend) {  // (Second écran: a screen more, the PC keeps its sound)
-      if (pcAudio_) pcAudio_->Stop();
+    if (extend) {
+      // Second écran: a screen more. The PC keeps its sound; what is sent to
+      // "CABLE Input" (a speaker of its own, picked per app in Windows) plays
+      // on the pad.
+      if (pcAudio_) {
+        pcAudio_->Stop();
+        pcAudio_->SetDevice(L"CABLE Input");
+        pcAudio_->Start();
+      }
     } else if (!emuPad_) {  // (the emulator plays on the PC: no PC sound rerouting)
+      pcAudio_->Stop();
+      pcAudio_->SetDevice(L"");
       pcAudio_->Start();
       ApplyPcAudioRoute();
     }
