@@ -101,8 +101,9 @@ inline bool UsableModule(HANDLE process, const std::wstring& dll, std::wstring* 
   reuse->clear();
   const size_t slash = dll.find_last_of(L"\\/");
   const std::wstring base = slash == std::wstring::npos ? dll : dll.substr(slash + 1);
-  wchar_t same[32];
+  wchar_t same[32], stable[32];  // (this version's: named after a build, or the one name)
   swprintf(same, 32, L"space_hook-v%u-", kSharedVersion);
+  swprintf(stable, 32, L"space_hook-v%u.dll", kSharedVersion);
   HMODULE mods[1024];
   DWORD need = 0;
   if (!K32EnumProcessModulesEx(process, mods, sizeof mods, &need, LIST_MODULES_64BIT)) return true;
@@ -111,7 +112,7 @@ inline bool UsableModule(HANDLE process, const std::wstring& dll, std::wstring* 
     if (!K32GetModuleBaseNameW(process, mods[i], n, MAX_PATH) || _wcsnicmp(n, L"space_hook", 10) ||
         !_wcsicmp(n, base.c_str()))
       continue;
-    if (_wcsnicmp(n, same, wcslen(same))) return false;
+    if (_wcsnicmp(n, same, wcslen(same)) && _wcsicmp(n, stable)) return false;
     wchar_t path[MAX_PATH];
     if (!K32GetModuleFileNameExW(process, mods[i], path, MAX_PATH)) return false;
     *reuse = path;
@@ -129,8 +130,12 @@ inline bool RunRemote(HANDLE process, void* fn, void* arg, DWORD timeoutMs, DWOR
 }
 
 // The module is put into programs that may outlive the app (Steam keeps it
-// until it quits): it is loaded from a copy named after its build, so a new
-// build is never locked, and two builds never share a name.
+// until it quits): it is loaded from a copy, so a new build is never locked.
+// The copy has one name, space_hook-vN.dll, replaced by each new build; while
+// a program still has an earlier build's copy loaded (it cannot be replaced),
+// a copy named after the build. (Each distinct module path that sets an
+// in-context hook takes an entry in the system's table of hook modules, 32
+// for the session: a name per build filled it, 2026-12-04.)
 inline std::wstring StageDll(const std::wstring& built) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!GetFileAttributesExW(built.c_str(), GetFileExInfoStandard, &fa)) return built;
@@ -142,6 +147,13 @@ inline std::wstring StageDll(const std::wstring& built) {
   d += L"\\space";
   CreateDirectoryW(d.c_str(), nullptr);
   wchar_t name[96];
+  swprintf(name, 96, L"\\space_hook-v%u.dll", kSharedVersion);
+  const std::wstring stable = d + name;
+  WIN32_FILE_ATTRIBUTE_DATA sa{};
+  if (GetFileAttributesExW(stable.c_str(), GetFileExInfoStandard, &sa) &&
+      !CompareFileTime(&sa.ftLastWriteTime, &fa.ftLastWriteTime) && sa.nFileSizeLow == fa.nFileSizeLow)
+    return stable;  // (this build's already: CopyFile keeps the time)
+  if (CopyFileW(built.c_str(), stable.c_str(), FALSE)) return stable;  // (fails while a program has it loaded)
   swprintf(name, 96, L"\\space_hook-v%u-%08lx%08lx-%lx.dll", kSharedVersion, fa.ftLastWriteTime.dwHighDateTime,
            fa.ftLastWriteTime.dwLowDateTime, fa.nFileSizeLow);
   std::wstring staged = d + name;

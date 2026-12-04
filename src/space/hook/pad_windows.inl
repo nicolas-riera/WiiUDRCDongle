@@ -221,9 +221,12 @@ LRESULT CALLBACK CallWndProc(int code, WPARAM w, LPARAM l) {
 // ends at once, those of a program attached to while running were gone
 // before they served: Chrome claimed on the pad never got the finger's
 // pointer messages, 2026-12-02.)
+// Without a module: our own process's threads only, and no entry in the
+// system's table of hook modules (32 for the whole session: full, every
+// hook with a module failed with ERROR_MOD_NOT_FOUND, 2026-12-04).
 void SetThreadHooks(DWORD tid) {
-  if (!SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, g_self, tid) ||
-      !SetWindowsHookExW(WH_CALLWNDPROC, CallWndProc, g_self, tid))
+  if (!SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, nullptr, tid) ||
+      !SetWindowsHookExW(WH_CALLWNDPROC, CallWndProc, nullptr, tid))
     HookLog("hook: thread %lu: message hooks not set (%lu)", tid, GetLastError());
 }
 std::vector<DWORD> g_hookQueue;  // (g_mu) threads waiting for the keeper

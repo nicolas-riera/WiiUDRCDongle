@@ -186,7 +186,7 @@ void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG child, 
   }
   if (obj != OBJID_WINDOW || child != CHILDID_SELF || !h) return;
   if (ev == EVENT_OBJECT_CREATE) {
-    HookThread(GetCurrentThreadId());
+    HookThread(GetWindowThreadProcessId(h, nullptr));  // (told late, on the worker: still the window's thread)
     if (!IsTopLevel(h)) return;
     bool pad;
     DWORD ex = (DWORD)GetWindowLongW(h, GWL_EXSTYLE);

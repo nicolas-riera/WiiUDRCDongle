@@ -76,15 +76,26 @@ void Reconcile() {
 DWORD WINAPI Worker(LPVOID) {
   // In-context: the callback runs synchronously in the thread that creates the
   // window, before it can be shown.
-  HWINEVENTHOOK hk1 = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, g_self, OnWinEvent,
-                                      GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
-  HWINEVENTHOOK hk2 = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, g_self, OnWinEvent,
-                                      GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
-  HWINEVENTHOOK hk3 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, g_self, OnWinEvent,
-                                      GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
-  SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, g_self, OnWinEvent, GetCurrentProcessId(), 0,
-                  WINEVENT_INCONTEXT);
-  if (!hk1 || !hk2 || !hk3) HookLog("hook: SetWinEventHook failed %lu", GetLastError());
+  // In context, these need the module in the system's table of hook modules
+  // (32 for the whole session). Full, they are told afterwards instead, on
+  // this thread: windows are cloaked a moment later (Reconcile meanwhile).
+  struct Range {
+    DWORD from, to;
+  } const ranges[] = {{EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},
+                      {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
+                      {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
+                      {EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE}};
+  bool late = false;
+  DWORD why = 0;
+  for (const Range& r : ranges) {
+    if (!late && SetWinEventHook(r.from, r.to, g_self, OnWinEvent, GetCurrentProcessId(), 0, WINEVENT_INCONTEXT))
+      continue;
+    if (!late) why = GetLastError(), late = true;
+    if (!SetWinEventHook(r.from, r.to, nullptr, OnWinEvent, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT))
+      HookLog("hook: SetWinEventHook failed %lu", GetLastError());
+  }
+  if (late)
+    HookLog("hook: window events told late (%lu: Windows' table of hook modules is full until the PC restarts)", why);
   if (g_sh) InterlockedExchange((LONG*)&g_sh->hookReady, 1);
   for (;;) {
     DWORD w = MsgWaitForMultipleObjects(1, &g_inEvent, FALSE, 250, QS_ALLINPUT);
