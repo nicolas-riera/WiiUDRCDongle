@@ -55,6 +55,9 @@ struct AppStatus {
   std::wstring usbipVersion;
   bool vpadPlugged = false;
   std::wstring vpadError;
+  // Second écran: the virtual display driver
+  bool vddInstalled = false;
+  bool vddBusy = false;  // installing / removing
 };
 
 // Raw readings for the diagnostics window (cumulative counters: the window
@@ -152,6 +155,7 @@ class Controller {
   bool InstallDriver();
   bool UninstallDriver();
   void InstallUsbIp();  // download + install usbip-win2 (background)
+  void InstallVdd(bool install);  // the virtual display driver: download, then installed as admin (background)
   void RefreshUsbIp();
 
  private:

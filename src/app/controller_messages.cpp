@@ -149,6 +149,11 @@ void Controller::Handle(UINT m, WPARAM w, LPARAM) {
       status_.vpadPlugged = Vpad() && Vpad()->plugged();
       Changed();
       break;
+    case kMsgVdd:
+      status_.vddBusy = false;
+      status_.vddInstalled = win::vdd::Installed();
+      Changed();
+      break;
     case kMsgUsbIp:
       RefreshUsbIp();
       if (vpadWanted_) SetVirtualPad(true);

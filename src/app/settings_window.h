@@ -43,7 +43,7 @@ class SettingsWindow {
     bool primary = false;
     bool check = false, checked = false;  // checkbox style
   };
-  enum class CardKind { Pad, Combo, Space, Driver, UsbIp, App };
+  enum class CardKind { Pad, Combo, Space, Driver, UsbIp, Display, App };
 
   static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l);
   LRESULT Handle(UINT m, WPARAM w, LPARAM l);
@@ -66,6 +66,7 @@ class SettingsWindow {
   void CardCombo(ui::Canvas& c, D2D1_RECT_F r);
   void CardDriver(ui::Canvas& c, D2D1_RECT_F r);
   void CardUsbIp(ui::Canvas& c, D2D1_RECT_F r);
+  void CardDisplay(ui::Canvas& c, D2D1_RECT_F r);
   void CardApp(ui::Canvas& c, D2D1_RECT_F r);
   void DrawButton(ui::Canvas& c, const Button& b, float dy);
   void DrawScrollBar(ui::Canvas& c);

@@ -50,7 +50,7 @@ void SettingsWindow::Layout(Canvas& c) {
   const bool two = W >= kTwoColumns;
   const float full = W - 2 * kMargin, colW = two ? (full - kGap) / 2 : full;
   static const std::vector<CardKind> kCards[3] = {
-      {CardKind::Pad, CardKind::Combo}, {CardKind::Space}, {CardKind::Driver, CardKind::UsbIp, CardKind::App}};
+      {CardKind::Pad, CardKind::Combo}, {CardKind::Space}, {CardKind::Driver, CardKind::UsbIp, CardKind::Display, CardKind::App}};
   float y = 14;
   for (int i = 0; i < 3; ++i) {
     sectionY_[i] = std::max(0.f, y - 10);
@@ -143,6 +143,7 @@ float SettingsWindow::CardHeight(CardKind k, float w) {
     case CardKind::Space: return SpaceHeight(w);
     case CardKind::Driver: return 74 + 56 * (float)usb::SupportedChipsets().size();
     case CardKind::UsbIp: return 100;
+    case CardKind::Display: return 124;
     case CardKind::App: return ctl_.status().message.empty() ? 130 : 156;
   }
   return 100;
@@ -156,6 +157,7 @@ void SettingsWindow::DrawCard(Canvas& c, CardKind k, D2D1_RECT_F r) {
     case CardKind::Space: CardSpace(c, r); break;
     case CardKind::Driver: CardDriver(c, r); break;
     case CardKind::UsbIp: CardUsbIp(c, r); break;
+    case CardKind::Display: CardDisplay(c, r); break;
     case CardKind::App: CardApp(c, r); break;
   }
 }
@@ -262,6 +264,22 @@ void SettingsWindow::CardUsbIp(Canvas& c, D2D1_RECT_F r) {
   c.Text(u2, {x0, y + 68, x1 - 170, y + 94}, 13, pal::kTextDim);
   buttons_.push_back({{x1 - 150, y + 40, x1, y + 76}, kUsbIp, s.usbipInstalled ? L"Réinstaller" : L"Installer", true,
                       !s.usbipInstalled});
+}
+
+// Second écran: the virtual display driver it needs, installed on request.
+void SettingsWindow::CardDisplay(Canvas& c, D2D1_RECT_F r) {
+  const AppStatus& s = ctl_.status();
+  const float x0 = r.left + 20, x1 = r.right - 20, y = r.top;
+  c.Text(L"Second écran", {x0, y + 12, x1, y + 42}, 19, pal::kText, Align::Left, true);
+  const std::wstring u1 = s.vddBusy        ? L"Installation en cours…"
+                          : s.vddInstalled ? L"Pilote d'écran virtuel installé"
+                                           : L"Le mode Second écran a besoin d'un pilote d'écran virtuel.";
+  c.Text(u1, {x0, y + 44, x1 - 170, y + 68}, 14, s.vddInstalled || s.vddBusy ? pal::kText : pal::kRed);
+  c.Text(L"Virtual Display Driver (open source, signé). L'écran 854x480 n'existe que pendant le mode.",
+         {x0, y + 68, x1 - 170, y + 112}, 13, pal::kTextDim);
+  buttons_.push_back({{x1 - 150, y + 40, x1, y + 76}, kVddInstall, s.vddInstalled ? L"Réinstaller" : L"Installer",
+                      !s.vddBusy, !s.vddInstalled});
+  buttons_.push_back({{x1 - 150, y + 82, x1, y + 114}, kVddUninstall, L"Désinstaller", s.vddInstalled && !s.vddBusy});
 }
 
 void SettingsWindow::CardApp(Canvas& c, D2D1_RECT_F r) {

@@ -264,6 +264,37 @@ void Controller::InstallUsbIp() {
   }).detach();
 }
 
+// Second écran's driver: downloaded and checked here, installed by an
+// elevated run of the app (UAC). Windows turns a new monitor on at once:
+// turned off again (the mode turns it on when it runs).
+void Controller::InstallVdd(bool install) {
+  if (status_.vddBusy) return;
+  status_.vddBusy = true;
+  Changed();
+  std::thread([this, install] {
+    std::wstring msg;
+    if (install) {
+      std::wstring dir;
+      msg = win::vdd::Download(&dir);
+      if (msg.empty()) {
+        const int rc = usb::RunElevated(L"--install-vdd \"" + dir + L"\"");
+        win::vdd::SetActive(false);
+        msg = rc == 0 ? L"Pilote d'écran virtuel installé" : rc < 0 ? L"Installation annulée"
+                                                              : L"Échec de l'installation (" + std::to_wstring(rc) + L")";
+        Log(std::format("second screen: driver install -> {}", rc));
+      }
+    } else {
+      win::vdd::SetActive(false);
+      const int rc = usb::RunElevated(L"--uninstall-vdd");
+      msg = rc == 0 ? L"Pilote d'écran virtuel désinstallé" : rc < 0 ? L"Désinstallation annulée"
+                                                               : L"Échec de la désinstallation (" + std::to_wstring(rc) + L")";
+      Log(std::format("second screen: driver removal -> {}", rc));
+    }
+    status_.message = msg;  // (read on the UI thread at the next refresh)
+    Post(kMsgVdd);
+  }).detach();
+}
+
 void Controller::SetStatusMsg(const std::wstring& m) {
   status_.message = m;
   Changed();

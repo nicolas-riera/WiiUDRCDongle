@@ -416,6 +416,9 @@ void Controller::Start(const ui::WiiAssets& assets) {
       if (dongle_ && dongle_->session().active()) dongle_->session().SetVibration(on);
     };
   RefreshUsbIp();
+  // Second écran's monitor left on by an earlier run that ended in the mode: off.
+  status_.vddInstalled = win::vdd::Installed();
+  if (status_.vddInstalled && win::vdd::Active()) Log("second screen: left on by an earlier run, turned off: " + usb::Narrow(win::vdd::SetActive(false)));
   soundsPath_ = assets.menuSounds;  // (loaded when a pad connects)
   homeSoundPaths_ = assets.homeSounds;
   shell_->SetBrightness(settings_.brightness);

@@ -1,6 +1,7 @@
 // WiiUDRCDongle: tray application. Starts hidden in the notification area
 // (--tray, used at Windows startup) or with the settings window.
 #include "win/virtual_camera.h"
+#include "win/virtual_display.h"
 #include "app/controller.h"
 #include "app/emulator_window.h"
 #include "app/settings_window.h"
@@ -536,6 +537,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
   }
   if (args.find(L"--install-driver") != std::wstring::npos) return RunSetup(true);
   if (args.find(L"--uninstall-driver") != std::wstring::npos) return RunSetup(false);
+  if (auto p = args.find(L"--install-vdd \""); p != std::wstring::npos) {  // as admin: the virtual display driver
+    const size_t b = p + 15, e = args.find(L'"', b);
+    return win::vdd::InstallElevated(args.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b));
+  }
+  if (args.find(L"--uninstall-vdd") != std::wstring::npos) return win::vdd::UninstallElevated();
   bool trayOnly = args.find(L"--tray") != std::wstring::npos;
   if (auto p = args.find(L"--sound-test "); p != std::wstring::npos) {
     // Debug: renders a few Wii U menu sounds to WAV files in the given folder.

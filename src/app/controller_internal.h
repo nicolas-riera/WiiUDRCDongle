@@ -9,6 +9,7 @@
 #include "usb/driver_setup.h"
 #include "video/convert.h"
 #include "video/h264_encoder.h"
+#include "win/virtual_display.h"
 #include <lmcons.h>
 #include <lm.h>
 #define SECURITY_WIN32
@@ -43,6 +44,7 @@ constexpr UINT kMsgSpace = WM_APP + 16;       // Second espace: its apps changed
 constexpr UINT kMsgSpaceIcons = WM_APP + 17;  // Second espace: icons loaded
 constexpr UINT kMsgSpaceCatalog = WM_APP + 18;  // Second espace: the Start menu's programs listed
 constexpr UINT kMsgDongleLost = WM_APP + 19;    // w: the generation of the dongle that stopped answering
+constexpr UINT kMsgVdd = WM_APP + 30;           // the virtual display driver installed / removed
 constexpr int kPadVolumeMuted = 4;           // slider at (or near) its minimum
 constexpr UINT_PTR kTimerShell = 1, kTimerStatus = 2, kTimerHotplug = 3, kTimerAnim = 4, kTimerWake = 5,
                    kTimerDiagShell = 7, kTimerPrivacy = 8, kTimerVideoBar = 9;

@@ -140,6 +140,7 @@ add_executable(WiiUDRCDongle WIN32
   src/win/audio_loopback.cpp
   src/win/virtual_mic.cpp
   src/win/virtual_camera.cpp
+  src/win/virtual_display.cpp
   src/win/camera_host.cpp
   src/win/camera_decoder.cpp
   src/space/space_host.cpp

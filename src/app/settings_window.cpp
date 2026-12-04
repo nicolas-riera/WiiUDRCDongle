@@ -286,6 +286,8 @@ void SettingsWindow::Click(int id) {
     case kSounds: ctl_.SetSounds(!ctl_.settings().sounds); break;
     case kToggle: ctl_.SetEnabled(!ctl_.settings().enabled); break;
     case kUsbIp: ctl_.InstallUsbIp(); break;
+    case kVddInstall: ctl_.InstallVdd(true); break;
+    case kVddUninstall: ctl_.InstallVdd(false); break;
     case kWake: ctl_.WakePad(); break;
     case kPadOff: ctl_.TurnPadOff(); break;
     case kWakeOnStart: ctl_.SetWakeOnStart(!ctl_.settings().wakeOnStart); break;

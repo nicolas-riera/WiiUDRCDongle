@@ -15,7 +15,7 @@ constexpr float kMinW = 640;         // narrowest layout
 
 enum Id {
   kPair = 1, kCancelPair, kEditCombo, kCancelCombo, kResetCombo, kInstall, kUninstall, kAutostart, kSounds, kToggle,
-  kPreview, kDiag, kUsbIp, kWake, kWakeOnStart, kPadOff, kCloseAllSpace,
+  kPreview, kDiag, kUsbIp, kWake, kWakeOnStart, kPadOff, kCloseAllSpace, kVddInstall, kVddUninstall,
   kTab0 = 100,  // + section
   kCloseSpaceBase = 1000,  // + pad app id
   kForceSpaceBase = 100000,  // + pad app id (it asks a question: ended unanswered)
