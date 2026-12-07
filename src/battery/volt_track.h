@@ -14,6 +14,7 @@
 //
 // `rel` is the load against the pad at full brightness and nothing else
 // (1), as the drain model weighs the features.
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,6 +33,10 @@ class VoltTrack {
   double PerMin(double rel) const { return slope_ * scale_ * Clamp(rel); }  // reading lost per minute
   double MinutesLeft(double raw, double rel) const;
   double Pct(double raw, double rel) const;  // 0..100
+  double RawAt(double pct, double rel) const {  // (Pct's inverse)
+    const double c = Cut(rel);
+    return c + std::max(0.0, pct) / 100 * (full_ - c);
+  }
 
   // This discharge as it goes (a reading every ~30 s, minutes since it
   // started): a pace far off what was learned (another battery, a new one

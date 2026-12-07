@@ -201,6 +201,8 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev, uint8_t raw) {
       sessBegin_ = unplugT_;
     }
   }
+  startSoc_ = afterCharge_ && !chargedOff ? s0 : -1;
+  drainSince_ = 0;
   if (s0 >= 0) {
     model_.StartSession(s0, var);
     modelOn_ = true;
@@ -282,6 +284,11 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   // pad is most often left on the charger until done. The voltage alone says
   // whether it is full: capped, a pad charged full showed 99 %, 2026-12-07.)
   if (afterCharge_ && !sessFromFull_ && !chargedOff_) s = std::min(s, 99.0);
+  // While the voltage still reads high after a charge: where the charge got
+  // to, less what the pad drew since. (Read off the voltage, 6 min on the
+  // charger from 5 % read like 76 %, and the time left showed 1 h 05 beside
+  // 20 %, 2026-12-07.)
+  if (startSoc_ >= 0 && !relaxed) s = std::min(s, std::max(0.0, startSoc_ - drainSince_));
   // The pad's warnings are hard evidence: its red LED means <= 15 %,
   // blinking <= 5 % (left before it cuts off). Its other levels only teach
   // the filter (see Step).
@@ -317,9 +324,11 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   // Time left: the reading's distance to the cut-off at the load lately,
   // over the pace it falls at that load (volt_track.h; the filter's figure
   // was off by 10-17 min on the user's discharges). Smoothed over a couple
-  // of minutes so it does not jump with each burst.
+  // of minutes so it does not jump with each burst. Never more than the
+  // charge shown leaves: the two agree (a reading still inflated by a charge,
+  // the pad's warnings).
   cutShown_ = volt_.Cut(rel);
-  const double m = volt_.MinutesLeft(rawEma_, rel);
+  const double m = volt_.MinutesLeft(std::min(rawEma_, volt_.RawAt(std::min<double>(s, pct_), rel)), rel);
   const double el = leftT_ ? std::max(0.0, (now - leftT_) / 60.0) : 0;
   leftT_ = now;
   if (minutesLeft_ < 0) {
@@ -353,6 +362,7 @@ void BatteryTracker::Step(int64_t now) {
 
   model_.Predict(dt, x);
   sessions_.Add(dt, x);
+  if (startSoc_ >= 0) drainSince_ += model_.Rate(x) * dt;
   const double rel = VoltRel(x);
   voltRel_ = voltRel_ < 0 ? rel : voltRel_ + (rel - voltRel_) * (1 - std::exp(-dt / 4));
   volt_.Add((now - sessBegin_) / 60.0, raw, voltRel_);

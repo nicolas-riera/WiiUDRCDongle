@@ -283,6 +283,39 @@ void StaleCharge() {
   std::filesystem::remove_all(dir, ec);
 }
 
+// Down to the red, 6 min on the charger, unplugged: the voltage reads high
+// for minutes (161, like ~76 %). The charge shown and the time left agree
+// and fall as the pad drains (20 % beside 1 h 05, 2026-12-07; the readings
+// are the user's pad's).
+void ShortCharge() {
+  printf("== short charge from the red, unplugged\n");
+  auto dir = FreshDir(L"battery_test_short");
+  {
+    BatteryTracker bt(dir);
+    int64_t t = 1790000000;
+    PadLoad load;
+    load.backlight = 3;
+    for (int s = 0; s < 1500; s += 5) {  // 163 down to 146, then the pad blinking
+      const double raw = 163 - 17.0 * s / 1500;
+      bt.UpdateAt(t += 5, s < 1200 ? 5 : 2, (uint8_t)std::lround(raw), 0, load);
+    }
+    for (int s = 0; s < 10; s += 5) bt.UpdateAt(t += 5, 0, 168, 0x81, load);  // plug-in flap
+    for (int s = 0; s < 360; s += 5) bt.UpdateAt(t += 5, 0, (uint8_t)(170 + s / 45), 0xC1, load);
+    BatteryView v, first;
+    for (int s = 0; s < 600; s += 5) {
+      v = bt.UpdateAt(t += 5, 6, (uint8_t)std::lround(161 - 4.0 * s / 600), 0, load);
+      if (s == 60) first = v;
+    }
+    printf("unplugged: %d %% %d min left, 9 min later %d %% %d min left\n", first.pct, first.minutesLeft, v.pct,
+           v.minutesLeft);
+    CHECK(first.pct >= 5 && first.pct <= 40, "after a short charge: %d %%", first.pct);
+    CHECK(first.minutesLeft <= 30, "after a short charge: %d min left beside %d %%", first.minutesLeft, first.pct);
+    CHECK(v.pct < first.pct && v.minutesLeft < first.minutesLeft, "frozen: %d %% %d min", v.pct, v.minutesLeft);
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 void Worn() {
   printf("== worn battery, vibration\n");
   auto dir = FreshDir(L"battery_test_worn");
@@ -555,6 +588,7 @@ int main(int argc, char** argv) {
   Healthy();
   Worn();
   StaleCharge();
+  ShortCharge();
   printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
   return g_fail ? 1 : 0;
 }
