@@ -166,6 +166,7 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev, uint8_t raw) {
   const double readPct = raw > 100 ? volt_.Pct(raw, VoltRel(usual_)) : 0;
   const bool chargedOff = !afterCharge_ && lastState_ == PowerState::Battery && lastPct_ >= 0 &&
                           readPct >= lastPct_ + kChargedOffPct && readPct >= kChargedOffMin;
+  chargedOff_ = chargedOff;
   if (chargedOff) {
     afterCharge_ = true;
     chargeT_ = 0;  // (whatever charge was followed before is long over)
@@ -271,7 +272,10 @@ void BatteryTracker::OnBattery(int64_t now, uint8_t raw, BatteryView& v) {
   // the user's discharges; it still learns the drain per feature.)
   const double rel = voltRel_ >= 0 ? voltRel_ : VoltRel(recent_);
   double s = volt_.Pct(rawEma_, rel);
-  if (afterCharge_ && !sessFromFull_) s = std::min(s, 99.0);
+  // (Charged while off: no charge was seen to stop early either, and the
+  // pad is most often left on the charger until done. The voltage alone says
+  // whether it is full: capped, a pad charged full showed 99 %, 2026-12-07.)
+  if (afterCharge_ && !sessFromFull_ && !chargedOff_) s = std::min(s, 99.0);
   // The pad's warnings are hard evidence: its red LED means <= 15 %,
   // blinking <= 5 % (left before it cuts off). Its other levels only teach
   // the filter (see Step).

@@ -159,6 +159,7 @@ class BatteryTracker {
   PowerState pendingSt_ = PowerState::Unknown;
   int64_t pendingSince_ = 0;
   bool afterCharge_ = false;  // battery session right after a charge (readings inflated)
+  bool chargedOff_ = false;   // this session follows a charge done while the pad was off
   int64_t lastDropT_ = 0;     // last time the displayed percentage went down
   double lastSoc_ = -1, lastVar_ = 0;  // persisted for restarts
   int64_t unplugT_ = 0;       // last unplug after a charge (the voltage relaxes for ~20 min)

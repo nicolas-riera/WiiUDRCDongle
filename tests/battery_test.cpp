@@ -228,7 +228,33 @@ void Healthy() {
     printf("after restart: before %d now %d\n", before, w.pct);
     CHECK(std::abs(w.pct - before) <= 3, "restart %d vs %d", w.pct, before);
   }
+
+  // 6. Turned off, charged full while off (the app sees nothing), turned on
+  // 2 h later: 100 %, not the old figure nor 99. (The readings are the user's
+  // pad's, which the shown charge is fitted on: 167 just charged full,
+  // 2026-12-07; this simulated pad's curve tops out lower.)
+  sim.bt.DisconnectedAt(sim.t + 20);
+  const auto dir80 = FreshDir(L"battery_test_healthy80");
+  std::filesystem::copy(dir, dir80, std::filesystem::copy_options::overwrite_existing);
+  {
+    BatteryTracker again(dir);
+    BatteryView w;
+    const int64_t t0 = sim.t + 2 * 3600;
+    for (int s = 0; s < 120; s += 5) w = again.UpdateAt(t0 + s, 6, 167, 0);
+    printf("charged while off: before %d now %d\n", before, w.pct);
+    CHECK(w.pct == 100, "charged full while off: shown %d", w.pct);
+  }
+  // 7. The same, charged only to ~80 % while off: the voltage's figure, not 100.
+  {
+    BatteryTracker again(dir80);
+    BatteryView w;
+    const int64_t t0 = sim.t + 2 * 3600;
+    for (int s = 0; s < 120; s += 5) w = again.UpdateAt(t0 + s, 6, 161, 0);
+    printf("charged to 80 while off: now %d\n", w.pct);
+    CHECK(w.pct < 95, "charged to 80 while off: shown %d", w.pct);
+  }
   std::error_code ec;
+  std::filesystem::remove_all(dir80, ec);
   std::filesystem::remove_all(dir, ec);
 }
 
