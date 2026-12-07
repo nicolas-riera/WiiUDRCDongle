@@ -93,9 +93,14 @@ HANDLE WINAPI HkCreateFileW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_
   }();
   wchar_t serial[64] = {};
   if (serialFn && serialFn(h, serial, sizeof serial - sizeof(wchar_t)) && !wcscmp(serial, kVpadSerial)) {
-    std::lock_guard l(g_vpadMu);
-    g_vpadHandles.push_back(h);
-    g_vpadCount = (int)g_vpadHandles.size();
+    {
+      std::lock_guard l(g_vpadMu);
+      g_vpadHandles.push_back(h);
+      g_vpadCount = (int)g_vpadHandles.size();
+    }
+    // (Logged with the lock released: the trace file's fclose goes through
+    // HkCloseHandle, which takes it again. Held, it killed Steam as soon as
+    // Big Picture opened the controller, 2026-12-07.)
     HookLog("hook: Steam opened the virtual controller (%p)", (void*)h);
   }
   SetLastError(err);
