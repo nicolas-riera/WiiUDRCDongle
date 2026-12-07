@@ -258,6 +258,31 @@ void Healthy() {
   std::filesystem::remove_all(dir, ec);
 }
 
+// A short top-up ending in a "full" flap, unplugged; days later, plugged in
+// nearly empty, the pad again says "full" for an instant: a new charge from
+// there, not the old one resumed ("full in 1 min" at 5 %, 2026-12-07). (The
+// readings are the user's pad's.)
+void StaleCharge() {
+  printf("== stale charge resumed by the plug-in flap\n");
+  auto dir = FreshDir(L"battery_test_stale");
+  {
+    BatteryTracker bt(dir);
+    int64_t t = 1790000000;
+    for (int s = 0; s < 600; s += 5) bt.UpdateAt(t += 5, 6, 163, 0);             // on battery
+    for (int s = 0; s < 180; s += 5) bt.UpdateAt(t += 5, 0, 170, 0xC1);          // a top-up
+    for (int s = 0; s < 10; s += 5) bt.UpdateAt(t += 5, 0, 170, 0x81);           // "full" a moment
+    t += 3 * 86400;                                                              // days later
+    for (int s = 0; s < 1800; s += 5) bt.UpdateAt(t += 5, s < 1500 ? 4 : 2, 145, 0);  // down to the red
+    for (int s = 0; s < 10; s += 5) bt.UpdateAt(t += 5, 0, 168, 0x81);           // plug-in flap
+    BatteryView v;
+    for (int s = 0; s < 60; s += 5) v = bt.UpdateAt(t += 5, 0, 169, 0xC1);
+    printf("plugged in nearly empty: %d min to full\n", v.minutesToFull);
+    CHECK(v.state == PowerState::Charging && v.minutesToFull >= 60, "nearly empty: %d min to full", v.minutesToFull);
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 void Worn() {
   printf("== worn battery, vibration\n");
   auto dir = FreshDir(L"battery_test_worn");
@@ -529,6 +554,7 @@ int main(int argc, char** argv) {
   if (argc >= 3 && !strcmp(argv[1], "--replay")) return Replay(argv[2], argc >= 4 ? argv[3] : nullptr);
   Healthy();
   Worn();
+  StaleCharge();
   printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
   return g_fail ? 1 : 0;
 }

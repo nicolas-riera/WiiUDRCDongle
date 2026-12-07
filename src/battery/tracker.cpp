@@ -207,6 +207,12 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev, uint8_t raw) {
     sessions_.Begin(now, s0, model_);
     if (pct_ < 0) pct_ = (int)std::lround(s0);
   }
+  // On battery: whatever charge was followed is over. Kept, the plug-in flap
+  // ("full" for an instant) resumed it: a charge left at 99.8 % three days
+  // before, plugged in at 5 %, showed "full in 1 min", 2026-12-07.
+  chargeT_ = 0;
+  chargePct_ = -1;
+  chargeEst_ = -1;
 }
 
 // One reading on battery: the load since the last one, gathered for the step.
