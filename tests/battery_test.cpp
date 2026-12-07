@@ -316,6 +316,38 @@ void ShortCharge() {
   std::filesystem::remove_all(dir, ec);
 }
 
+// Charged to ~85 %, unplugged, turned off, charged full in the dock while
+// off, turned on 5 h 45 later: 100 %, not the 85 it was left at (82 % shown,
+// 2026-12-08; the user's charger rate and readings).
+void ChargedOffFromHigh() {
+  printf("== charged full while off, from a high charge\n");
+  auto dir = FreshDir(L"battery_test_offhigh");
+  if (FILE* f = _wfopen((dir / L"battery.ini").c_str(), L"w")) {
+    fputs("chargerPctPerH=157.3\n", f);
+    fclose(f);
+  }
+  {
+    BatteryTracker bt(dir);
+    int64_t t = 1790000000;
+    PadLoad load;
+    load.backlight = 3;
+    for (int s = 0; s < 300; s += 5) bt.UpdateAt(t += 5, 5, 150, 0, load);
+    for (int s = 0; s < 10; s += 5) bt.UpdateAt(t += 5, 0, 168, 0x81, load);  // plug-in flap
+    for (int s = 0; s < 1080; s += 5) bt.UpdateAt(t += 5, 0, 175, 0xC1, load);
+    BatteryView v;
+    for (int s = 0; s < 30; s += 5) v = bt.UpdateAt(t += 5, 6, 166, 0, load);
+    const int left = v.pct;
+    bt.DisconnectedAt(t += 20);  // turned off
+    t += 5 * 3600 + 45 * 60;
+    for (int s = 0; s < 120; s += 5) v = bt.UpdateAt(t += 5, 6, 168, 0, load);
+    printf("left at %d %%, charged full while off: %d %%\n", left, v.pct);
+    CHECK(left >= 75 && left < 100, "scenario: left at %d %%", left);
+    CHECK(v.pct == 100, "charged full while off from %d %%: shown %d", left, v.pct);
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 void Worn() {
   printf("== worn battery, vibration\n");
   auto dir = FreshDir(L"battery_test_worn");
@@ -589,6 +621,7 @@ int main(int argc, char** argv) {
   Worn();
   StaleCharge();
   ShortCharge();
+  ChargedOffFromHigh();
   printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
   return g_fail ? 1 : 0;
 }

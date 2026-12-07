@@ -163,9 +163,13 @@ void BatteryTracker::StartBattery(int64_t now, PowerState prev, uint8_t raw) {
   // above the charge it was left at. Carrying on showed 54 % on a pad just
   // charged full (2026-12-04); read it off the voltage, inflated as after
   // unplugging.
-  const double readPct = raw > 100 ? volt_.Pct(raw, VoltRel(usual_)) : 0;
-  const bool chargedOff = !afterCharge_ && lastState_ == PowerState::Battery && lastPct_ >= 0 &&
-                          readPct >= lastPct_ + kChargedOffPct && readPct >= kChargedOffMin;
+  // (Compared as readings: the percentage stops at 100, which a pad left at
+  // 82 % could never clear by 20 points. Charged full overnight in the dock,
+  // it showed 82 %, 2026-12-08.)
+  const double rel0 = VoltRel(usual_);
+  const double readPct = raw > 100 ? volt_.Pct(raw, rel0) : 0;
+  const bool chargedOff = !afterCharge_ && lastState_ == PowerState::Battery && lastPct_ >= 0 && raw > 100 &&
+                          raw >= volt_.RawAt(lastPct_ + kChargedOffPct, rel0) && readPct >= kChargedOffMin;
   chargedOff_ = chargedOff;
   if (chargedOff) {
     afterCharge_ = true;
